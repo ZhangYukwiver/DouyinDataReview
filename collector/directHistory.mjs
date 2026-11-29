@@ -423,7 +423,7 @@ export const DIRECT_API_PATHS = new Set([
   "/passport/safe/get_identity_security_token/",
 ]);
 export const DIRECT_IM_PATHS = new Set(["/v1/message/send", "/v1/message/get_message_by_init", "/v1/message/get_user_message",
-  "/v1/message/get_by_conversation", "/v2/conversation/get_info_list", "/v1/stranger/get_conversation_list"]);
+  "/v1/message/get_by_conversation", "/v2/conversation/get_info_list", "/v2/conversation/create", "/v1/stranger/get_conversation_list"]);
 
 // Keep the history signer's narrower URL boundary; other callers use an explicit API allowlist.
 export async function signDirectApiUrl(unsignedUrl, options = {}) {

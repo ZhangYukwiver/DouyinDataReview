@@ -28,6 +28,16 @@ describe("sendChatMessage", () => {
     });
   });
 
+  it("sends the comment recipient together with the account scope, and leaves it out otherwise", async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => new Response(JSON.stringify({ outcome: "confirmed", message: "已发送" }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await sendChatMessage(connection, "0:1:123:456", "你好", "acc-a", "456");
+    expect(JSON.parse(String(fetchMock.mock.calls[0]![1].body))).toMatchObject({ conversationId: "0:1:123:456", accountId: "acc-a", recipientUid: "456" });
+    await sendChatMessage(connection, "0:1:123:456", "你好", "acc-a");
+    expect(JSON.parse(String(fetchMock.mock.calls[1]![1].body))).not.toHaveProperty("recipientUid");
+  });
+
   it("omits account scoping when no accountId is supplied and surfaces account_changed rejections", async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
       error: "account_changed",

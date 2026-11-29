@@ -5,6 +5,7 @@ import { ArrowUpRight, MessageSquareText } from "lucide-react-native";
 import type { PersonalRecordCollection } from "../../domain/personalRecords";
 import type { MyComment, MyCommentReply } from "../../services/localCollector";
 import { formatDate } from "./setupModel";
+import { CommentChatAvatar } from "./CommentChatAvatar";
 import { alpha, workspaceColors as color, workspaceFonts as font, workspaceRadii as radius } from "./workspaceTheme";
 import { fx, ws } from "./motion";
 
@@ -114,9 +115,11 @@ function ReplyRow({ privacy, reply }: { privacy: boolean; reply: MyCommentReply 
   const name = privacy ? "某位网友" : reply.user.name;
   return (
     <View style={styles.reply}>
-      <View {...ws("c-avatar")} style={styles.avatar}>
-        {reply.user.avatarUrl && !privacy ? <Image source={{ uri: reply.user.avatarUrl }} style={styles.avatarImage} /> : <Text style={styles.avatarText}>{Array.from(name)[0]}</Text>}
-      </View>
+      <CommentChatAvatar uid={reply.user.id} secUid={reply.user.secUid} name={reply.user.name} avatarUrl={reply.user.avatarUrl} labelName={name}>
+        <View {...ws("c-avatar")} style={styles.avatar}>
+          {reply.user.avatarUrl && !privacy ? <Image source={{ uri: reply.user.avatarUrl }} style={styles.avatarImage} /> : <Text style={styles.avatarText}>{Array.from(name)[0]}</Text>}
+        </View>
+      </CommentChatAvatar>
       <View style={styles.body}>
         <View style={styles.replyHead}>
           <Text numberOfLines={1} style={styles.replyName}>{name}</Text>

@@ -57,6 +57,15 @@ function message(id: string, conversationId: string, sentAt: string, text: strin
 }
 
 describe("buildChatConversationRows", () => {
+  it("opens the exact comment author even when a namesake has history or the target only has a system notice", () => {
+    const recipient = { uid: "7654321000000000001", id: "0:1:123:7654321000000000001", name: "同名用户", avatarUrl: null };
+    const conversations = [{ id: "0:1:123:456", kind: "friend" as const, name: recipient.name, messageCount: 0, ownMessageCount: 0 }];
+    expect(buildChatConversationRows([], conversations, recipient).find(row => row.id === recipient.id)).toMatchObject({ name: recipient.name, messageCount: 0 });
+    const notice = message("notice", recipient.id, "2026-08-01T10:00:00Z", "只能发一条文字消息", "system");
+    const rows = buildChatConversationRows([notice], conversations, recipient);
+    expect(rows.filter(row => row.id === recipient.id)).toHaveLength(1);
+    expect(rows.find(row => row.id === recipient.id)?.messages).toEqual([notice]);
+  });
   it("merges friend messages, keeps a useful preview, and sorts by latest time", () => {
     const rows = buildChatConversationRows([
       message("a-1", "a", "2026-08-01T10:00:00Z", "早安"),

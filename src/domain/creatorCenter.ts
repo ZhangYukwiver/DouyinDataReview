@@ -1,3 +1,5 @@
+import { chatUid } from "../../collector/chatRecipient.mjs";
+
 // 创作者中心页面的取数规则和数字格式：全部照官方网页（creator.douyin.com）的前端逻辑，
 // 同一个站点里有好几套格式化，各用在各的地方，不能混用。
 
@@ -476,6 +478,7 @@ export function commentSelectOptions(type: string, crowd: string): string {
 }
 
 export interface CreatorComment {
+  authorUid: string | null; secUid: string | null;
   id: string; avatar: string | null; name: string; isAuthor: boolean; createTime: number; replyTo: string | null;
   text: string; folded: boolean; images: string[]; likes: string; replyCount: number; replies: CreatorComment[];
 }
@@ -489,10 +492,13 @@ const lastUrl = (value: Raw | undefined) => {
 export function normalizeComment(raw: Raw): CreatorComment {
   const user = raw.user ?? {};
   const info = raw.user_info ?? {};
+  const uid = user.uid ?? info.uid ?? info.user_id;
   const replies = Array.isArray(raw.reply_comment) ? raw.reply_comment : Array.isArray(raw.reply_list) ? raw.reply_list : [];
   const images = Array.isArray(raw.image_list) ? raw.image_list.map((image: Raw) => lastUrl(image?.origin_url) ?? lastUrl(image?.medium_url) ?? lastUrl(image?.thumb_url) ?? lastUrl(image)).filter((url: string | null): url is string => Boolean(url)) : [];
   return {
     id: String(raw.cid ?? raw.comment_id ?? ""),
+    authorUid: chatUid(uid),
+    secUid: user.sec_uid ?? info.sec_uid ?? info.sec_user_id ?? null,
     avatar: lastUrl(user.avatar_thumb) ?? info.avatar_url ?? null,
     name: String(user.nickname ?? info.screen_name ?? "") || "抖音用户",
     isAuthor: raw.label_type === 1 || raw.label_text === "作者" || Boolean(raw.is_author),

@@ -2,6 +2,7 @@ import type { PersonalVideoRecord } from "../domain/personalRecords";
 import { LocalCollectorError, collectorFetch } from "./localCollector";
 
 export interface ExploreUser {
+  uid?: string | null;
   id: string; name: string; handle: string; bio: string; avatar: string | null; url: string;
   followers: number | null; following: number | null; likes: number | null; posts: number | null; followed: boolean | null;
   /** 登录账号本人的主页 */ self?: boolean;
@@ -11,6 +12,7 @@ export interface ExploreVideo extends PersonalVideoRecord {
   /** 刷视频里按想看的词条搜来混进推荐的那条 */ pickedFor?: string;
 }
 export interface ExploreComment {
+  authorUid?: string | null;
   id: string; text: string; name: string; author: ExploreUser | null; likes: number | null; replies: number; publishedAt: string | null;
   images?: string[];
   parentId?: string | null; replyToName?: string | null;

@@ -78,6 +78,8 @@ import type { ExploreConnection } from "../../services/explorer";
 import { DEFAULT_APP_STYLE, DEFAULT_STORY_STYLE, resolveStoryStyle, type AppStyle, type StoryStyle } from "../../services/appStyle";
 import Svg, { Circle } from "react-native-svg";
 import { ChatWorkspace } from "./ChatWorkspace";
+import { CommentChatContext, type CommentRecipient } from "./CommentChatAvatar";
+import { chatUid } from "../../../collector/chatRecipient.mjs";
 import { MyCommentsView } from "./MyCommentsView";
 import { RecordVideoPlayer, type RecordVideoLoader } from "./RecordVideoPlayer";
 import { VideoAnalysisBatchDialog, VideoAnalysisDialog } from "./VideoAnalysisPanel";
@@ -452,6 +454,20 @@ export function ContentWorkspace({
 
   // 侧栏最下面一行：当前账号 + 连接状态，点开是全局菜单（读取、连接与采集、切换账号、设置）
   const account = status?.account ?? null;
+  const selfUid = chatUid(account?.uid);
+  const [commentChat, setCommentChat] = useState<(CommentRecipient & { id: string; selfUid: string }) | null>(null);
+  useEffect(() => {
+    if (activeView !== "chat" || commentChat?.selfUid !== selfUid) setCommentChat(null);
+  }, [activeView, selfUid, commentChat]);
+  const openCommentChat = (recipient: CommentRecipient) => {
+    if (!selfUid) return;
+    const direct = `0:1:${selfUid}:${recipient.uid}`;
+    const reverse = `0:1:${recipient.uid}:${selfUid}`;
+    const existing = chatConversations.find(row => row.kind !== "group" && (row.id === direct || row.id === reverse));
+    const id = existing?.id ?? (BigInt(selfUid) <= BigInt(recipient.uid) ? direct : reverse);
+    setCommentChat({ ...recipient, id, selfUid });
+    onChangeView("chat");
+  };
   const syncFailed = !biliActive && chatConnected && status?.state === "error";
   const nickname = biliActive ? bilibiliAccount?.nickname : account?.nickname;
   const accountTitle = (!privacy && nickname?.trim()) || (chatConnected ? biliActive ? "B 站账号" : "抖音账号" : "未连接");
@@ -685,8 +701,11 @@ export function ContentWorkspace({
           </Pressable>
         ) : null}
 
+        <CommentChatContext.Provider value={selfUid && !biliActive ? { selfUid, connection: commentsConnection ?? null, open: openCommentChat } : null}>
         {biliActive ? bilibiliViews?.[activeView] : activeView === "catalog" ? catalog : activeView === "topics" ? topics : activeView === "platformAccounts" ? platformAccounts : activeView === "douyinKnowledge" ? douyinKnowledge : activeView === "sources" ? sources : activeView === "feed" ? feed : activeView === "explore" ? explore : activeView === "creator" ? creator : activeView === "assistant" ? assistant : activeView === "knowledge" ? knowledge : activeView === "chat" ? (
           <ChatWorkspace
+            key={selfUid}
+            recipient={commentChat?.selfUid === selfUid ? commentChat : null}
             busy={chatBusy}
             connected={chatConnected}
             status={status}
@@ -743,6 +762,7 @@ export function ContentWorkspace({
             width={mainWidth}
           />
         )}
+        </CommentChatContext.Provider>
       </View>
 
       {mobile ? (

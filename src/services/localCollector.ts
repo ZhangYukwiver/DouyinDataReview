@@ -1347,7 +1347,7 @@ export interface MyCommentReply {
   id: string;
   at: string | null;
   text: string;
-  user: { id: string | null; name: string; avatarUrl: string | null };
+  user: { id: string | null; secUid?: string; name: string; avatarUrl: string | null };
   /** 抖音给的关系标签：朋友、粉丝、作者、你的关注 */
   label: string | null;
   /** 对方在你的评论楼里回的是别人：回的是谁、那条说了什么 */

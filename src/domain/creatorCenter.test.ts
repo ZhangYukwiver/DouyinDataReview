@@ -146,10 +146,11 @@ describe("work detail", () => {
     expect(commentSelectOptions("question", "friend")).toBe("friend,question");
     const comment = normalizeComment({
       cid: "1", text: "你好[微笑]", create_time: 1791266000, digg_count: 12000, reply_comment_total: 3, label_type: 1,
-      user: { nickname: "", avatar_thumb: { url_list: ["a", "b"] } }, reply_comment: [{ cid: "2", text: "回", user: { nickname: "x" } }],
+      user: { uid: "7654321109876543210", nickname: "", avatar_thumb: { url_list: ["a", "b"] } },
+      reply_comment: [{ cid: "2", text: "回", user_info: { user_id: 456, screen_name: "x" } }],
     });
-    expect(comment).toMatchObject({ id: "1", name: "抖音用户", avatar: "b", isAuthor: true, likes: "1.2万", replyCount: 3 });
-    expect(comment.replies[0]).toMatchObject({ id: "2", name: "x" });
+    expect(comment).toMatchObject({ id: "1", name: "抖音用户", authorUid: "7654321109876543210", avatar: "b", isAuthor: true, likes: "1.2万", replyCount: 3 });
+    expect(comment.replies[0]).toMatchObject({ id: "2", name: "x", authorUid: "456" });
   });
 });
 

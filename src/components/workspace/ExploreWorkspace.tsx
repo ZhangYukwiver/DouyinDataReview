@@ -16,6 +16,7 @@ import type { RecordDownloadState } from "./LegacyContentWorkspace";
 import { RecordVideoPlayer } from "./RecordVideoPlayer";
 import { VideoAnalysisDialog } from "./VideoAnalysisPanel";
 import { CommentImagePreview, CommentImageThumbnails } from "./CommentImagePreview";
+import { CommentChatAvatar } from "./CommentChatAvatar";
 import { renderEmojiText } from "./emojiText";
 import { workspaceColors as color, workspaceFonts as font, workspaceRadii as radius } from "./workspaceTheme";
 import { ws } from "./motion";
@@ -312,8 +313,8 @@ export function ExploreWorkspace({ connection, accountId = null, onOpenSettings,
         <View style={styles.commentHeader}><Text {...ws("e-section")} style={styles.sectionTitle}>评论</Text><Button label={comments ? "刷新评论" : "读取评论"} disabled={busy} onPress={() => void load({ kind: "comments", id: video.videoId! }, "comments")} /></View>
         <View {...ws("e-box")} style={styles.composer}><TextInput accessibilityLabel="评论内容" multiline value={commentText} onChangeText={setCommentText} maxLength={500} editable={!busy} placeholder="说说你的想法…" placeholderTextColor={color.textMuted} style={styles.commentInput} /><View style={styles.between}><Text style={styles.muted}>{commentText.length}/500</Text><Button label={pending.includes(pendingKey("comment")) ? "发送结果待核验" : "发表评论"} primary disabled={busy || !commentText.trim() || pending.includes(pendingKey("comment"))} onPress={() => setIntent({ action: "comment", label: "发表评论", text: commentText.trim() })} /></View></View>
         {comments ? <>{(comments.items as ExploreComment[]).map((comment) => <View key={comment.id} style={styles.comment}>
-          <Pressable accessibilityRole="button" accessibilityLabel={`查看评论作者：${comment.name}`} disabled={busy || !comment.author} onPress={() => comment.author && openProfile(comment.author)}><Avatar user={comment.author} size={32} /></Pressable>
-          <View style={styles.commentBody}><Text style={styles.commentName}>{comment.name}</Text>
+          <CommentChatAvatar uid={comment.authorUid} secUid={comment.author?.id} name={comment.name} avatarUrl={comment.author?.avatar}><Avatar user={comment.author} size={32} /></CommentChatAvatar>
+          <View style={styles.commentBody}><Pressable accessibilityRole="button" accessibilityLabel={`查看评论作者：${comment.name}`} disabled={busy || !comment.author} onPress={() => comment.author && openProfile(comment.author)} style={{ alignSelf: "flex-start" }}><Text style={styles.commentName}>{comment.name}</Text></Pressable>
             {comment.text ? <Text style={styles.bio}>{renderEmojiText(comment.text)}</Text> : null}
             <CommentImageThumbnails images={comment.images} onPreview={setPreviewImage} />
             <Text style={styles.muted}>{date(comment.publishedAt)} · {count(comment.likes)} 赞{comment.replies ? ` · ${comment.replies} 条回复（原页查看）` : ""}</Text></View>

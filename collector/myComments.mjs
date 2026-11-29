@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { copyFile, open, readFile, rename } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { chatUid } from "./chatRecipient.mjs";
 
 // 内容库「我的评论」：自己发出的评论和评论下面的回复。来源是抖音网页「通知 → 评论」那一栏（只读，不标已读），
 // 外加在本应用里发出去的评论。抖音那一栏只留最近 100 条，所以每次读取都并进本机这份，按评论 id 去重。
@@ -25,13 +26,15 @@ const image = (value) => {
   const url = Array.isArray(value?.url_list) ? value.url_list.find((item) => typeof item === "string" && item.startsWith("https://")) : null;
   return url ? url.slice(0, 2000) : null;
 };
+const profileId = (value) => typeof value === "string" && /^[\w-]{8,200}$/u.test(value) ? value : null;
 // 不知道评论 id 的那几条（自己在别人楼里的回复）按作品、楼和正文给个稳定的 id，下次读到同一条能对上
 const textId = (videoId, threadId, text) => `t${createHash("sha1").update(`${videoId ?? ""}|${threadId}|${text}`).digest("hex").slice(0, 16)}`;
 // 只发了表情或图片的评论正文是空的
 const body = (comment) => str(comment?.text) ?? (comment?.image_list ? "[图片]" : "[表情]");
 
 function user(raw) {
-  return { id: digits(raw?.uid), name: str(raw?.nickname, 100) ?? "抖音用户", avatarUrl: image(raw?.avatar_thumb ?? raw?.avatar_168x168) };
+  const secUid = profileId(raw?.sec_uid ?? raw?.sec_user_id);
+  return { id: chatUid(raw?.uid), ...(secUid ? { secUid } : {}), name: str(raw?.nickname, 100) ?? "抖音用户", avatarUrl: image(raw?.avatar_thumb ?? raw?.avatar_168x168) };
 }
 
 function video(aweme, videoId) {
@@ -169,7 +172,7 @@ function sanitizeReply(value) {
   const who = isObject(value.user) ? value.user : {};
   return {
     id: String(value.id), at: typeof value.at === "string" ? value.at.slice(0, 40) : null, text: str(value.text),
-    user: { id: digits(who.id), name: str(who.name, 100) ?? "抖音用户", avatarUrl: typeof who.avatarUrl === "string" && who.avatarUrl.startsWith("https://") ? who.avatarUrl.slice(0, 2000) : null },
+    user: { id: chatUid(who.id), ...(profileId(who.secUid) ? { secUid: who.secUid } : {}), name: str(who.name, 100) ?? "抖音用户", avatarUrl: typeof who.avatarUrl === "string" && who.avatarUrl.startsWith("https://") ? who.avatarUrl.slice(0, 2000) : null },
     label: str(value.label, 20),
     ...(Object.hasOwn(value, "quote") ? { replyToName: str(value.replyToName, 100), quote: str(value.quote) } : {}),
   };

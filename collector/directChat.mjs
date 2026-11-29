@@ -17,7 +17,7 @@ export function buildDirectImRequest(session, command, body, { sequence = random
     browser_name: "Mozilla", browser_version: session.userAgent.replace(/^Mozilla\//u, ""), browser_online: "true",
     screen_width: values.screen_width || "1920", screen_height: values.screen_height || "1080", referer: "https://www.douyin.com/jingxuan",
     timezone_name: "Asia/Shanghai", deviceId: "0", "is-retry": "0", ...headers };
-  const writing = command === 100;
+  const writing = command === 100 || command === 609;
   return encodeProto([n(1, command), n(2, sequence), s(3, "0.1.8"), s(4, ""), n(5, 3), n(6, writing ? 0 : 1), s(7, "0d50935:feat/pc-im-group"),
     m(8, body), s(9, "0"), s(11, "douyin_pc"), s(14, "360000"), ...Object.entries(map).map(([key, value]) => kv(15, key, value)),
     n(18, 1), s(21, "douyin_web"), s(22, "web_sdk")]);
@@ -105,7 +105,7 @@ export class DirectChatClient {
     const url = new URL(pathname, "https://imapi.douyin.com");
     url.search = new URLSearchParams({ verifyFp: this.api.cookie("s_v_web_id"), fp: this.api.cookie("s_v_web_id"),
       msToken: security.msToken || this.api.cookie("msToken") }).toString();
-    const writing = command === 100;
+    const writing = command === 100 || command === 609;
     const signed = writing ? await signDirectRequest(this.api, url)
       : `${url.origin}${url.pathname}`;
     const bodyBytes = buildDirectImRequest(this.api.session, command, body, { headers });
@@ -223,13 +223,28 @@ export class DirectChatClient {
   }
   async send(input, { content, messageType = 7, onDispatch = () => {} } = {}) {
     const request = validateChatSend(input);
-    let conversation = this.conversations.get(request.conversationId);
-    if (!conversation) throw new ChatSendError("conversation_unavailable", "当前账号找不到这个会话。", 410);
+    const { conversationId, recipientUid } = request;
+    const selfUid = this.api.session.uid;
+    if (recipientUid && conversationUserId(conversationId, selfUid) !== recipientUid)
+      throw new ChatSendError("invalid_request", "当前账号与私信收件人不匹配，请重新打开评论。", 400);
+    if (!this.conversations.has(conversationId) && !recipientUid)
+      throw new ChatSendError("conversation_unavailable", "当前账号找不到这个会话。", 410);
     const identity = await this.identityToken();
-    try { conversation = await this.refreshConversation(conversation.id); }
+    const headers = { identity_security_token: JSON.stringify({ token: identity.token }), identity_security_device_id: identity.deviceId, identity_security_aid: "" };
+    if (!this.conversations.has(conversationId)) {
+      // 仅在用户发送第一条消息时向抖音申请单聊，核对回执里的双方账号后再发正文。
+      const result = await this.request("/v2/conversation/create", 609, [m(609, [n(1, 1), n(2, recipientUid), n(2, selfUid)])]);
+      const body = protoChild(result.body, 609);
+      const created = parseDirectConversation(protoChild(body, 1));
+      if ((protoInteger(body, 5) ?? "0") !== "0" || (protoInteger(body, 2) ?? "0") !== "0" || created?.type !== 1 || created.id !== conversationId)
+        throw new ChatSendError("conversation_unavailable", "抖音未能打开与这位用户的私信会话。", 409);
+      this.conversations.set(conversationId, created);
+    }
+    let conversation;
+    try { conversation = await this.refreshConversation(conversationId); }
     catch (error) {
       // 有的号查会话资料被拒（回执码 1），但接收时缓存的票据还能发；没缓存票据才报错，报错里带上是哪一步、回执码多少
-      const cached = this.conversations.get(conversation.id);
+      const cached = this.conversations.get(conversationId);
       if (error.code !== "platform_rejected" || !cached?.ticket) {
         if (error.code === "platform_rejected") error.message = `抖音拒绝了发送前的会话资料查询（回执码 ${error.platformStatus ?? "无"}），消息未提交。`;
         error.step = "conversation_info";
@@ -237,6 +252,8 @@ export class DirectChatClient {
       }
       conversation = cached;
     }
+    if (recipientUid && conversation.type !== 1)
+      throw new ChatSendError("conversation_unavailable", "抖音返回的会话与私信收件人不匹配。", 409);
     if (!conversation.ticket) throw new ChatSendError("conversation_unavailable", "抖音尚未提供这个会话的发送票据。", 410);
     const payload = content || { aweType: 700, type: 0, richTextInfos: [], text: request.text };
     const clientId = request.requestId;
@@ -246,7 +263,7 @@ export class DirectChatClient {
     let dispatched = false;
     try {
       const response = await this.request("/v1/message/send", 100, [m(100, body)], {
-        headers: { identity_security_token: JSON.stringify({ token: identity.token }), identity_security_device_id: identity.deviceId, identity_security_aid: "" },
+        headers,
         onDispatch: () => { dispatched = true; onDispatch(); },
       });
       const acknowledgement = protoChild(response.body, 100), serverId = protoInteger(acknowledgement, 1);
