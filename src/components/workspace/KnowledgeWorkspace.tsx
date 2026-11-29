@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { BookOpenText, ChevronRight } from "lucide-react-native";
+import { knowledgeQuery } from "../../../collector/knowledgeQuery.mjs";
 import type { PersonalRecordCollection } from "../../domain/personalRecords";
 import { assistantConfigReady, loadAssistantConfig } from "../../services/assistant";
 import type { ExploreConnection } from "../../services/explorer";
@@ -41,6 +42,18 @@ export function KnowledgeWorkspace({ connection: given, accountId, records, onOp
   const [notice, setNotice] = useState("");
   const [opened, open] = useState<{ videoId: string; title: string } | null>(null);
   const asking = useRef<AbortController | null>(null);
+  const [previousQuestion, setPreviousQuestion] = useState("");
+
+  useEffect(() => {
+    asking.current?.abort();
+    asking.current = null;
+    setPreviousQuestion("");
+    setAnswer(null);
+    setHits(null);
+    setNotice("");
+    setBusy("");
+    return () => { asking.current?.abort(); };
+  }, [connection, accountId]);
 
   const titles = useMemo(() => {
     const index = new Map<string, string>();
@@ -114,10 +127,14 @@ export function KnowledgeWorkspace({ connection: given, accountId, records, onOp
   const search = async () => {
     const text = query.trim();
     if (!text || busy) return;
-    setBusy("search"); setNotice(""); setAnswer(null); setHits(null);
-    try { setHits((await searchKnowledge(connection, accountId, text, await queryVector(text))).hits); }
-    catch (cause) { setNotice(message(cause, "检索失败，请重试。")); }
-    finally { setBusy(""); }
+    const controller = new AbortController();
+    asking.current = controller;
+    setBusy("search"); setNotice(""); setAnswer(null); setHits(null); setPreviousQuestion("");
+    try {
+      const result = await searchKnowledge(connection, accountId, text, await queryVector(text), controller.signal);
+      if (!controller.signal.aborted) setHits(result.hits);
+    } catch (cause) { if (!controller.signal.aborted) setNotice(message(cause, "检索失败，请重试。")); }
+    finally { if (asking.current === controller) { asking.current = null; setBusy(""); } }
   };
   const ask = async () => {
     const text = query.trim();
@@ -129,10 +146,14 @@ export function KnowledgeWorkspace({ connection: given, accountId, records, onOp
     // 上一问的回答先清掉，这一问没检索到或出错时不会把旧回答当成这一问的
     setBusy("ask"); setNotice(""); setHits(null); setAnswer(null);
     try {
-      const reply = await askKnowledge(connection, accountId, text, await queryVector(text), config, controller.signal);
+      const retrieval = knowledgeQuery(text, previousQuestion);
+      const reply = await askKnowledge(connection, accountId, text, await queryVector(retrieval), config, controller.signal, previousQuestion);
+      if (controller.signal.aborted) return;
       if (reply.notice) setNotice(reply.notice); else setAnswer({ ...reply, question: text });
+      // 无答案时也保留用户刚问的对象，以便继续把问题补充完整。
+      setPreviousQuestion(retrieval);
     } catch (cause) { if (!controller.signal.aborted) setNotice(message(cause, "提问失败，请重试。")); }
-    finally { if (asking.current === controller) asking.current = null; setBusy(""); }
+    finally { if (asking.current === controller) { asking.current = null; setBusy(""); } }
   };
 
   const embedded = view ? `${view.embedded} / ${view.unique}` : "";
@@ -159,12 +180,14 @@ export function KnowledgeWorkspace({ connection: given, accountId, records, onOp
           value={query} onChangeText={setQuery} onSubmitEditing={() => void search()} maxLength={1000} />
         <SmallButton label={busy === "search" ? "检索中…" : "检索"} disabled={!query.trim() || !!busy} onPress={() => void search()} />
         <SmallButton label={busy === "ask" ? "AI 回答中…" : "问 AI"} disabled={!query.trim() || !!busy} onPress={() => void ask()} />
+        {previousQuestion ? <SmallButton label="新问题" disabled={!!busy} onPress={() => { setPreviousQuestion(""); setQuery(""); setAnswer(null); setNotice(""); }} /> : null}
         {busy === "ask" ? <SmallButton label="停止" onPress={() => asking.current?.abort()} /> : null}
       </View>
       {notice ? <View style={kit.row}><Text style={[kit.body, { flex: 1 }]}>{notice}</Text>{notice === AI_NOTICE ? <SmallButton label="去设置" onPress={onOpenAiSettings} /> : null}</View> : null}
       {answer ? <View style={{ gap: 12 }}>
         <Text style={kit.subhead}>{answer.question}</Text>
         <Markdown text={answer.answer} />
+        {answer.missing ? <Text style={kit.muted}>资料还缺少：{answer.missing}</Text> : null}
         {answer.citationWarning ? <Text style={[kit.muted, { color: color.danger }]}>{answer.citationWarning}</Text> : null}
         <Text style={kit.muted}>引用的片段</Text>
         {answer.sources.map(hit => <Passage key={hit.id} hit={hit} title={titleOf(hit)} onOpen={() => open({ videoId: hit.videoId, title: titleOf(hit) })} />)}

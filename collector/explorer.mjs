@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { normalizeAweme, normalizeRecord } from "./normalizer.mjs";
+import { chatUid } from "./chatRecipient.mjs";
 import { pageNeedsVerification, prepareReadOnlyPage } from "./readOnlyPage.mjs";
 import "../extension/filter.js";
 
@@ -18,7 +19,7 @@ export function normalizeExploreUser(raw) {
   if (!raw || typeof raw !== "object") return null;
   const id = text(raw.sec_uid ?? raw.sec_user_id, 200);
   if (!/^[\w-]{8,200}$/u.test(id)) return null;
-  return { id, name: text(raw.nickname) || "抖音用户", handle: text(raw.unique_id || raw.short_id), bio: text(raw.signature, 1500),
+  return { id, uid: chatUid(raw.uid), name: text(raw.nickname) || "抖音用户", handle: text(raw.unique_id || raw.short_id), bio: text(raw.signature, 1500),
     avatar: image(raw.avatar_thumb ?? raw.avatar_medium), followers: number(raw.follower_count), following: number(raw.following_count),
     likes: number(raw.total_favorited), posts: number(raw.aweme_count), followed: raw.follow_status === 2 ? true : flag(raw.follow_status),
     url: `https://www.douyin.com/user/${id}` };
@@ -34,7 +35,7 @@ export function normalizeExploreVideo(raw) {
 export function normalizeExploreComment(raw) {
   if (!raw || !raw.cid || typeof raw.text !== "string") return null;
   const date = number(raw.create_time);
-  return { id: String(raw.cid), text: text(raw.text, 3000), author: normalizeExploreUser(raw.user),
+  return { id: String(raw.cid), text: text(raw.text, 3000), author: normalizeExploreUser(raw.user), authorUid: chatUid(raw.user?.uid),
     images: [image(raw.sticker?.animate_url ?? raw.sticker?.static_url),
       ...(Array.isArray(raw.image_list) ? raw.image_list : []).map((item) => image(item.origin_url ?? item))].filter(Boolean).slice(0, 6),
     name: text(raw.user?.nickname) || "抖音用户", likes: number(raw.digg_count), replies: number(raw.reply_comment_total) ?? 0,

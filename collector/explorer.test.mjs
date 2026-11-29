@@ -144,6 +144,12 @@ describe("explore data boundaries and pagination", () => {
     expect(normalizeExploreComment({ cid: "c1", text: "好", user: author, digg_count: 0 })).toMatchObject({ text: "好", likes: 0 });
     expect(normalizeExploreUser({ ...author, avatar_thumb: { url_list: ["https://example.invalid/a.png"] } }).avatar).toBeNull();
   });
+  it("keeps an exact private-chat recipient even without a profile link and drops rounded numeric UIDs", () => {
+    const uid = "7654321109876543210";
+    const raw = { cid: "c1", text: "好", user: { uid, nickname: "评论人" } };
+    expect(normalizeExploreComment(raw)).toMatchObject({ author: null, authorUid: uid });
+    expect(normalizeExploreComment({ ...raw, user: { uid: Number(uid) } }).authorUid).toBeNull();
+  });
   it("keeps sticker-only comments visible and filters untrusted comment images", () => {
     expect(normalizeExploreComment({ cid: "sticker", text: "", sticker: { animate_url: { url_list: ["https://p3.douyinpic.com/sticker.webp"] } },
       image_list: [{ origin_url: { url_list: ["https://example.invalid/image.png"] } }], user: author,

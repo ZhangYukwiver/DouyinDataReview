@@ -1486,7 +1486,7 @@ export class DouyinCollector {
   async sendChatMessage(input) {
     this.assertReadPermission("chat");
     const request = validateChatSend(input);
-    const fingerprint = `${request.conversationId}\n${request.text}`;
+    const fingerprint = JSON.stringify([request.conversationId, request.recipientUid, request.text]);
     const previous = this.chatSends.get(request.requestId);
     if (previous) {
       if (previous.fingerprint !== fingerprint) throw new ChatSendError("invalid_request", "请重新发送这条消息。", 400);

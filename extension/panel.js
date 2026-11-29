@@ -57,7 +57,9 @@
         .mark { color:#80e2d4;font-size:16px;font-weight:750;letter-spacing:-1px }
         .panel { width:min(324px,calc(100vw - 32px));max-height:calc(100dvh - 90px);overflow:auto;padding:15px }
         header,.tabs,footer,.setting-head { display:flex;align-items:center }
-        header { gap:9px;margin-bottom:13px;cursor:move;touch-action:none;user-select:none }
+        header,.launcher { cursor:grab;touch-action:none;user-select:none }
+        header:active,.launcher:active { cursor:grabbing }
+        header { gap:9px;margin-bottom:13px }
         strong { font-size:16px }
         .close { margin-left:auto;color:#c3c4cb;font-size:21px;line-height:24px;width:30px;height:30px }
         .tabs { padding:3px;background:#15161a;border-radius:9px;gap:3px;margin-bottom:14px }
@@ -81,7 +83,7 @@
         .meta { margin-top:3px;overflow-wrap:anywhere }
       </style>
       <div class="wrap">
-        <button class="launcher" aria-expanded="false" aria-controls="feed-panel"><span class="mark" aria-hidden="true">≋</span>推荐助手</button>
+        <button class="launcher" title="点击展开，拖动调整位置" aria-expanded="false" aria-controls="feed-panel"><span class="mark" aria-hidden="true">≋</span>推荐助手</button>
         <section class="panel" id="feed-panel" aria-label="推荐助手" hidden>
           <header tabindex="-1"><span class="mark" aria-hidden="true">≋</span><strong>推荐助手</strong><button class="close" aria-label="收起悬浮窗">×</button></header>
           <nav class="tabs" aria-label="推荐助手视图"><button data-tab="settings">词条</button><button data-tab="inserted">已插入</button><button data-tab="blocked">已屏蔽</button></nav>
@@ -106,7 +108,7 @@
     const quality = $("#quality"), downloadMode = $("#download-mode");
     quality.onchange = () => { $("#quality-hint").hidden = quality.value === "auto"; };
     let tab = "settings", base = null, saving = false, disposed = false;
-    let historyRequest = 0, historyTimer, progressTimer, drag = null;
+    let historyRequest = 0, historyTimer, progressTimer, skipLauncherClick = false;
     const request = async message => {
       try { return await send(message) || { error: "扩展连接已断开，请刷新抖音页。" }; }
       catch { return { error: "扩展连接已断开，请刷新抖音页。" }; }
@@ -183,7 +185,9 @@
       if (type === "keydown" && event.key === "Escape" && !panel.hidden && !event.isComposing) close();
       event.stopPropagation();
     });
-    launcher.onclick = async () => {
+    launcher.onclick = async event => {
+      // 拖动松手后也会产生 click；键盘激活（detail 为 0）仍应展开。
+      if (skipLauncherClick && event.detail !== 0) return;
       launcher.hidden = true; panel.hidden = false; launcher.setAttribute("aria-expanded","true");
       select(tab); $(".close").focus(); fit();
       const value = await request({ type:"panel:settings" });
@@ -235,15 +239,29 @@
     }
     function fit() { if (host.style.getPropertyValue("--dyf-left")) { const r = host.getBoundingClientRect(); position(r.left,r.top); } }
     const header = $("header");
-    header.onpointerdown = event => {
-      if (event.button !== 0 || event.target.closest("button")) return;
-      event.preventDefault();
-      header.focus({ preventScroll: true });
-      const r = host.getBoundingClientRect();
-      drag = [event.clientX-r.left, event.clientY-r.top]; header.setPointerCapture(event.pointerId);
-    };
-    header.onpointermove = event => { if (drag) position(event.clientX-drag[0], event.clientY-drag[1]); };
-    header.onlostpointercapture = () => { drag = null; };
+    for (const handle of [launcher, header]) {
+      let drag = null;
+      handle.onpointerdown = event => {
+        if (!event.isPrimary || event.button !== 0 || (handle === header && event.target.closest("button"))) return;
+        if (handle === launcher) skipLauncherClick = false;
+        else {
+          event.preventDefault();
+          header.focus({ preventScroll: true });
+        }
+        const { left, top } = host.getBoundingClientRect();
+        drag = { id: event.pointerId, x: event.clientX, y: event.clientY, left, top, moved: false };
+        handle.setPointerCapture(event.pointerId);
+      };
+      handle.onpointermove = event => {
+        if (drag?.id !== event.pointerId) return;
+        const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
+        if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+        drag.moved = true;
+        if (handle === launcher) skipLauncherClick = true;
+        position(drag.left + dx, drag.top + dy);
+      };
+      handle.onlostpointercapture = event => { if (drag?.id === event.pointerId) drag = null; };
+    }
     window.addEventListener("resize", fit);
     document.documentElement.append(host); editState();
     const observer = new ResizeObserver(fit);

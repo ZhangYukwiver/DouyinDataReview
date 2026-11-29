@@ -13,6 +13,7 @@ import { Bars, BarList, chartPalette, Donut, LineChart } from "./CreatorCharts";
 import { Empty, ErrorLine, kit, Loading, MetricTile, Panel, RankTable, Segmented, SmallButton, Tabs, useCreator, type Raw } from "./CreatorKit";
 import { renderEmojiText } from "./emojiText";
 import { CommentImagePreview, CommentImageThumbnails } from "./CommentImagePreview";
+import { CommentChatAvatar } from "./CommentChatAvatar";
 import { workspaceColors as color, workspaceFonts as font, workspaceRadii as radius } from "./workspaceTheme";
 import { ws } from "./motion";
 
@@ -451,6 +452,7 @@ function Comments({ ctx }: { ctx: DetailContext }) {
         ...(top ? { replyTo: top.id } : {}), ...(target?.parent ? { replyToReply: target.comment.id } : {}) });
       if (outcome.outcome !== "confirmed" || !outcome.comment) { setNotice(outcome.message); return; }
       const posted: CreatorComment = { id: outcome.comment.id, avatar: outcome.comment.author?.avatar ?? null, name: outcome.comment.name, isAuthor: true,
+        authorUid: outcome.comment.authorUid ?? null, secUid: outcome.comment.author?.id ?? null,
         createTime: Math.floor(Date.now() / 1000), replyTo: target?.parent ? target.comment.name : null, text: outcome.comment.text, folded: false,
         images: [], likes: "0", replyCount: 0, replies: [] };
       setList((current) => top ? current.map((entry) => entry.id === top.id ? { ...entry, replyCount: entry.replyCount + 1, replies: [...entry.replies, posted] } : entry) : [posted, ...current]);
@@ -551,7 +553,9 @@ function Comments({ ctx }: { ctx: DetailContext }) {
 
 function CommentBody({ comment, onReply, onPreviewImage }: { comment: CreatorComment; onReply: () => void; onPreviewImage: (url: string) => void }) {
   return <View style={styles.commentRow}>
-    {comment.avatar ? <Image source={{ uri: comment.avatar }} style={styles.commentAvatar} /> : <View style={[styles.commentAvatar, { backgroundColor: color.surfaceMuted }]} />}
+    <CommentChatAvatar uid={comment.authorUid} secUid={comment.secUid} name={comment.name} avatarUrl={comment.avatar}>
+      {comment.avatar ? <Image source={{ uri: comment.avatar }} style={styles.commentAvatar} /> : <View style={[styles.commentAvatar, { backgroundColor: color.surfaceMuted }]} />}
+    </CommentChatAvatar>
     <View style={{ flex: 1, minWidth: 0, gap: 5 }}>
       <View style={kit.row}><Text style={styles.commentName}>{comment.name}</Text>{comment.isAuthor ? <Text {...ws("cr-note")} style={styles.author}>作者</Text> : null}</View>
       <Text style={kit.body}>{comment.folded ? "该评论被折叠" : <>{comment.replyTo ? `回复 ${comment.replyTo}：` : ""}{renderEmojiText(comment.text)}</>}</Text>

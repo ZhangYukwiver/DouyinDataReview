@@ -150,6 +150,28 @@ describe("native chat protocol",()=>{
     chat.refreshConversation=async()=>conversation();
     expect((await chat.send({...input,requestId:"request-moderated-123"})).outcome).toBe("rejected"); await api.close();
   });
+  it("creates a missing private conversation only for an explicit, matching comment recipient", async () => {
+    let returned = "0:1:123:789";
+    const { api, fetch } = directApiFixture((url, options) => {
+      if (!url.pathname.endsWith("/conversation/create")) return handler(url, options);
+      const body = protoChild(protoChild(decodeProto(options.data), 8), 609);
+      expect(protoInteger(body, 1)).toBe("1");
+      expect(body.filter(([field]) => field === 2).map(([, item]) => String(item.value))).toEqual(["456", "123"]);
+      return { buffer: imResponse(609, [m(1, imConversation(returned)), n(5, 0)]) };
+    });
+    const chat = new DirectChatClient(api);
+    const input = { requestId: "request-first-message", conversationId: cid, text: "你好" };
+    try {
+      await expect(chat.send(input)).rejects.toMatchObject({ code: "conversation_unavailable" });
+      await expect(chat.send({ ...input, recipientUid: "789" })).rejects.toMatchObject({ code: "invalid_request" });
+      expect(fetch).not.toHaveBeenCalled();
+      await expect(chat.send({ ...input, recipientUid: "456" })).rejects.toMatchObject({ code: "conversation_unavailable" });
+      expect(fetch.mock.calls.some(([url]) => url.endsWith("/send") || url.includes("/message/send?"))).toBe(false);
+      expect(chat.conversations.size).toBe(0);
+      returned = cid;
+      await expect(chat.send({ ...input, recipientUid: "456" })).resolves.toMatchObject({ outcome: "confirmed", chatMessage: { conversationId: cid } });
+    } finally { await api.close(); }
+  });
   it("keeps transport failures ambiguous without retrying, and throws pre-dispatch failures",async()=>{
     const {api,fetch}=directApiFixture((url,options)=>url.pathname.endsWith("/send") ? Promise.reject(new Error("closed")) : handler(url,options));
     const chat=new DirectChatClient(api);chat.conversations.set(cid,conversation());const onDispatch=vi.fn();

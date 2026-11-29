@@ -1,6 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { normalizeChatPayload } from "./chatNormalizer.mjs";
 import { pageNeedsVerification } from "./readOnlyPage.mjs";
+import { chatUid } from "./chatRecipient.mjs";
 
 // Type into the website's own composer and let it send: the site owns signing,
 // tickets and the transport. Hooks verified on www.douyin.com/chat 2026-09-17;
@@ -26,7 +27,10 @@ export function validateChatSend(input) {
   const text = typeof input.text === "string" ? input.text.replace(/\r\n?/gu, "\n") : "";
   if (!text.trim()) throw new ChatSendError("invalid_request", "不能发送空白消息。", 400);
   if (text.length > CHAT_TEXT_LIMIT) throw new ChatSendError("invalid_request", "消息太长了，分几条发吧。", 400);
-  return { requestId: input.requestId, conversationId: input.conversationId, text };
+  if (input.recipientUid !== undefined && (typeof input.recipientUid !== "string" || !chatUid(input.recipientUid)))
+    throw new ChatSendError("invalid_request", "评论作者的账号标识无效。", 400);
+  return { requestId: input.requestId, conversationId: input.conversationId, text,
+    ...(input.recipientUid ? { recipientUid: input.recipientUid } : {}) };
 }
 
 // The three helpers below run inside the page.

@@ -57,6 +57,9 @@ import { renderEmojiText } from "./emojiText";
 import { SparkCardPreview } from "./SparkCardPreview";
 import { buildConversationExport, saveConversationExport } from "../../services/conversationExport";
 import { GroupExportDialog } from "./DataExportDialog";
+import type { CommentRecipient } from "./CommentChatAvatar";
+
+type ChatRecipient = CommentRecipient & { id: string };
 
 const webPointer = Platform.OS === "web" ? ({ cursor: "pointer" } as object) : null;
 // 与抖音网页输入框的上限一致
@@ -67,6 +70,7 @@ const webAutoHeight = Platform.OS === "web" ? ({ fieldSizing: "content" } as obj
 type ChatFilter = "all" | "friend" | "group";
 
 export interface ChatWorkspaceProps {
+  recipient?: ChatRecipient | null;
   mobile: boolean;
   messages: ChatMessage[];
   conversations: ChatConversationSummary[];
@@ -113,6 +117,7 @@ const MESSAGE_AUTO_SCROLL_THRESHOLD = 72;
 export function buildChatConversationRows(
   messages: readonly ChatMessage[],
   conversations: readonly ChatConversationSummary[],
+  recipient?: ChatRecipient | null,
 ): ChatConversationRow[] {
   const byId = new Map<string, {
     id: string;
@@ -162,8 +167,19 @@ export function buildChatConversationRows(
     byId.set(id, current);
   }
 
+  if (recipient) {
+    const current = byId.get(recipient.id);
+    if (current) {
+      current.rawName ||= recipient.name;
+      current.avatarUrl ??= safeChatAvatarUrl(recipient.avatarUrl);
+    } else {
+      byId.set(recipient.id, { id: recipient.id, kind: "unknown", rawName: recipient.name,
+        avatarUrl: safeChatAvatarUrl(recipient.avatarUrl), messages: [], messageCount: 0, ownMessageCount: 0, lastActiveAt: null });
+    }
+  }
+
   // 只有抖音系统提示、没有一句真消息的会话不算聊天（比如抖音顺手建出来的空会话），不进列表
-  const rows = [...byId.values()].filter((entry) => entry.kind === "group" || !entry.messages.length || entry.messages.some((message) => message.type !== "system")).map((entry) => {
+  const rows = [...byId.values()].filter((entry) => entry.id === recipient?.id || entry.kind === "group" || !entry.messages.length || entry.messages.some((message) => message.type !== "system")).map((entry) => {
     const sortedMessages = [...entry.messages].sort(compareMessageTime);
     const latest = sortedMessages[sortedMessages.length - 1] ?? null;
     // Unsupported payloads can arrive after a readable message. Keep the
@@ -204,6 +220,7 @@ export function buildChatConversationRows(
 }
 
 export function ChatWorkspace({
+  recipient = null,
   mobile,
   messages,
   conversations,
@@ -219,7 +236,7 @@ export function ChatWorkspace({
   onOpenRecord,
   onOpenSettings,
 }: ChatWorkspaceProps) {
-  const rows = useMemo(() => buildChatConversationRows(messages, conversations), [conversations, messages]);
+  const rows = useMemo(() => buildChatConversationRows(messages, conversations, recipient), [conversations, messages, recipient]);
   // Use the authenticated Douyin UID, not the local account directory ID or
   // the most frequent sender (which can be a friend or the self-chat thread).
   const selfId = status?.account?.uid?.trim() || null;
@@ -227,8 +244,8 @@ export function ChatWorkspace({
   const [sparkBoard, setSparkBoard] = useState(false);
   const [filter, setFilter] = useState<ChatFilter>("all");
   const [query, setQuery] = useState("");
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [mobileDetail, setMobileDetail] = useState(false);
+  const [selectedId, setSelectedId] = useState<string | null>(recipient?.id ?? null);
+  const [mobileDetail, setMobileDetail] = useState(Boolean(recipient));
   const searchRef = useRef<TextInput>(null);
   const now = useMinuteClock();
   const friendRows = useMemo(() => rows.filter((row) => row.kind !== "group"), [rows]);
@@ -328,7 +345,8 @@ export function ChatWorkspace({
       : status?.chat.state !== "observing" || status.chat.progress ? "聊天历史整理完就能发消息"
         : status.chatConnection !== "connected" ? "消息连接好了才能发"
           : privacy ? "隐私模式下不能发消息" : null;
-  const sendMessage = (conversationId: string, text: string) => sendChatMessage(sendConnection!, conversationId, text, selectedAccountId);
+  const sendMessage = (conversationId: string, text: string) =>
+    sendChatMessage(sendConnection!, conversationId, text, selectedAccountId, recipient?.id === conversationId ? recipient.uid : undefined);
   const renewRun = useSyncExternalStore(sparkRenewJob.subscribe, sparkRenewJob.snapshot);
 
   return (

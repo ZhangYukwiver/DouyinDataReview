@@ -10,6 +10,7 @@ import { LocalCollectorError, type PlaybackMedia } from "../../services/localCol
 import { VideoAnalysisPanel } from "./VideoAnalysisPanel";
 import type { RecordDownloadState } from "./LegacyContentWorkspace";
 import { PlaybackContext } from "./PlaybackContext";
+import { CommentChatAvatar } from "./CommentChatAvatar";
 import { CommentImagePreview, CommentImageThumbnails } from "./CommentImagePreview";
 import "./RecordVideoPlayer.css";
 
@@ -635,7 +636,9 @@ const VideoComments = memo(function VideoComments({ record, connection, ready, o
 
 function CommentRow({ comment, onReply, onPreviewImage }: { comment: ExploreComment; onReply?: (comment: ExploreComment) => void; onPreviewImage: (url: string) => void }) {
   return <div className="rv-comment-row">
-    <div className="rv-comment-avatar">{comment.author?.avatar ? <img src={comment.author.avatar} alt="" referrerPolicy="no-referrer" loading="lazy" /> : comment.name.slice(0, 1)}</div>
+    <CommentChatAvatar uid={comment.authorUid} secUid={comment.author?.id} name={comment.name} avatarUrl={comment.author?.avatar}>
+      <div className="rv-comment-avatar">{comment.author?.avatar ? <img src={comment.author.avatar} alt="" referrerPolicy="no-referrer" loading="lazy" /> : comment.name.slice(0, 1)}</div>
+    </CommentChatAvatar>
     <div className="rv-comment-body"><strong>{comment.name}{comment.replyToName ? <span className="rv-reply-to"> 回复 @{comment.replyToName}</span> : null}</strong>
       {comment.text ? <p><EmojiText text={comment.text} /></p> : !comment.images?.length ? <p>[图片]</p> : null}
       <CommentImageThumbnails images={comment.images} onPreview={onPreviewImage} />

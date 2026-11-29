@@ -282,20 +282,14 @@ export function cliEnv(id, base, { proxy = null, extra = {} } = {}) {
   return { ...env, ...extra };
 }
 
-/**
- * 不加载用户的 config.toml 时，自己读出顶层的几项：默认模型（留空时用），凭据存在哪（存在钥匙串里的不告诉它就找不到）。
- * 默认走第三方中转的配置不加载就丢了中转，那家的模型名官方后端不认，这时模型留空让 Codex 用内置默认。
- */
-export async function codexUserConfig(env, home = os.homedir()) {
+/** 隔离运行的 CLI 需要知道凭据存在哪。模型留空时由实际启动的 CLI 选默认值。 */
+export async function codexAuthStore(env, home = os.homedir()) {
   const file = path.join(env.CODEX_HOME || path.join(home, ".codex"), "config.toml");
   let text = "";
-  try { text = await readFile(file, "utf8"); } catch { return { model: "", authStore: "" }; }
+  try { text = await readFile(file, "utf8"); } catch { return ""; }
   const top = text.split(/^\s*\[/mu)[0];
-  const value = (key) => top.match(new RegExp(`^\\s*${key}\\s*=\\s*"([^"\\n]{1,200})"\\s*(?:#.*)?$`, "mu"))?.[1] ?? "";
-  const provider = value("model_provider");
-  const relay = (provider && provider !== "openai") || value("openai_base_url");
-  const authStore = value("cli_auth_credentials_store");
-  return { model: relay ? "" : value("model").slice(0, 120), authStore: CODEX_AUTH_STORES.has(authStore) ? authStore : "" };
+  const authStore = top.match(/^\s*cli_auth_credentials_store\s*=\s*"([^"\n]+)"\s*(?:#.*)?$/mu)?.[1];
+  return CODEX_AUTH_STORES.has(authStore) ? authStore : "";
 }
 
 export function claudeArgs({ systemFile, mcpFile, model, settingsFile = "", maxTurns = MAX_TURNS }) {
@@ -428,6 +422,7 @@ export function cliFailure(id, { failure, code = null, stderr = "", model = "" }
     return new LocalAiError("local_rate_limit", `${label} 这段时间的用量到上限了，等额度恢复了再试。`);
   }
   if (status === 404 || /model_not_found|model .*not (supported|found|exist)|unrecognized_model/iu.test(text)) {
+    if (id === "codex" && !model) return new LocalAiError("local_model", "Codex 的默认模型暂时不可用。请更新本机 Codex CLI，或到 AI 设置里填写当前账号可用的模型。");
     return new LocalAiError("local_model", `${label} 用不了「${model || "默认"}」这个模型，到 AI 设置里换一个，或者留空用默认模型。`);
   }
   if (status === 529 || /overloaded/iu.test(text)) return new LocalAiError("local_busy", `${label} 那边现在太忙，稍后再试。`);
@@ -660,14 +655,14 @@ export function createLocalAi({
     promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
   }));
 
-  /** 起进程前的准备：确认能用、找到程序、定下模型（Codex 留空时读用户配置里的）。 */
-  const setup = (id, model, signal) => abortable((async () => {
+  /** 起进程前确认运行时可用，并读取它需要的登录设置。 */
+  const setup = (id, signal) => abortable((async () => {
     const found = await ready(id);
     const spec = await resolve(id, false);
     if (!spec) throw new LocalAiError("local_missing", found.message, 503);
-    const codex = id === "codex" ? await codexUserConfig(await baseEnv(false), home) : null;
+    const authStore = id === "codex" ? await codexAuthStore(await baseEnv(false), home) : "";
     const claude = id === "claude" ? await claudeUserSettings(await baseEnv(false), home) : null;
-    return { found, spec, model: model || codex?.model || "", authStore: codex?.authStore ?? "", apiKeyHelper: claude?.apiKeyHelper ?? "" };
+    return { found, spec, authStore, apiKeyHelper: claude?.apiKeyHelper ?? "" };
   })(), AbortSignal.any([signal, closed.signal].filter(Boolean)));
 
   // Codex 会把「$技能名」展开成用户本机那个技能的全文（抖音标题、私信这类外来文字里可能有）：换成全角就不会。
@@ -679,14 +674,14 @@ export function createLocalAi({
    * onText(这一段说完的话)、onDelta(这一段到目前为止的字)：Claude 能逐字出，Codex 只能一段一段出。
    */
   const converse = async (id, { model = "", systemPrompt, prompt, imagePaths = [], outputSchema, mcp, signal, onText = () => undefined, onDelta = () => undefined }) => {
-    const { found, spec, model: chosen, authStore, apiKeyHelper } = await setup(id, model, signal);
+    const { found, spec, authStore, apiKeyHelper } = await setup(id, signal);
     if (id === "workbuddy" && spec.workbuddy) {
       try {
-        return await converseWorkbuddy({ ...spec.workbuddy, model: chosen, systemPrompt, prompt, mcp,
+        return await converseWorkbuddy({ ...spec.workbuddy, model, systemPrompt, prompt, mcp,
           signal: AbortSignal.any([signal, closed.signal].filter(Boolean)), onText, onDelta });
       } catch (error) {
         if (error instanceof WorkbuddyError) throw new LocalAiError(error.code, error.message, error.status);
-        if (error.code === "provider_error") throw cliFailure(id, { failure: { kind: "api", status: error.httpStatus, text: error.message }, model: chosen });
+        if (error.code === "provider_error") throw cliFailure(id, { failure: { kind: "api", status: error.httpStatus, text: error.message }, model });
         throw error;
       }
     }
@@ -697,14 +692,14 @@ export function createLocalAi({
         const mcpFile = mcp ? path.join(dir, "mcp.json") : "";
         if (mcp) await writePrivate(mcpFile, JSON.stringify({ mcpServers: { dy2: { type: "http", url: mcp.url, headers: { Authorization: `Bearer ${mcp.secret}` }, timeout: TOOL_TIMEOUT_SECONDS * 1000 } } }));
         const input = `${JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "text", text: prompt }] }, parent_tool_use_id: null, session_id: "" })}\n`;
-        const args = claudeArgs({ systemFile, mcpFile, model: chosen, settingsFile: await helperFile(dir, apiKeyHelper) });
-        return launch(id, { spec, args, env: await envFor(id, spec, {}), input, reader: claudeReader({ onText, onDelta, agent: Boolean(mcp), workbuddy: id === "workbuddy" }), signal, model: chosen });
+        const args = claudeArgs({ systemFile, mcpFile, model, settingsFile: await helperFile(dir, apiKeyHelper) });
+        return launch(id, { spec, args, env: await envFor(id, spec, {}), input, reader: claudeReader({ onText, onDelta, agent: Boolean(mcp), workbuddy: id === "workbuddy" }), signal, model });
       }
       const schemaFile = outputSchema && path.join(dir, "output-schema.json");
       if (schemaFile) await writePrivate(schemaFile, JSON.stringify(outputSchema));
-      const args = codexArgs({ workDir: await prepare(), systemFile, mcpUrl: mcp?.url, model: chosen, effort: "medium", features: found.features, authStore, imagePaths, schemaFile });
+      const args = codexArgs({ workDir: await prepare(), systemFile, mcpUrl: mcp?.url, model, effort: "medium", features: found.features, authStore, imagePaths, schemaFile });
       // MCP 的密钥只放环境变量，不进命令行（同一台电脑的其他账户用 ps 看得到命令行）
-      return launch(id, { spec, args, env: await envFor(id, spec, mcp ? { DY2_MCP_TOKEN: mcp.secret } : {}), input: noSkillMention(prompt), reader: codexReader({ onText }), signal, model: chosen });
+      return launch(id, { spec, args, env: await envFor(id, spec, mcp ? { DY2_MCP_TOKEN: mcp.secret } : {}), input: noSkillMention(prompt), reader: codexReader({ onText }), signal, model });
     });
   };
 
