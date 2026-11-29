@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { openMcp } from "./assistant/mcp.mjs";
-import { claudeArgs, claudeUserSettings, cliEnv, cliFailure, codexArgs, codexUserConfig, createLocalAi, findCli, loginShellEnv, parseLocalConfig, runFile, withoutHostVars } from "./localAi.mjs";
+import { claudeArgs, claudeUserSettings, cliEnv, cliFailure, codexArgs, codexAuthStore, createLocalAi, findCli, loginShellEnv, parseLocalConfig, runFile, withoutHostVars } from "./localAi.mjs";
 
 const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures/local-ai/fake-cli.mjs");
 const ECHO = [{ type: "function", function: { name: "echo", description: "回声", parameters: { type: "object", properties: { text: { type: "string" } } } } }];
@@ -177,20 +177,29 @@ describe("what the CLI gets", () => {
     expect(line).not.toMatch(/dangerously|bypass/u);
   });
 
-  it("reads the default model and where the login is kept from the top of the Codex config only", async () => {
+  it("reads the credential store only from the top of the Codex config", async () => {
     const home = await temporaryDirectory("codex-home-");
     await mkdir(path.join(home, ".codex"));
     const config = (text) => writeFile(path.join(home, ".codex", "config.toml"), text);
     await config('model = "gpt-6.1-sol" # 默认\napproval_policy = "never"\ncli_auth_credentials_store = "keyring"\n[profiles.x]\nmodel = "other"\n');
-    expect(await codexUserConfig({}, home)).toEqual({ model: "gpt-6.1-sol", authStore: "keyring" });
+    expect(await codexAuthStore({}, home)).toBe("keyring");
     await config('[profiles.x]\nmodel = "other"\ncli_auth_credentials_store = "keyring"\n');
-    expect(await codexUserConfig({}, home)).toEqual({ model: "", authStore: "" });
-    // 默认走第三方中转：不加载配置就没了中转，那家的模型名官方后端不认，留空
+    expect(await codexAuthStore({}, home)).toBe("");
     await config('model_provider = "relay"\nmodel = "deepseek-v4"\ncli_auth_credentials_store = "weird"\n');
-    expect(await codexUserConfig({}, home)).toEqual({ model: "", authStore: "" });
-    await config('model_provider = "openai"\nmodel = "gpt-6.1-sol"\n');
-    expect((await codexUserConfig({}, home)).model).toBe("gpt-6.1-sol");
-    expect(await codexUserConfig({ CODEX_HOME: path.join(home, "none") }, home)).toEqual({ model: "", authStore: "" });
+    expect(await codexAuthStore({}, home)).toBe("");
+    expect(await codexAuthStore({ CODEX_HOME: path.join(home, "none") }, home)).toBe("");
+  });
+
+  it("lets the installed Codex CLI choose its default unless the app specifies a model", async () => {
+    const configDir = await temporaryDirectory("codex-config-");
+    await writeFile(path.join(configDir, "config.toml"), 'model = "desktop-only"\ncli_auth_credentials_store = "keyring"\n');
+    const { ai, records } = await fakeAi({ env: { CODEX_HOME: configDir }, steps: [{ say: "ok" }] });
+    await talk(ai, "codex");
+    await talk(ai, "codex", { model: "chosen-model" });
+    const [automatic, explicit] = await records();
+    expect(automatic.args).toContain('cli_auth_credentials_store="keyring"');
+    expect(automatic.args.some(arg => arg.startsWith("--model"))).toBe(false);
+    expect(explicit.args).toContain("--model=chosen-model");
   });
 
   it("takes only the env and the key helper from the Claude Code settings", async () => {
@@ -228,6 +237,7 @@ describe("what the CLI gets", () => {
     expect(say("codex", { failure: { kind: "api", text: "Your refresh token was revoked. Please log out and sign in again." } }).code).toBe("local_login");
     expect(say("codex", { failure: { kind: "api", text: "You've hit your usage limit." } }).code).toBe("local_rate_limit");
     expect(say("codex", { failure: { kind: "api", text: "The 'gpt-x' model is not supported when using Codex with a ChatGPT account." } }).message).toContain("「gpt-x」");
+    expect(say("codex", { model: "", failure: { kind: "api", text: "model_not_found" } }).message).toContain("请更新本机 Codex CLI");
     expect(say("claude", { failure: { kind: "api", status: 529, text: "overloaded" } }).code).toBe("local_busy");
     expect(say("codex", { stderr: "thread/start failed: required MCP servers failed to initialize: dy2" }).code).toBe("local_tools_unavailable");
     expect(say("codex", { code: 3, stderr: "panic\nsomething broke" })).toMatchObject({ code: "local_crashed", message: expect.stringContaining("something broke") });
