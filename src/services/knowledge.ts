@@ -3,7 +3,7 @@ import type { ExploreConnection } from "./explorer";
 import { collectorFetch, LocalCollectorError } from "./localCollector";
 import type { VideoAnalysisKind } from "./videoAnalysis";
 
-// 知识库：视频解析的结果都在这里检索、提问。切段、BM25、语义向量同轻阅网页端，见 collector/knowledgeBase.mjs
+// 知识库：视频解析的结果都在这里检索、提问，见 collector/knowledgeBase.mjs
 
 /** 和采集器、轻阅网页端一致的模型签名；换模型或算法时向量要整份重算 */
 export const KNOWLEDGE_MODEL = "bge-small-zh-v1.5@75c43b069aac4d136ba6bc1122f995fedcfd2781:cls-window-mean-v1:fp32";
@@ -12,7 +12,14 @@ const MODEL_FILES = ["config.json", "special_tokens_map.json", "tokenizer.json",
 export interface KnowledgeDocument { id: string; videoId: string; kind: VideoAnalysisKind; title: string; model: string; createdAt: string; chars: number; chunks: number }
 export interface KnowledgeView { documents: KnowledgeDocument[]; chunks: number; embedded: number; unique: number }
 export interface KnowledgeHit { id: string; documentId: string; videoId: string; kind: VideoAnalysisKind; title: string; label: string; quote: string; citation?: string }
-export interface KnowledgeAnswer { answer: string; sources: KnowledgeHit[]; notice?: string; citationWarning?: string }
+export interface KnowledgeAnswer {
+  answer: string;
+  sources: KnowledgeHit[];
+  status?: "sufficient" | "partial" | "insufficient";
+  missing?: string;
+  notice?: string;
+  citationWarning?: string;
+}
 export interface KnowledgeModelState { status: "idle" | "downloading" | "ready" | "failed"; received: number; total: number; message: string }
 
 async function request<T>(connection: ExploreConnection, path: string, accountId: string | null, init: RequestInit = {}, timeoutMs = 30_000): Promise<T> {
@@ -52,9 +59,9 @@ export const searchKnowledge = (connection: ExploreConnection, accountId: string
   request<{ hits: KnowledgeHit[] }>(connection, "/v1/knowledge/search", accountId, post({ query, ...vectorBody(vector) }, signal));
 
 /** 本机 Codex / Claude 可能要几分钟才答完 */
-export const askKnowledge = (connection: ExploreConnection, accountId: string | null, question: string, vector: Float32Array | null, config: AssistantConfig, signal?: AbortSignal) =>
+export const askKnowledge = (connection: ExploreConnection, accountId: string | null, question: string, vector: Float32Array | null, config: AssistantConfig, signal?: AbortSignal, previousQuestion = "") =>
   request<KnowledgeAnswer>(connection, "/v1/knowledge/ask", accountId,
-    post({ question, ...vectorBody(vector), config: isLocalAiRuntime(config.runtime) ? { runtime: config.runtime, model: config.model.trim() } : config }, signal), 11 * 60_000);
+    post({ question, previousQuestion, ...vectorBody(vector), config: isLocalAiRuntime(config.runtime) ? { runtime: config.runtime, model: config.model.trim() } : config }, signal), 11 * 60_000);
 
 export const getKnowledgeModel = (connection: ExploreConnection, signal?: AbortSignal) => request<KnowledgeModelState>(connection, "/v1/knowledge/model", null, { signal });
 export const prepareKnowledgeModel = (connection: ExploreConnection) => request<KnowledgeModelState>(connection, "/v1/knowledge/model", null, { method: "POST" });
