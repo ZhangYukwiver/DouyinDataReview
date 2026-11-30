@@ -71,7 +71,7 @@ describe("小黑盒", () => {
     expect(result.account).toMatchObject({ id: "42", name: "昵称" });
     expect([result.snapshot.history.length, result.snapshot.favorites.length]).toEqual([65, 31]);
     expect(JSON.stringify(result)).not.toContain("key");
-    expect((await stat(path.join(directory, "heybox", "session.json"))).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") expect((await stat(path.join(directory, "heybox", "session.json"))).mode & 0o777).toBe(0o600);
     expect(calls.some(call => call.path.includes("/link/tree"))).toBe(false);
 
     // 再读一次：第一页没变就停
