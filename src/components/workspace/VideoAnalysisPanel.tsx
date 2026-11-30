@@ -30,6 +30,7 @@ type Props = {
   connection: ExploreConnection; accountId?: string | null; videoId: string; title: string;
   onSeek?: (ms: number) => void; onClose: () => void; notify: (message: string) => void;
   initialNotes?: { key?: string };
+  prepareSource?: (signal: AbortSignal) => Promise<void>;
   /** 页面里单独弹出来的窗口（不是叠在播放器画面上）：跟着工作台风格走，带上各风格给弹窗的那套样式 */
   dialog?: boolean;
 };
@@ -170,7 +171,7 @@ export function VideoAnalysisBatchDialog({ connection, accountId, items, onClose
   </Modal>;
 }
 
-export function VideoAnalysisPanel({ connection, accountId, videoId, title, onSeek, onClose, notify, initialNotes, dialog }: Props) {
+export function VideoAnalysisPanel({ connection, accountId, videoId, title, onSeek, onClose, notify, initialNotes, dialog, prepareSource }: Props) {
   const assistantNotes = Boolean(initialNotes);
   const [kind, setKind] = useState<VideoAnalysisKind>(assistantNotes ? "notes" : "script");
   const [engine, setEngine] = useState<VideoAnalysisEngine>("qwen");
@@ -243,6 +244,7 @@ export function VideoAnalysisPanel({ connection, accountId, videoId, title, onSe
     const voice = operation === "voice";
     if (voice) { setKind("notes"); setIncludeFrames(false); }
     try {
+      if (operation !== "cancel") await prepareSource?.(controller.signal);
       const next = operation === "cancel" ? await cancelVideoAnalysis(connection, videoId, controller.signal, accountId) :
         await startVideoAnalysis(connection, videoId, { ...analysisRequest(voice ? "notes" : kind, engine, !voice && includeFrames, config, videoModel), title }, controller.signal, accountId);
       if (controller.signal.aborted) return;

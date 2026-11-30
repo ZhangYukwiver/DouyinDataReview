@@ -6,11 +6,13 @@ import type { PersonalVideoRecord } from "../../domain/personalRecords";
 import type { ExploreComment, ExploreConnection, ExploreOutcome, ExplorePage, ExploreSharee, WatchedItem } from "../../services/explorer";
 import { analysisVideoIdOf, buildVideoFeed, createVideoCommentsSession, createVideoShareSession, createVideoWheelGesture, reactVideo, videoIdOf, waitForCollector } from "../../services/videoFeed";
 import { SaveContentControl } from "./SaveContentControl";
+import { feedPlatformNames, isPlatformFeedRecord, type FeedComments, type PlatformFeed } from "../../services/platformFeed";
 import { LocalCollectorError, type PlaybackMedia } from "../../services/localCollector";
 import { VideoAnalysisPanel } from "./VideoAnalysisPanel";
+import { preparePlatformAnalysis } from "../../services/videoAnalysis";
 import type { RecordDownloadState } from "./LegacyContentWorkspace";
 import { PlaybackContext } from "./PlaybackContext";
-import { CommentChatAvatar } from "./CommentChatAvatar";
+import { CommentChatAvatar, CommentChatContext } from "./CommentChatAvatar";
 import { CommentImagePreview, CommentImageThumbnails } from "./CommentImagePreview";
 import "./RecordVideoPlayer.css";
 
@@ -26,6 +28,7 @@ export const EmojiText = ({ text }: { text: string }) => <>{splitChatEmoji(text)
 
 type Props = {
   record: PersonalVideoRecord;
+  feedSources?: PlatformFeed[];
   initialTimeMs?: number;
   records?: PersonalVideoRecord[];
   onLoadVideo: RecordVideoLoader;
@@ -52,7 +55,7 @@ const KEEP_BEHIND = 3;
 const DOWNLOAD_LABEL: Record<RecordDownloadState, string> = { idle: "下载", queued: "下载中", running: "下载中", complete: "已下载", failed: "重试" };
 const DOWNLOAD_SPOKEN: Record<RecordDownloadState, string> = { idle: "下载这条视频", queued: "正在下载", running: "正在下载", complete: "已下载，再下载一次", failed: "下载失败，重试" };
 
-export function RecordVideoPlayer({ record, initialTimeMs, records, onLoadVideo, commentsConnection = null, accountId = null, onOpenRecord, onClose, onReachEnd, title = "当前列表", onSeen, feedError = null, onDownload, downloadStates }: Props) {
+export function RecordVideoPlayer({ record, feedSources, initialTimeMs, records, onLoadVideo, commentsConnection = null, accountId = null, onOpenRecord, onClose, onReachEnd, title = "当前列表", onSeen, feedError = null, onDownload, downloadStates }: Props) {
   const inline = !onClose;
   const initialSeek = useRef(initialTimeMs);
   // Freeze the opened list so background collection cannot reorder a playing feed; a growing feed only appends.
@@ -61,7 +64,7 @@ export function RecordVideoPlayer({ record, initialTimeMs, records, onLoadVideo,
   const [emptyBatches, setEmptyBatches] = useState(0);
   const lastRecords = useRef(records);
   useEffect(() => {
-    if (!onReachEnd || !records || records === lastRecords.current) return;
+    if ((!onReachEnd && !feedSources) || !records || records === lastRecords.current) return;
     lastRecords.current = records;
     const ids = new Set(feed.map((item) => item.id));
     const added = buildVideoFeed(records, record).filter((item) => !ids.has(item.id));
@@ -194,10 +197,14 @@ export function RecordVideoPlayer({ record, initialTimeMs, records, onLoadVideo,
           <DataStream />
           {/* The next video mounts hidden so it is resolved and buffering before the switch; the last three stay mounted so flicking back
               plays at once. Anything else unmounts and is released. */}
-          {feed.slice(Math.max(0, index - KEEP_BEHIND), index + 2).map((item, slot) => { const offset = Math.max(0, index - KEEP_BEHIND) + slot - index; return <Playback key={item.id} active={offset === 0} record={item} onLoadVideo={onLoadVideo}
+          {feed.slice(Math.max(0, index - KEEP_BEHIND), index + 2).map((item, slot) => {
+            const offset = Math.max(0, index - KEEP_BEHIND) + slot - index;
+            const source = isPlatformFeedRecord(item) ? feedSources?.find(s => s.platform === item.platform) : undefined;
+            return <Playback key={item.id} active={offset === 0} record={item} onLoadVideo={onLoadVideo}
             muted={muted} onToggleMute={() => setMuted((value) => !value)} commentsOpen={commentsOpen} onToggleComments={toggleComments} onOpenRecord={onOpenRecord}
             shareOpen={shareOpen} onToggleShare={toggleShare} prefs={prefs} onPrefs={(patch) => setPrefs((value) => ({ ...value, ...patch }))} onEnded={() => move(1)} onSeen={onSeen ? reportSeen : undefined} onLeave={onSeen ? (watch) => { left.current = watch; } : undefined}
-            commentsConnection={commentsConnection} accountId={accountId} title={title} onClose={onClose}
+            source={source} commentsConnection={commentsConnection} accountId={source?.accountId ?? accountId}
+            title={source && (feedSources?.length ?? 0) > 1 ? title + " · " + feedPlatformNames[source.platform] : title} onClose={onClose}
             onLoadedMetadata={item.id === record.id && offset === 0 ? video => {
               if (initialSeek.current !== undefined) {
                 video.currentTime = initialSeek.current / 1000;
@@ -301,7 +308,8 @@ const Caption = ({ text }: { text: string }) => <>{text.split(/(#[^#\s,，。！
   ? <span className="rv-tag" key={i}>{part}</span> : <EmojiText key={i} text={part} />)}</>;
 
 
-function Playback({ active, record, onLoadVideo, muted, onToggleMute, commentsOpen, onToggleComments, shareOpen, onToggleShare, prefs, onPrefs, onEnded, onSeen, onLeave, commentsConnection, accountId, position, title, onClose, onOpenRecord, onDownload, downloadState, onLoadedMetadata }: {
+function Playback({ active, record, source, onLoadVideo, muted, onToggleMute, commentsOpen, onToggleComments, shareOpen, onToggleShare, prefs, onPrefs, onEnded, onSeen, onLeave, commentsConnection, accountId, position, title, onClose, onOpenRecord, onDownload, downloadState, onLoadedMetadata }: {
+  source?: PlatformFeed;
   active: boolean; record: PersonalVideoRecord; onLoadVideo: RecordVideoLoader; muted: boolean; onToggleMute: () => void;
   commentsOpen: boolean; onToggleComments: () => void; shareOpen: boolean; onToggleShare: () => void; commentsConnection: ExploreConnection | null; accountId?: string | null;
   prefs: PlayerPrefs; onPrefs: (patch: Partial<PlayerPrefs>) => void; onEnded: () => void; onSeen?: (record: PersonalVideoRecord) => void; onLeave?: (watch: WatchedItem) => void;
@@ -333,31 +341,58 @@ function Playback({ active, record, onLoadVideo, muted, onToggleMute, commentsOp
   // 离开时报看到哪、看没看完：网页到过九成多就算看完（拖进度条过去也算），抖音据此标「已看完」、存续播点。
   // 要排在下面装载视频的 effect 前面：卸载时收尾按声明顺序跑，那边会把视频清空
   const reached = useRef(0);
+  const platformRecord = isPlatformFeedRecord(record) && (record.platform !== "douyin" || source?.offline) ? record : undefined;
+  const platformName = source ? feedPlatformNames[source.platform] : "抖音";
   const leaveRef = useRef(onLeave);
   leaveRef.current = onLeave;
   useEffect(() => {
     const video = videoRef.current;
-    if (!active || !readyToPlay || error || !src || !video || !record.videoId) return;
+    if (!active || !readyToPlay || error || !src || !video || (!record.videoId && !platformRecord)) return;
     reached.current = 0;
+    let started = false;
+    const markPlaying = () => {
+      if (started || !platformRecord || !source?.seen) return;
+      started = true;
+      void source.seen(platformRecord, 0, video.duration).catch(() => {});
+    };
+    video.addEventListener("playing", markPlaying);
+    if (!video.paused && video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) markPlaying();
     return () => {
+      video.removeEventListener("playing", markPlaying);
       const duration = video.duration;
       if (!Number.isFinite(duration) || duration <= 0) return;
+      if (platformRecord) {
+        if (started && source?.seen && reached.current > 0) void source.seen(platformRecord, reached.current, duration).catch(() => {});
+        return;
+      }
       leaveRef.current?.({ awemeId: record.videoId!, positionMs: Math.round(video.currentTime * 1000), durationMs: Math.round(duration * 1000),
         finished: Math.max(reached.current, video.currentTime) >= duration * 0.9 });
     };
   }, [active, readyToPlay, error, src]);
   // 点赞 / 收藏：初始状态来自列表（推荐流、探索带着；内容库的「喜欢」「收藏」本来就是点过的）
-  const initial = useRef({
+  const initialRef = useRef({
     like: (record as { liked?: boolean | null }).liked ?? (record.id.startsWith("liked_videos:") ? true : null),
     collect: (record as { collected?: boolean | null }).collected ?? (record.id.startsWith("favorite_videos:") ? true : null),
-  }).current;
+  });
+  const initial = initialRef.current;
   const [marks, setMarks] = useState(initial);
+  const [readingMarks, setReadingMarks] = useState(Boolean(source?.marks));
+  useEffect(() => {
+    if (!active || !source?.marks || !platformRecord) return;
+    const controller = new AbortController();
+    setReadingMarks(true);
+    void source.marks(platformRecord, controller.signal).then(value => {
+      if (!controller.signal.aborted) { initialRef.current = value; setMarks(value); }
+    }).catch(() => {}).finally(() => { if (!controller.signal.aborted) setReadingMarks(false); });
+    return () => controller.abort();
+  }, [active, record.id, source]);
   const [acting, setActing] = useState<"like" | "collect" | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [analysisOpen, setAnalysisOpen] = useState(false);
   const [organizing, setOrganizing] = useState(false);
-  const libraryId = videoIdOf(record);
-  const analysisVideoId = analysisVideoIdOf(record);
+  const libraryId = platformRecord?.nativeId ?? videoIdOf(record);
+  const externalVideo = platformRecord && platformRecord.platform !== "douyin" ? platformRecord : undefined;
+  const analysisVideoId = externalVideo?.id ?? analysisVideoIdOf(record);
   const canAnalyze = analysisVideoId && !album;
   useEffect(() => { if (!toast) return; const timer = setTimeout(() => setToast(null), 3_500); return () => clearTimeout(timer); }, [toast]);
   useEffect(() => { setAnalysisOpen(false); }, [record.id, accountId, active]);
@@ -371,12 +406,21 @@ function Playback({ active, record, onLoadVideo, muted, onToggleMute, commentsOp
   // 点下去立刻变色，后台只发一个请求；没成功就退回原样并说明原因，结果没确认就保持并提醒
   const act = (action: "like" | "collect") => {
     if (!commentsConnection || acting) return;
+    if (platformRecord && !source?.react) {
+      if (record.url && onOpenRecord) void onOpenRecord(record.url).catch(() => setToast("原作品未能打开"));
+      return;
+    }
     const before = marks[action];
     const desired = !before;
     setMarks((value) => ({ ...value, [action]: desired }));
     setActing(action);
-    void reactVideo(commentsConnection, record, action, desired, AbortSignal.timeout(60_000))
-      .then((outcome) => { if (outcome.outcome !== "confirmed") setToast(outcome.message); })
+    const signal = AbortSignal.timeout(60_000);
+    const result = platformRecord ? source!.react!(platformRecord, action, desired, signal) : reactVideo(commentsConnection, record, action, desired, signal);
+    void result.then((outcome) => {
+        if (outcome.outcome !== "confirmed") {
+          setMarks(value => ({ ...value, [action]: before })); setToast(outcome.message);
+        } else if (typeof outcome.value === "boolean") setMarks(value => ({ ...value, [action]: outcome.value! }));
+      })
       .catch((cause) => { setMarks((value) => ({ ...value, [action]: before })); setToast(cause instanceof Error ? cause.message : "操作没成功，请稍后再试。"); })
       .finally(() => setActing(null));
   };
@@ -483,18 +527,20 @@ function Playback({ active, record, onLoadVideo, muted, onToggleMute, commentsOp
         <span className="rv-position" aria-live="polite" aria-label="当前视频序号">{position}</span>
       </header>
       <aside className="rv-actions" aria-label="作品信息与操作">
-        <div className="rv-avatar" aria-label={`作者：${record.author ?? "抖音用户"}`}>
-          {record.authorAvatarUrl ? <img src={record.authorAvatarUrl} alt="" referrerPolicy="no-referrer" /> : <span>{(record.author ?? "抖").slice(0, 1)}</span>}
+        <div className="rv-avatar" aria-label={`作者：${record.author ?? platformName + "用户"}`}>
+          {record.authorAvatarUrl ? <img src={record.authorAvatarUrl} alt="" referrerPolicy="no-referrer" /> : <span>{(record.author ?? platformName).slice(0, 1)}</span>}
         </div>
         <button className={`rv-stat${marks.like ? " rv-selected" : ""}`} aria-label={marks.like ? "取消点赞" : "点赞"} aria-pressed={marks.like === true}
-          disabled={!commentsConnection || acting !== null} onClick={() => act("like")}>
+          title={platformRecord && !source?.react ? "在" + platformName + "原作品点赞" : undefined}
+          disabled={!commentsConnection || acting !== null || readingMarks} onClick={() => act("like")}>
           <Heart color={marks.like ? "#fe2c55" : "#fff"} fill={marks.like ? "#fe2c55" : "#fff"} size={30} /><span>{count(tally(record.stats?.diggCount, "like"))}</span>
         </button>
         <button className={`rv-stat ${commentsOpen ? "rv-selected" : ""}`} aria-label="查看评论" aria-expanded={commentsOpen} onClick={() => { setAnalysisOpen(false); onToggleComments(); }}>
           <MessageCircle color={commentsOpen ? "#ff2c55" : "#fff"} fill={commentsOpen ? "#ff2c55" : "#fff"} size={30} /><span>{count(record.stats?.commentCount)}</span>
         </button>
         <button className={`rv-stat${marks.collect ? " rv-starred" : ""}`} aria-label={marks.collect ? "取消收藏" : "收藏"} aria-pressed={marks.collect === true}
-          disabled={!commentsConnection || acting !== null} onClick={() => act("collect")}>
+          title={platformRecord && !source?.react ? "在" + platformName + "原作品收藏" : undefined}
+          disabled={!commentsConnection || acting !== null || readingMarks} onClick={() => act("collect")}>
           <Bookmark color={marks.collect ? "#face15" : "#fff"} fill={marks.collect ? "#face15" : "#fff"} size={28} /><span>{count(tally(record.stats?.collectCount, "collect"))}</span>
         </button>
         <button className="rv-stat" data-share-toggle aria-label="分享给朋友" aria-expanded={shareOpen} onClick={() => { setAnalysisOpen(false); onToggleShare(); }}>
@@ -513,10 +559,10 @@ function Playback({ active, record, onLoadVideo, muted, onToggleMute, commentsOp
       </aside>
       {active && organizing && commentsConnection && accountId && libraryId && <section className="rv-library-save" aria-label="本地整理">
         <button className="rv-icon-button" aria-label="关闭本地整理" onClick={() => setOrganizing(false)}>×</button>
-        <SaveContentControl key={accountId + libraryId} connection={commentsConnection} item={{ platform: "douyin", accountId, contentId: libraryId,
+        <SaveContentControl key={accountId + libraryId} connection={commentsConnection} item={{ platform: platformRecord?.platform ?? "douyin", accountId, contentId: libraryId,
           title: record.title, author: record.author, url: record.url, coverUrl: record.coverUrl, mediaType: record.mediaType }} /></section>}
       <div className="rv-caption">
-        <strong>@{record.author ?? "抖音用户"}{record.publishedAt ? <small> · {date(record.publishedAt)}</small> : null}</strong>
+        <strong>@{record.author ?? platformName + "用户"}{record.publishedAt ? <small> · {date(record.publishedAt)}</small> : null}</strong>
         {pickedFor ? <span className="rv-picked">来自词条「{pickedFor}」</span> : null}
         <p title={record.title}><Caption text={record.title} /></p>
         {record.music?.title ? <div className="rv-music"><Music2 color="#fff" size={14} /><span>{record.music.title}{record.music.author ? ` · ${record.music.author}` : ""}</span></div> : null}
@@ -551,16 +597,18 @@ function Playback({ active, record, onLoadVideo, muted, onToggleMute, commentsOp
       </div>
       {active && analysisOpen && canAnalyze && commentsConnection && <VideoAnalysisPanel key={`${accountId}-${analysisVideoId}`}
         connection={commentsConnection} accountId={accountId} videoId={analysisVideoId} title={record.title}
+        prepareSource={externalVideo ? signal => preparePlatformAnalysis(commentsConnection, externalVideo.id, accountId, src, signal) : undefined}
         onSeek={seekAnalysis} onClose={() => setAnalysisOpen(false)} notify={setToast} />}
       {toast ? <p className="rv-toast" role="status">{toast}</p> : null}
-      {active && shareOpen ? <VideoShare record={record} connection={commentsConnection} onClose={onToggleShare} /> : null}
+      {active && shareOpen ? <VideoShare record={record} linkOnly={!!platformRecord} connection={platformRecord ? null : commentsConnection} onClose={onToggleShare} /> : null}
     </div>
-    {active && commentsOpen ? <VideoComments record={record} connection={commentsConnection} ready={Boolean(media || error)} onClose={onToggleComments} onOpenRecord={onOpenRecord}
+    {active && commentsOpen ? <VideoComments record={record} source={source} connection={commentsConnection} ready={Boolean(media || error)} onClose={onToggleComments} onOpenRecord={onOpenRecord}
       previewImage={previewImage} onPreviewImage={setPreviewImage} /> : null}
   </>;
 }
 
-const VideoComments = memo(function VideoComments({ record, connection, ready, onClose, onOpenRecord, previewImage, onPreviewImage }: {
+const VideoComments = memo(function VideoComments({ record, source, connection, ready, onClose, onOpenRecord, previewImage, onPreviewImage }: {
+  source?: PlatformFeed;
   record: PersonalVideoRecord; connection: ExploreConnection | null; ready: boolean; onClose: () => void;
   onOpenRecord?: (url: string) => Promise<void>;
   previewImage: string | null; onPreviewImage: (url: string | null) => void;
@@ -573,13 +621,17 @@ const VideoComments = memo(function VideoComments({ record, connection, ready, o
   // Posted from this panel: shown at once, top-level first and replies inside their thread.
   const [mine, setMine] = useState<ExploreComment[]>([]);
   const [replyTo, setReplyTo] = useState<ExploreComment | null>(null);
-  const sessionRef = useRef<ReturnType<typeof createVideoCommentsSession> | null>(null);
+  const sessionRef = useRef<FeedComments | null>(null);
+  const commentChat = useContext(CommentChatContext);
+  const isForeign = isPlatformFeedRecord(record) && (record.platform !== "douyin" || source?.offline === true);
+  const platformName = source ? feedPlatformNames[source.platform] : "抖音";
+  const canRead = isForeign ? !!source?.comments : !!connection;
   useEffect(() => {
-    const session = connection ? createVideoCommentsSession(connection, record) : null;
+    const session = isForeign ? source?.comments?.(record) ?? null : connection ? createVideoCommentsSession(connection, record) : null;
     sessionRef.current = session;
     setPage(null); setError(null); setReplyTo(null);
     return () => { session?.close(); sessionRef.current = null; };
-  }, [connection?.baseUrl, connection?.token, record.id, sessionVersion]);
+  }, [connection?.baseUrl, connection?.token, record.id, sessionVersion, source]);
   useEffect(() => {
     const session = sessionRef.current;
     if (!session || !ready) return;
@@ -592,7 +644,7 @@ const VideoComments = memo(function VideoComments({ record, connection, ready, o
   }, [connection?.baseUrl, connection?.token, record.id, ready, attempt, sessionVersion]);
   const send = async (text: string): Promise<ExploreOutcome> => {
     const session = sessionRef.current;
-    if (!session) throw new Error("评论还没加载好，请稍后再发。");
+    if (!session?.comment) throw new Error("评论还没加载好，请稍后再发。");
     const target = replyTo;
     try {
       const outcome = await session.comment(text, target?.id);
@@ -611,27 +663,29 @@ const VideoComments = memo(function VideoComments({ record, connection, ready, o
   };
   const posted = new Set(mine.map((item) => item.id));
   const threads = [...mine.filter((item) => !item.parentId), ...((page?.items as ExploreComment[] | undefined) ?? []).filter((item) => !posted.has(item.id))];
-  const reply = connection && page ? setReplyTo : undefined;
-  return <section className="rv-comments" data-comments-panel aria-label="视频评论" onKeyDown={(event) => event.stopPropagation()}>
+  const canPost = isForeign ? !!sessionRef.current?.comment : !!connection;
+  const reply = canPost && page ? setReplyTo : undefined;
+  // 别的平台的作者编号不是抖音账号，不给头像挂抖音私信
+  return <CommentChatContext.Provider value={isForeign ? null : commentChat}><section className="rv-comments" data-comments-panel aria-label="视频评论" onKeyDown={(event) => event.stopPropagation()}>
     <header className="rv-comments-header"><h2>评论 <span>{count(record.stats?.commentCount)}</span></h2>
       <button className="rv-icon-button" aria-label="关闭评论" onClick={onClose}><X color="#fff" size={21} /></button></header>
     <div className="rv-comment-list" tabIndex={0}>
-      {!connection ? <p className="rv-comment-notice">连接采集器后可看评论</p> : null}
-      {connection && (!ready || loading) ? <div className="rv-comment-notice" role="status" aria-label="评论加载中"><span className="rv-spinner" /></div> : null}
+      {!canRead ? <p className="rv-comment-notice">{isForeign ? "可在原作品查看评论" : "连接采集器后可看评论"}</p> : null}
+      {canRead && (!ready || loading) ? <div className="rv-comment-notice" role="status" aria-label="评论加载中"><span className="rv-spinner" /></div> : null}
       {error ? <div className="rv-comment-notice" role="alert"><p>{error}</p><button className="rv-button" onClick={() => setAttempt((value) => value + 1)}>重试</button></div> : null}
       {threads.map((comment) => <article className="rv-comment" key={posted.has(comment.id) ? `mine:${comment.id}` : `${page!.sessionId}:${comment.id}`} data-comment-id={comment.id}>
         <CommentRow comment={comment} onReply={reply} onPreviewImage={onPreviewImage} />
         {mine.filter((item) => item.parentId === comment.id).map((item) => <article className="rv-reply rv-replies" key={item.id} data-reply-id={item.id}><CommentRow comment={item} onReply={reply} onPreviewImage={onPreviewImage} /></article>)}
-        {comment.replies > 0 && sessionRef.current ? <CommentReplies comment={comment} session={sessionRef.current} hidden={posted} onReply={reply} onPreviewImage={onPreviewImage} onRefresh={() => setSessionVersion((value) => value + 1)} /> : null}
+        {comment.replies > 0 && sessionRef.current?.readReplies ? <CommentReplies comment={comment} session={sessionRef.current} hidden={posted} onReply={reply} onPreviewImage={onPreviewImage} onRefresh={() => setSessionVersion((value) => value + 1)} /> : null}
       </article>)}
       {page && !threads.length && !loading && !error ? <p className="rv-comment-notice">暂时没有评论</p> : null}
       {page?.limited ? <p className="rv-comment-notice">已显示 500 条</p> : page && page.hasMore !== false ?
         <button className="rv-more" disabled={loading} onClick={() => setAttempt((value) => value + 1)}>{loading ? <span className="rv-spinner rv-spinner-small" /> : "更多评论"}</button> : null}
     </div>
-    <footer className="rv-comments-footer">{connection ? <CommentComposer key={record.id} disabled={!page} replyTo={replyTo} onCancelReply={() => setReplyTo(null)} onSend={send} />
-      : record.url && onOpenRecord ? <button className="rv-more" onClick={() => void onOpenRecord(record.url!)}>在抖音参与讨论 <ArrowUpRight color="#ddd" size={15} /></button> : null}</footer>
+    <footer className="rv-comments-footer">{canPost ? <CommentComposer key={record.id} disabled={!page} replyTo={replyTo} onCancelReply={() => setReplyTo(null)} onSend={send} />
+      : record.url && onOpenRecord ? <button className="rv-more" onClick={() => void onOpenRecord(record.url!)}>在{platformName}参与讨论 <ArrowUpRight color="#ddd" size={15} /></button> : null}</footer>
     {previewImage && <CommentImagePreview src={previewImage} onClose={() => onPreviewImage(null)} />}
-  </section>;
+  </section></CommentChatContext.Provider>;
 });
 
 function CommentRow({ comment, onReply, onPreviewImage }: { comment: ExploreComment; onReply?: (comment: ExploreComment) => void; onPreviewImage: (url: string) => void }) {
@@ -650,7 +704,7 @@ function CommentRow({ comment, onReply, onPreviewImage }: { comment: ExploreComm
 
 // 和抖音网页一样：点「展开 N 条回复」读第一页，之后「展开更多」接着翻；读过的收起再展开不重读
 function CommentReplies({ comment, session, hidden, onReply, onPreviewImage, onRefresh }: {
-  comment: ExploreComment; session: ReturnType<typeof createVideoCommentsSession>; hidden: Set<string>;
+  comment: ExploreComment; session: FeedComments; hidden: Set<string>;
   onReply?: (comment: ExploreComment) => void; onRefresh: () => void;
   onPreviewImage: (url: string) => void;
 }) {
@@ -660,7 +714,7 @@ function CommentReplies({ comment, session, hidden, onReply, onPreviewImage, onR
   const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState<{ message: string; refresh: boolean } | null>(null);
   useEffect(() => {
-    if (!attempt) return;
+    if (!attempt || !session.readReplies) return;
     let current = true;
     setLoading(true); setError(null);
     void session.readReplies(comment.id).then((next) => { if (current) setPage(next); }).catch((cause) => {
@@ -739,7 +793,7 @@ function CommentComposer({ replyTo, disabled, onCancelReply, onSend }: {
 }
 
 // 和抖音网页的分享面板一样：搜索、分享给朋友（点一下就发私信卡片）、复制链接。
-function VideoShare({ record, connection, onClose }: { record: PersonalVideoRecord; connection: ExploreConnection | null; onClose: () => void }) {
+function VideoShare({ record, linkOnly, connection, onClose }: { record: PersonalVideoRecord; linkOnly?: boolean; connection: ExploreConnection | null; onClose: () => void }) {
   const [page, setPage] = useState<ExplorePage | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -790,18 +844,18 @@ function VideoShare({ record, connection, onClose }: { record: PersonalVideoReco
       const copied = document.execCommand("copy"); area.remove();
       return copied;
     };
-    const copied = await navigator.clipboard.writeText(url).then(() => true, fallback);
-    setNotice(copied ? "链接已复制" : "没能复制，请在抖音原页复制链接。");
+    const copied = navigator.clipboard ? await navigator.clipboard.writeText(url).then(() => true, fallback) : fallback();
+    setNotice(copied ? "链接已复制" : "没能复制，请在原作品页复制链接。");
   };
   const people = (page?.items as ExploreSharee[] | undefined) ?? [];
   const keyword = query.trim().toLocaleLowerCase();
   const shown = keyword ? people.filter((person) => person.name.toLocaleLowerCase().includes(keyword)) : people;
   return <section className="rv-share" data-share-panel role="dialog" aria-label="分享给朋友" onKeyDown={(event) => event.stopPropagation()}>
-    <label className="rv-share-search"><Search color="#8a8a94" size={15} />
-      <input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索" aria-label="搜索朋友" /></label>
-    <p className="rv-share-title">分享给朋友</p>
+    {!linkOnly && <label className="rv-share-search"><Search color="#8a8a94" size={15} />
+      <input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索" aria-label="搜索朋友" /></label>}
+    <p className="rv-share-title">{linkOnly ? "分享作品" : "分享给朋友"}</p>
     <div className="rv-share-list">
-      {!connection ? <p className="rv-share-notice">连接采集器后可分享</p>
+      {!connection ? (linkOnly ? null : <p className="rv-share-notice">连接采集器后可分享</p>)
         : error ? <div className="rv-share-notice" role="alert"><p>{error}</p><button className="rv-button" onClick={() => setAttempt((value) => value + 1)}>重试</button></div>
           : !page ? <div className="rv-share-notice" role="status" aria-label="朋友列表加载中"><span className="rv-spinner" /></div>
             : !shown.length ? <p className="rv-share-notice">{keyword ? "没有找到" : "暂无可分享的朋友"}</p> : null}

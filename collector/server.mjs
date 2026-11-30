@@ -42,6 +42,9 @@ import { createXiaohongshu, errorCause, XIAOHONGSHU_LISTS, XIAOHONGSHU_READS } f
 import { createBilibiliRoutes } from "./bilibiliRoutes.mjs";
 import { createKuaishouRoutes } from "./kuaishouRoutes.mjs";
 import { createHeybox } from "./heybox.mjs";
+import { createKuaishouFeedRoutes } from "./kuaishouFeed.mjs";
+import { platformFeedAnalysis } from "./platformFeedAnalysis.mjs";
+import { kuaishouLists, kuaishouMedia } from "./kuaishouLibrary.mjs";
 import { ContentLibraryStore } from "./contentLibrary.mjs";
 import { createContentLibraryRoutes, isContentLibraryPath } from "./contentLibraryRoutes.mjs";
 
@@ -395,6 +398,19 @@ export async function startCollectorServer({
   const heybox = createHeybox({ dataDirectory, ...(heyboxFetch ? { fetch: heyboxFetch } : {}) });
   const bilibiliAccountRoot = path.join(dataDirectory, "bilibili");
   const bilibiliAccounts = new PlatformAccountRegistry(bilibiliAccountRoot, "bilibili");
+  async function feedAccountDirectory(platform, id) {
+    collector.assertReadPermission("videos");
+    if (platform === "bilibili") {
+      if (bilibiliEnabled) await loadBilibiliAccounts();
+      if (bilibiliEnabled && id === bilibiliAccounts.activeId && bilibiliAccounts.get(id)) return bilibiliAccounts.directory(id);
+    } else {
+      if (kuaishouEnabled) await loadKuaishouAccounts();
+      if (kuaishouEnabled && id === kuaishouAccounts.activeId && kuaishouAccounts.get(id)) return kuaishouAccounts.directory(id);
+    }
+    throw Object.assign(new Error("当前平台账号已切换，请重新打开作品。"), { status: 409, code: "account_changed" });
+  }
+  const kuaishouFeedRoutes = createKuaishouFeedRoutes({ dataDirectory, enabled: () => kuaishouEnabled });
+  const feedAnalysis = platformFeedAnalysis({ activeDirectory: feedAccountDirectory, localAi });
   let bilibiliAccountLoad;
   const loadBilibiliAccounts = () => bilibiliAccountLoad ??= bilibiliAccounts.load().catch(error => {
     bilibiliAccountLoad = null;
@@ -463,12 +479,7 @@ export async function startCollectorServer({
       snapshots.push({
         platform: "kuaishou", accountId, accountName: snapshot.account?.nickname ?? null,
         updatedAt: snapshot.fetchedAt ?? null,
-        records: { lists: {
-          likes: items.filter(item => item?.sources?.includes("likes")),
-          favorites: items.filter(item => item?.sources?.includes("favorites")),
-          history: items.filter(item => item?.sources?.includes("history")),
-          saved: items.filter(item => item?.sources?.includes("manual") || item?.savedAt),
-        } },
+        records: { lists: kuaishouLists(items) },
         accountDirectory: candidate.directory,
         sourceFiles: [candidate.file],
       });
@@ -574,6 +585,7 @@ export async function startCollectorServer({
   };
   const contentLibraryRoutes = createContentLibraryRoutes({
     library: contentLibrary, refresh: refreshContentLibrary, localAi,
+    readItemMedia: (item, reload, signal) => kuaishouMedia(kuaishouAccountRoot, item, reload, signal),
     async resolveAccount(platform, id) {
       if (platform === "douyin") return accounts.get(id);
       if (platform === "bilibili" && bilibiliEnabled) { await loadBilibiliAccounts(); return bilibiliAccounts.get(id); }
@@ -963,6 +975,18 @@ export async function startCollectorServer({
       return;
     }
 
+    if (request.method === "GET" && url.pathname === "/v1/bilibili/stream") {
+      try {
+        const reply = await bilibiliRoutes.stream({ method: request.method, pathname: url.pathname, searchParams: url.searchParams,
+          loopback: isLoopbackAddress(request.socket.remoteAddress ?? ""), request, response });
+        if (reply?.cachedFile && !response.destroyed) await sendVideoFile(response, reply.cachedFile, "play.mp4", request);
+        else if (reply?.body && !response.headersSent && !response.destroyed) sendJson(response, reply.status, reply.body);
+      } catch {
+        if (!response.headersSent && !response.destroyed) sendJson(response, 502, { error: "playback_failed", message: "B 站播放失败，请重试。" });
+        else if (!response.destroyed) response.destroy();
+      }
+      return;
+    }
     const streamMatch = request.method === "GET" ? url.pathname.match(/^\/v1\/downloads\/([0-9a-f-]{20,})\/stream$/iu) : null;
     if (streamMatch) {
       const stream = collector.playbackStream(streamMatch[1], url.searchParams.get("key"), url.searchParams.get("live"));
@@ -996,6 +1020,25 @@ export async function startCollectorServer({
       return;
     }
 
+    if (url.pathname.startsWith("/v1/platform-video-analysis/")) {
+      await feedAnalysis.handle({ request, response, url, sendJson, readJsonBody });
+      return;
+    }
+    if (kuaishouFeedRoutes.matches(url.pathname)) {
+      const controller = new AbortController();
+      const abort = () => controller.abort();
+      response.once("close", abort);
+      try {
+        const body = request.method === "POST" ? await readJsonBody(request) : {};
+        await feedAccountDirectory("kuaishou", body?.accountId || "default");
+        const reply = await kuaishouFeedRoutes.handle({ method: request.method, pathname: url.pathname, body,
+          loopback: isLoopbackAddress(request.socket.remoteAddress || ""), signal: controller.signal });
+        if (!controller.signal.aborted) sendJson(response, reply.status, reply.body);
+      } catch (error) {
+        if (!controller.signal.aborted) sendJson(response, error.status || 400, { error: error.code || "invalid_request", message: error.message });
+      } finally { response.off("close", abort); }
+      return;
+    }
     if (bilibiliRoutes.matches(url.pathname)) {
       const controller = new AbortController();
       const abort = () => controller.abort();
@@ -2103,7 +2146,7 @@ export async function startCollectorServer({
     const background = [...backgroundSyncs.values()];
     backgroundSyncs.clear();
     await Promise.allSettled(background.map(entry => entry.closing ?? entry.runtime.shutdown()));
-    await Promise.allSettled([xiaohongshu.cancel(), heybox.cancel(), bilibiliRoutes.service.close(), kuaishouRoutes.service.close()]);
+    await Promise.allSettled([xiaohongshu.cancel(), heybox.cancel(), bilibiliRoutes.service.close(), kuaishouRoutes.service.close(), feedAnalysis.stop()]);
     browserLoginController?.abort();
     await usageAutoConnect.close();
     await usageBrowser.stop().catch(() => {});

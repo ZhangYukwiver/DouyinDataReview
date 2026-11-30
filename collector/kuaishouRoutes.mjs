@@ -1,6 +1,7 @@
 import path from "node:path";
 
 import { createKuaishou, KuaishouError } from "./kuaishou.mjs";
+import { kuaishouLists } from "./kuaishouLibrary.mjs";
 import { isPlatformAccountId } from "./platformAccounts.mjs";
 
 export const KUAISHOU_ROUTE_PREFIX = "/v1/kuaishou";
@@ -38,16 +39,6 @@ function directoryOf(dataDirectory, accountRegistry, accountId) {
     throw new KuaishouError("invalid_account_directory", "快手账号目录不在应用数据目录内。", 500);
   }
   return resolved;
-}
-
-function callbackRecords(snapshot) {
-  const items = Array.isArray(snapshot?.items) ? snapshot.items : [];
-  return {
-    likes: items.filter((item) => item?.sources?.includes("likes")),
-    favorites: items.filter((item) => item?.sources?.includes("favorites")),
-    history: items.filter((item) => item?.sources?.includes("history")),
-    saved: items.filter((item) => item?.sources?.includes("manual") || item?.savedAt),
-  };
 }
 
 export function createKuaishouRoutes({
@@ -128,7 +119,7 @@ export function createKuaishouRoutes({
       accountName: account?.nickname ?? null,
       updatedAt: snapshot.fetchedAt ?? null,
       accountDirectory: path.relative(dataDirectory, directory),
-      records: callbackRecords(snapshot),
+      records: { lists: kuaishouLists(snapshot.items) },
     }]);
     await retryLibrary(`${accountId}:sync`, task);
   };

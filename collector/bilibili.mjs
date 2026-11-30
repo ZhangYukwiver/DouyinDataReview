@@ -78,7 +78,7 @@ export function normalizeItem(raw, { accountId, source = "manual", folderId = nu
   const bvid = normalizeBvid(raw.bvid ?? raw.bv_id) ?? bvidFromUrl(raw.url ?? raw.arcurl ?? "");
   if (!bvid) return null;
   const aid = text(raw.aid ?? raw.id, 30) || null;
-  const owner = raw.owner ?? raw.author ?? {};
+  const owner = raw.owner ?? raw.upper ?? raw.author ?? {};
   const title = text(raw.title ?? raw.show_title, 300) || "无标题视频";
   const url = `https://www.bilibili.com/video/${bvid}`;
   const folderIds = Array.isArray(raw.folderIds) ? raw.folderIds.map(String).filter(id => /^\d{1,30}$/u.test(id)) : [];
@@ -94,16 +94,17 @@ export function normalizeItem(raw, { accountId, source = "manual", folderId = nu
     authorId: text(raw.authorId ?? owner.mid ?? raw.author_mid, 40) || null,
     cover: text(raw.pic ?? raw.cover ?? raw.coverUrl, 1000).replace(/^http:\/\//u, "https://").replace(/^\/\//u, "https://") || null,
     url,
-    durationSeconds: Math.max(0, number(raw.duration ?? raw.duration_seconds) ?? 0) || null,
+    durationSeconds: Math.max(0, number(raw.durationSeconds ?? raw.duration ?? raw.duration_seconds) ?? 0) || null,
     publishedAt: raw.pubdate ? isoFromSeconds(raw.pubdate) : text(raw.publishedAt, 40) || null,
     watchedAt: raw.view_at ? isoFromSeconds(raw.view_at) : text(raw.watchedAt, 40) || null,
+    favoritedAt: isoFromSeconds(raw.fav_time) ?? (text(raw.favoritedAt, 40) || null),
     progress: raw.progress === -1 || raw.progress === null || raw.progress === undefined ? null : Math.max(0, number(raw.progress) ?? 0),
     sources: [...new Set([...(Array.isArray(raw.sources) ? raw.sources : []), sourceOf(source)].filter(Boolean))],
     folderIds: [...new Set(folderIds)],
     stats: {
-      playCount: number(raw.stat?.view ?? raw.play_count),
-      likeCount: number(raw.stat?.like ?? raw.like_count),
-      commentCount: number(raw.stat?.reply ?? raw.comment_count),
+      playCount: number(raw.stats?.playCount ?? raw.stat?.view ?? raw.cnt_info?.play ?? raw.play_count),
+      likeCount: number(raw.stats?.likeCount ?? raw.stat?.like ?? raw.cnt_info?.thumb_up ?? raw.like_count),
+      commentCount: number(raw.stats?.commentCount ?? raw.stat?.reply ?? raw.comment_count),
     },
     savedAt: text(raw.savedAt, 40) || null,
   };
@@ -127,8 +128,10 @@ export function mergeItems(items) {
     const merged = {
       ...previous,
       ...Object.fromEntries(Object.entries(normalized).filter(([key, value]) => value !== null && value !== "" && value !== undefined)),
+      stats: Object.fromEntries(Object.entries(normalized.stats).map(([key, value]) => [key, value ?? previous.stats[key]])),
       sources: [...new Set([...previous.sources, ...normalized.sources])],
       folderIds: [...new Set([...previous.folderIds, ...normalized.folderIds])],
+      favoritedAt: [previous.favoritedAt, normalized.favoritedAt].filter(Boolean).sort().at(-1) ?? null,
       savedAt: previous.savedAt ?? normalized.savedAt,
     };
     byKey.set(normalized.key, merged);
@@ -358,7 +361,7 @@ async function readHistory(page, account, signal) {
     const signature = pageSignature(rows, raw => raw?.history?.bvid ?? raw?.bvid ?? raw?.history?.aid ?? raw?.aid ?? raw?.history?.kid ?? raw?.kid);
     if (!signature || seenPages.has(signature)) throw new BilibiliError("bilibili_pagination_incomplete", "B 站观看历史分页重复，本次没有覆盖本地快照。", 502);
     seenPages.add(signature);
-    result.push(...rows.map(raw => normalizeItem(raw.history ?? raw, { accountId: account.accountId, source: "history" })).filter(Boolean));
+    result.push(...rows.map(raw => normalizeItem({ ...raw, ...raw.history }, { accountId: account.accountId, source: "history" })).filter(Boolean));
     if (result.length > MAX_ITEMS) throw new BilibiliError("bilibili_pagination_incomplete", "B 站观看历史超过本次安全读取上限，本次没有覆盖本地快照。", 502);
     if (rows.length < 20) {
       complete = true;
@@ -453,9 +456,11 @@ export function createBilibili({ dataDirectory, resolveAccountDirectory = (id) =
   }
 
   async function status(accountId = "default") {
-    const snapshot = await readSnapshot(accountId);
     const job = [...jobs.values()].filter(value => value.accountId === safeId(accountId)).sort((left, right) => right.startedAt.localeCompare(left.startedAt))[0] ?? null;
-    return { account: snapshot?.account ?? null, snapshot, job: job ? { ...job } : null };
+    // 先记录任务状态，避免把写入前读到的旧快照和刚完成的任务一起返回。
+    const jobAtRead = job ? { ...job } : null;
+    const snapshot = await readSnapshot(accountId);
+    return { account: snapshot?.account ?? null, snapshot, job: jobAtRead };
   }
 
   function start(accountId, type, task, initial = {}) {

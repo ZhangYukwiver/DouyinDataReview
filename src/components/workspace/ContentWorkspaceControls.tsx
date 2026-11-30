@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from "react";
-import { StyleSheet, Text, TextInput, View } from "react-native";
+import { Pressable, StyleSheet, Text, TextInput, View, useWindowDimensions } from "react-native";
+import { Search, type LucideIcon } from "lucide-react-native";
+import { ws } from "./motion";
 import { SmallButton, kit } from "./CreatorKit";
 import { workspaceColors as color, workspaceFonts as font, workspaceRadii as radius } from "./workspaceTheme";
 import type { ExploreConnection } from "../../services/explorer";
@@ -28,6 +30,31 @@ export function SearchField({ label, placeholder, value, onChange, onSubmit }: {
     style={contentStyles.input} value={value} onChangeText={onChange} onSubmitEditing={onSubmit} />;
 }
 
+export function GallerySearch({ label, placeholder, value, onChange }: {
+  label: string; placeholder: string; value: string; onChange: (text: string) => void;
+}) {
+  const narrow = useWindowDimensions().width < 720;
+  return <View {...ws("c-search")} style={[contentStyles.searchBox, narrow && { width: 180 }]}><Search size={14} color={color.textMuted} />
+    <TextInput accessibilityLabel={label} placeholder={placeholder} placeholderTextColor={color.textMuted}
+      style={contentStyles.searchInput} value={value} onChangeText={onChange} />
+  </View>;
+}
+
+export function GalleryTabs<T extends string>({ options, value, onChange }: {
+  options: { value: T; label: string; icon: LucideIcon }[]; value: T; onChange: (value: T) => void;
+}) {
+  const narrow = useWindowDimensions().width < 720;
+  return <View {...ws("w-libtabs")} accessibilityRole="tablist" style={[contentStyles.galleryTabs, narrow && { gap: 2 }]}>
+    {options.map(({ value: id, label, icon: Icon }) => {
+      const selected = id === value;
+      return <Pressable key={id} {...ws("c-filter", selected && "on")} accessibilityRole="tab"
+        accessibilityState={{ selected }} onPress={() => onChange(id)} style={[contentStyles.galleryTab, narrow && { paddingHorizontal: 5 }, selected && { backgroundColor: color.cyanSoft }]}>
+        <Icon size={15} color={selected ? color.text : color.textMuted} /><Text numberOfLines={1} style={selected ? kit.strong : kit.muted}>{label}</Text>
+      </Pressable>;
+    })}
+  </View>;
+}
+
 export function ConnectLibrary({ onConnect }: { onConnect: () => void }) {
   return <View style={contentStyles.page}><Text style={kit.subhead}>连接本机采集器</Text>
     <Text style={kit.body}>连接后即可查看这台电脑保存的账号、内容和专题。</Text>
@@ -35,6 +62,11 @@ export function ConnectLibrary({ onConnect }: { onConnect: () => void }) {
 }
 
 export const contentStyles = StyleSheet.create({
+  searchBox: { width: 240, maxWidth: "100%", flexShrink: 1, height: 38, flexDirection: "row", alignItems: "center", gap: 7, paddingLeft: 11, borderWidth: 1, borderColor: color.border, borderRadius: radius.medium, backgroundColor: color.surface },
+  searchInput: { flex: 1, minWidth: 0, height: 36, color: color.text, fontSize: 12, paddingRight: 11 },
+  galleryTabs: { flexDirection: "row", flexWrap: "wrap", gap: 6, paddingBottom: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: color.border },
+  galleryTab: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 10, height: 32, borderRadius: radius.small },
+  galleryPage: { width: "100%", paddingHorizontal: 24, paddingTop: 12, paddingBottom: 84, gap: 16 },
   page: { padding: 20, paddingBottom: 84, gap: 16, maxWidth: 1100, width: "100%", alignSelf: "center" },
   input: { flexGrow: 1, minWidth: 120, paddingHorizontal: 12, paddingVertical: 10, color: color.text, fontFamily: font.body, fontSize: 14,
     backgroundColor: color.surfaceRaised, borderWidth: 1, borderColor: color.borderSoft, borderRadius: radius.small },

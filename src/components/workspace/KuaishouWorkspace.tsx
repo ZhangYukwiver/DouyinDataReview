@@ -507,3 +507,14 @@ const styles = StyleSheet.create({
   rowEnd: { flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" },
   badge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: radius.pill, overflow: "hidden", color: color.accent, backgroundColor: alpha(color.accent, 0.1), fontSize: 12 },
 });
+
+/** 快手内容库：作品画廊和同步、保存、下载两页；还没同步过先看后一页。 */
+export function KuaishouLibrary({ gallery, tools, synced }: { gallery: React.ReactNode; tools: React.ReactNode; synced: boolean }) {
+  const [tab, setTab] = useState(synced ? "gallery" : "tools");
+  return <View style={{ flex: 1, minHeight: 0 }}>
+    <View style={{ paddingHorizontal: 24, paddingTop: 16 }}>
+      <Tabs options={[{ label: "作品", value: "gallery" }, { label: "同步与保存", value: "tools" }]} value={tab} onChange={setTab} />
+    </View>
+    {tab === "gallery" ? gallery : tools}
+  </View>;
+}

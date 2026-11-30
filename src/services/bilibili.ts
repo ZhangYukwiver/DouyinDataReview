@@ -34,6 +34,7 @@ export interface BilibiliItem {
   durationSeconds: number | null;
   publishedAt: string | null;
   watchedAt: string | null;
+  favoritedAt?: string | null;
   progress: number | null;
   sources: string[];
   folderIds: string[];
@@ -116,6 +117,13 @@ export const getBilibiliDetail = (connection: ExploreConnection, accountId: stri
     method: "POST", body: JSON.stringify({ account: accountId, bvid }), signal,
   });
 
+export interface BilibiliPlaybackSession { accountId: string; key: string; expiresAt: number }
+
+export const startBilibiliPlaybackSession = (connection: ExploreConnection, accountId: string, input: { bvid: string; cid: string | number; quality?: number }, signal?: AbortSignal) =>
+  request<BilibiliPlaybackSession>(connection, "/playback-session", {
+    method: "POST", body: JSON.stringify({ accountId, ...input }), signal,
+  });
+
 export const saveBilibiliItem = (connection: ExploreConnection, accountId: string, item: Partial<BilibiliItem> & { bvid: string }, signal?: AbortSignal) =>
   request<BilibiliItem>(connection, "/save", { method: "POST", body: JSON.stringify({ account: accountId, item }), signal });
 
@@ -124,6 +132,7 @@ type BilibiliPage = { page?: number; pageSize?: number };
 type BilibiliVideoPart = { bvid: string; cid: BilibiliId };
 type BilibiliInteraction =
   | { action: "like"; bvid: string; enabled: boolean }
+  | { action: "collect"; bvid: string; enabled: boolean }
   | { action: "follow"; mid: BilibiliId; enabled: boolean }
   | { action: "comment"; bvid: string; text: string; root?: BilibiliId; parent?: BilibiliId }
   | { action: "message"; uid: BilibiliId; text: string };
@@ -135,7 +144,8 @@ export type BilibiliProtocolInputs = {
   profile: BilibiliPage & { mid: BilibiliId };
   comments: BilibiliPage & { bvid: string; sort?: "hot" | "time" };
   "comment-replies": BilibiliPage & { bvid: string; root: BilibiliId };
-  playback: BilibiliVideoPart & { quality?: number };
+  marks: { bvid: string };
+  playback: BilibiliVideoPart & { quality?: number; format?: "progressive" | "dash" };
   subtitles: BilibiliVideoPart & { language?: string };
   "live/playback": { roomId: BilibiliId; quality?: number };
   "live/following": BilibiliPage;
@@ -159,7 +169,10 @@ export function callBilibiliProtocol<K extends keyof BilibiliProtocolInputs>(con
 /** Filter the local snapshot without losing the source or account metadata. */
 export function filterBilibiliItems(items: readonly BilibiliItem[], query = "", source: "all" | BilibiliListKey = "all"): BilibiliItem[] {
   const needle = query.trim().toLocaleLowerCase();
-  return items.filter(item => (source === "all" || item.sources.includes(source === "favorites" ? "favorite" : "history"))
+  const matching = items.filter(item => (source === "all" || item.sources.includes(source === "favorites" ? "favorite" : "history"))
     && (!needle || [item.title, item.author, item.bvid].some(value => value?.toLocaleLowerCase().includes(needle))));
+  if (source === "all") return matching;
+  const field = source === "favorites" ? "favoritedAt" : "watchedAt";
+  return matching.sort((a, b) => (b[field] ?? "").localeCompare(a[field] ?? ""));
 }
 

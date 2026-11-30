@@ -1,3 +1,4 @@
+import type { PersonalVideoStats } from "../domain/personalRecords";
 import type { ExploreConnection } from "./explorer";
 import { collectorFetch } from "./localCollector";
 
@@ -25,8 +26,11 @@ export type LibrarySignal = keyof typeof signalLabels;
 export type LibraryItem = {
   key: string; platform: ContentPlatform; contentId: string; title: string; author: string | null; url: string | null;
   body?: string | null; coverUrl?: string | null; contentType?: string; mediaType?: string; snippet?: string | null;
+  durationSeconds?: number | null; lastSeenAt?: string | null; publishedAt?: string | null; watchedAt?: string | null;
+  stats?: PersonalVideoStats | null;
+  media?: { videoUrls: string[]; images: string[] };
   materials?: { kind: string; title: string | null; text: string }[];
-  sourceAccounts: { accountId: string; accountName?: string | null; signals: string[] }[];
+  sourceAccounts: { accountId: string; accountName?: string | null; signals: string[]; watchPercent?: number | null; watchedAt?: string | null; likedAt?: string | null }[];
 };
 export type LibraryTopic = { id: string; name: string; items: string[] };
 export type LibraryAnswer = { answer: string; sources: { entryKey: string; platform: ContentPlatform; title: string; url: string | null; quote: string; citation: string }[] };

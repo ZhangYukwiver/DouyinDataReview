@@ -8,11 +8,9 @@ import {
   formatKuaishouCount,
   formatKuaishouDuration,
   getKuaishouDownload,
-  KUAISHOU_HOT_CHANNELS,
   KUAISHOU_QUALITIES,
   listKuaishouDownloads,
   openKuaishouLiveRoom,
-  readKuaishouFeed,
   readKuaishouLiveRoom,
   readKuaishouProfile,
   searchKuaishouVideos,
@@ -108,107 +106,6 @@ function VideoCard({
         }}
       />
     </View>
-  );
-}
-
-export function KuaishouFeedWorkspace({ connection, accountId, onOpenAuthor }: SessionProps) {
-  const [channelId, setChannelId] = useState("00");
-  const [videos, setVideos] = useState<KuaishouVideo[]>([]);
-  const [pcursor, setPcursor] = useState("");
-  const [hasMore, setHasMore] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
-  const [downloadNotice, setDownloadNotice] = useState("");
-  const [selectedVideo, setSelectedVideo] = useState<KuaishouVideo | null>(null);
-
-  const loadFeed = useCallback((hotChannelId: string, cursor = "", append = false) => {
-    const controller = new AbortController();
-    setLoading(true);
-    setError("");
-    void readKuaishouFeed(connection, accountId, { hotChannelId, pcursor: cursor }, controller.signal).then((result) => {
-      if (controller.signal.aborted) return;
-      setVideos((current) => {
-        if (!append) return result.videos;
-        const seen = new Set(current.map((item) => item.photo_id));
-        return [...current, ...result.videos.filter((item) => !seen.has(item.photo_id))];
-      });
-      setPcursor(result.pcursor || "");
-      setHasMore(result.has_more);
-      setLoading(false);
-    }, (err) => {
-      if (controller.signal.aborted) return;
-      setError(messageOf(err, "快手推荐流读取失败，请重试。"));
-      setLoading(false);
-    });
-    return () => controller.abort();
-  }, [accountId, connection]);
-
-  useEffect(() => loadFeed(channelId, "", false), [channelId, loadFeed]);
-
-  const handleQuickDownload = async (video: KuaishouVideo) => {
-    setDownloadNotice("");
-    try {
-      await startKuaishouDownload(connection, accountId, video.url, "auto");
-      setDownloadNotice(`已开始无水印下载：${video.title || video.photo_id}（可在「探索 → 作品与下载」或「内容库 → 快手」保存文件）`);
-    } catch (err) {
-      setError(messageOf(err, "启动下载失败。"));
-    }
-  };
-
-  if (selectedVideo) {
-    return (
-      <KuaishouVideoDetail
-        connection={connection}
-        accountId={accountId}
-        target={selectedVideo.photo_id}
-        initialVideo={selectedVideo}
-        onOpenAuthor={onOpenAuthor}
-        onBack={() => setSelectedVideo(null)}
-      />
-    );
-  }
-
-  return (
-    <ScrollView testID="kuaishou-feed-workspace" style={{ flex: 1 }} contentContainerStyle={style.page}>
-      <Panel
-        title="快手推荐流"
-        subtitle={videos.length ? `已加载 ${videos.length} 条作品` : undefined}
-        extra={<SmallButton label="换一批" disabled={loading} onPress={() => void loadFeed(channelId, "", false)}><RefreshCw size={14} color={color.text} /></SmallButton>}
-      >
-        <Segmented
-          small
-          value={channelId}
-          options={KUAISHOU_HOT_CHANNELS.map((item) => ({ value: item.id, label: item.label }))}
-          onChange={setChannelId}
-        />
-        {downloadNotice ? <Text style={kit.body}>{downloadNotice}</Text> : null}
-        {error ? <ErrorLine text={error} onRetry={() => void loadFeed(channelId, "", false)} /> : null}
-        {loading && !videos.length ? (
-          <Loading label="正在读取快手推荐视频" />
-        ) : videos.length ? (
-          <View style={styles.list}>
-            {videos.map((video) => (
-              <VideoCard
-                key={video.photo_id}
-                video={video}
-                connection={connection}
-                accountId={accountId}
-                onOpenDetail={setSelectedVideo}
-                onOpenAuthor={onOpenAuthor}
-                onDownload={(item) => void handleQuickDownload(item)}
-              />
-            ))}
-          </View>
-        ) : (
-          <Empty small text="当前频道暂未返回推荐作品，可切换频道或稍后刷新。" />
-        )}
-        {hasMore ? (
-          <View style={kit.row}>
-            <SmallButton label={loading ? "加载中…" : "加载更多推荐"} disabled={loading} onPress={() => void loadFeed(channelId, pcursor, true)} />
-          </View>
-        ) : null}
-      </Panel>
-    </ScrollView>
   );
 }
 

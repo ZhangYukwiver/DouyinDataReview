@@ -82,6 +82,11 @@ function normalizeAccountRef(value) {
     accountName: text(value.accountName ?? value.name, MAX_ACCOUNT_NAME),
     signals: normalizeSignals(value.signals ?? value.actions),
     lastSeenAt: optionalDate(value.lastSeenAt ?? value.seenAt),
+    watchPercent: Number.isFinite(value.watchPercent) ? Math.max(0, Math.min(100, value.watchPercent)) : null,
+    watchedAt: optionalDate(value.watchedAt),
+    ...(optionalDate(value.localWatch?.at) ? { localWatch: { at: optionalDate(value.localWatch.at),
+      percent: Number.isFinite(value.localWatch.percent) ? Math.min(100, Math.max(0, value.localWatch.percent)) : null } } : {}),
+    likedAt: optionalDate(value.likedAt),
     materials: (Array.isArray(value.materials) ? value.materials : []).map(normalizeMaterial).filter(Boolean).slice(0, 100),
   };
 }
@@ -122,11 +127,19 @@ function mergeAccounts(current, incoming) {
       byId.set(account.accountId, account);
       continue;
     }
+    const progress = (account.watchedAt ?? "") > (existing.watchedAt ?? "")
+      || (account.watchedAt === existing.watchedAt && account.watchPercent != null)
+      ? account : existing;
     byId.set(account.accountId, {
       accountId: account.accountId,
       accountName: account.accountName ?? existing.accountName,
       signals: [...new Set([...existing.signals, ...account.signals])],
-      lastSeenAt: account.lastSeenAt ?? existing.lastSeenAt,
+      lastSeenAt: latestTimestamp(account.lastSeenAt, existing.lastSeenAt),
+      watchPercent: progress.watchPercent,
+      watchedAt: progress.watchedAt,
+      ...(account.localWatch || existing.localWatch ? { localWatch:
+        (account.localWatch?.at ?? "") >= (existing.localWatch?.at ?? "") ? account.localWatch : existing.localWatch } : {}),
+      likedAt: latestTimestamp(account.likedAt, existing.likedAt),
       materials: mergeMaterials(existing.materials, account.materials),
     });
   }
@@ -152,6 +165,7 @@ function normalizeEntry(value, fallbackKey = null) {
     authorId: validId(value.authorId, MAX_ID),
     url: normalizeUrl(value.url),
     coverUrl: normalizeUrl(value.coverUrl ?? value.cover),
+    durationSeconds: Number.isFinite(value.durationSeconds) && value.durationSeconds > 0 ? value.durationSeconds : null,
     mediaType: text(value.mediaType, 40),
     publishedAt: optionalDate(value.publishedAt),
     stats: value.stats && typeof value.stats === "object" && !Array.isArray(value.stats) ? { ...value.stats } : null,
@@ -162,6 +176,10 @@ function normalizeEntry(value, fallbackKey = null) {
       accountName: value.accountName,
       signals: value.signals ?? value.actions ?? [value.signal].filter(Boolean),
       lastSeenAt: value.lastSeenAt,
+      watchPercent: value.watchPercent,
+      watchedAt: value.watchedAt,
+      localWatch: value.localWatch,
+      likedAt: value.likedAt,
       materials: value.accountMaterials,
     }] : [])),
     firstSeenAt: optionalDate(value.firstSeenAt) ?? now,
@@ -177,12 +195,14 @@ function mergeEntry(current, incoming) {
   return {
     ...current,
     ...next,
+    contentType: next.contentType === "unknown" ? current.contentType : next.contentType,
     title: next.title || current.title,
     body: next.body || current.body,
     author: next.author || current.author,
     authorId: next.authorId || current.authorId,
     url: next.url || current.url,
     coverUrl: next.coverUrl || current.coverUrl,
+    durationSeconds: next.durationSeconds ?? current.durationSeconds,
     mediaType: next.mediaType || current.mediaType,
     publishedAt: next.publishedAt || current.publishedAt,
     stats: next.stats || current.stats,
@@ -302,7 +322,9 @@ function scoreEntry(entry, query) {
 }
 
 function compareEntries(left, right) {
-  return right.updatedAt.localeCompare(left.updatedAt)
+  const leftTime = left.platform === "bilibili" ? left.lastSeenAt : left.updatedAt;
+  const rightTime = right.platform === "bilibili" ? right.lastSeenAt : right.updatedAt;
+  return rightTime.localeCompare(leftTime)
     || right.lastSeenAt.localeCompare(left.lastSeenAt)
     || left.key.localeCompare(right.key);
 }
@@ -376,17 +398,18 @@ function mediaTypeOf(record, platform) {
   if (value === "video") return "video";
   if (value === "image" || value === "normal" || value === "note" || value === "图文") return "image";
   if (value === "live") return "live";
-  return platform === "xiaohongshu" ? "image" : "video";
+  if (platform === "xiaohongshu" || /\/note\//u.test(record?.url ?? "")) return "image";
+  return platform === "bilibili" || /\/video\//u.test(record?.url ?? "") ? "video" : null;
 }
 
 function recordToContent(record, platform, accountId, accountName, signal, sourceTimestamp = null) {
   const contentId = recordId(record);
   if (!contentId) return null;
   const mediaType = mediaTypeOf(record, platform);
-  // Platform snapshots are periodically rebuilt. If a record has no event
-  // timestamp, use the snapshot's own time (or a stable epoch fallback), never
-  // Date.now(), so a refresh cannot reshuffle otherwise unchanged rows.
-  const observedAt = optionalDate(record.occurredAt ?? record.watchedAt ?? record.savedAt ?? record.updatedAt ?? record.exportedAt ?? record.fetchedAt ?? record.publishedAt ?? record.published_at ?? sourceTimestamp) ?? STABLE_PLATFORM_TIMESTAMP;
+  const eventTime = platform === "bilibili"
+    ? ({ watched: record.watchedAt, favorited: record.favoritedAt, saved: record.savedAt }[signal])
+    : record.occurredAt ?? record.watchedAt ?? record.savedAt ?? record.updatedAt ?? record.exportedAt ?? record.fetchedAt ?? record.publishedAt ?? record.published_at ?? sourceTimestamp;
+  const observedAt = optionalDate(eventTime) ?? STABLE_PLATFORM_TIMESTAMP;
   const derivedStats = record.stats ?? (
     record.like_count != null || record.view_count != null || record.comment_count != null
       ? {
@@ -406,6 +429,11 @@ function recordToContent(record, platform, accountId, accountName, signal, sourc
     authorId: record.authorId ?? record.author_id ?? record.user?.user_id ?? record.owner?.mid ?? null,
     url: record.url ?? null,
     coverUrl: record.coverUrl ?? record.cover_url ?? record.cover ?? null,
+    durationSeconds: record.durationSeconds,
+    watchedAt: signal === "watched" ? observedAt : null,
+    likedAt: signal === "liked" ? record.likedAt : null,
+    watchPercent: signal === "watched" ? record.watchProgress?.percent
+      ?? (record.progress >= 0 && record.progress != null && record.durationSeconds > 0 ? record.progress * 100 / record.durationSeconds : null) : null,
     mediaType,
     publishedAt: record.publishedAt ?? record.published_at ?? null,
     stats: derivedStats,
@@ -457,10 +485,11 @@ export class ContentLibraryStore {
       }
     }
     this.snapshot = normalizeSnapshot(parsed ?? emptySnapshot());
-    // Topics and manually saved entries have their own recovery file. Only
-    // apply it when the primary index is missing/damaged or strictly older by
-    // commit revision so an outdated recovery file can never resurrect deleted
-    // entries after an interrupted write.
+    // Topics, manually saved entries, and local Bilibili/Kuaishou watch
+    // observations have their own recovery file. Only apply it when the
+    // primary index is missing/damaged or strictly older by commit revision
+    // so an outdated recovery file can never resurrect deleted entries after
+    // an interrupted write.
     const metadata = await readFile(this.metaFilePath, "utf8").then(value => JSON.parse(value)).catch(() => null);
     if (metadata && typeof metadata === "object" && !Array.isArray(metadata)) {
       const metaRevision = normalizeRevision(metadata.revision);
@@ -487,11 +516,18 @@ export class ContentLibraryStore {
     const topicKeys = filters.topicId ? new Set(snapshot.topics.find((topic) => topic.id === filters.topicId)?.items ?? []) : null;
     const query = text(filters.query, MAX_SEARCH) ?? "";
     let rows = Object.values(snapshot.entries).filter((entry) => matchesFilter(entry, { ...filters, topicKeys }));
+    if (filters.signal === "watched") {
+      rows = rows.map(entry => ({ ...entry, watchedAt: latestTimestamp(...entry.sourceAccounts
+        .filter(account => !filters.accountId || filters.accountId === account.accountId)
+        .map(account => account.watchedAt)) }));
+    }
     if (query) {
       rows = await mapConcurrent(rows, 8, async (entry) => ({ ...entry, materials: await this.materialsForEntry(entry, filters.accountId ?? null) }));
       rows = rows.map((entry) => ({ entry, score: scoreEntry(entry, query) })).filter((item) => item.score > 0).sort((left, right) => right.score - left.score || compareEntries(left.entry, right.entry)).map((item) => item.entry);
     }
-    else rows.sort(compareEntries);
+    if (filters.signal === "watched") {
+      rows.sort((left, right) => (right.watchedAt ?? "").localeCompare(left.watchedAt ?? "") || left.key.localeCompare(right.key));
+    } else if (!query) rows.sort(compareEntries);
     const total = rows.length;
     const offset = Math.max(0, Number.isInteger(filters.offset) ? filters.offset : 0);
     const limit = Math.min(500, Math.max(1, Number.isInteger(filters.limit) ? filters.limit : 100));
@@ -545,6 +581,27 @@ export class ContentLibraryStore {
     });
   }
 
+  /**
+   * Record a local player observation.  This is deliberately separate from
+   * platform snapshots: watching a recommendation is local activity, not a
+   * platform-side like/favorite mutation, and a later snapshot rebuild must
+   * not erase it.
+   */
+  recordSeen(value, { now = new Date().toISOString() } = {}) {
+    const durationSeconds = Number.isFinite(value?.durationSeconds) && value.durationSeconds > 0 ? value.durationSeconds : null;
+    const positionSeconds = Number.isFinite(value?.positionSeconds) && value.positionSeconds >= 0 ? value.positionSeconds : 0;
+    const watchPercent = durationSeconds ? Math.max(0, Math.min(100, positionSeconds * 100 / durationSeconds)) : null;
+    return this.upsert({
+      ...value,
+      signals: ["watched"],
+      lastSeenAt: now,
+      watchedAt: now,
+      localWatch: { at: now, percent: watchPercent },
+      watchPercent,
+      durationSeconds,
+    });
+  }
+
   upsertMany(items) {
     return this.enqueue(async () => {
       const snapshot = await this.load();
@@ -578,6 +635,7 @@ export class ContentLibraryStore {
       const snapshot = await this.load();
       const topicMembers = new Set(snapshot.topics.flatMap(topic => topic.items));
       const report = { added: 0, updated: 0, detached: 0, skipped: 0, accounts: [] };
+      const rebuildBilibili = Array.isArray(snapshots) && snapshots.some(source => source?.platform === "bilibili");
       for (const source of Array.isArray(snapshots) ? snapshots : []) {
         const platform = validPlatform(source?.platform);
         const accountId = validId(source?.accountId, MAX_ACCOUNT_ID);
@@ -596,8 +654,17 @@ export class ContentLibraryStore {
           if (!relation) continue;
           before.add(entry.key);
           entry.sourceAccounts = entry.sourceAccounts.filter((item) => item.accountId !== accountId);
-          const localSignals = relation.signals.filter(signal => signal === "manual" || signal === "saved");
-          if (localSignals.length || topicMembers.has(entry.key)) entry.sourceAccounts.push({ ...relation, signals: localSignals });
+          // Player observations are local account activity. Keep them while
+          // replacing platform-derived relations; otherwise every sync would
+          // make the just-watched card disappear from the local history.
+          const localSignals = relation.signals.filter(signal => signal === "manual" || signal === "saved"
+            || (signal === "watched" && relation.localWatch));
+          if (localSignals.length || topicMembers.has(entry.key)) entry.sourceAccounts.push({
+            ...relation, signals: localSignals, likedAt: null,
+            ...(relation.localWatch ? { lastSeenAt: latestTimestamp(entry.savedAt, relation.localWatch.at),
+              watchedAt: relation.localWatch.at, watchPercent: relation.localWatch.percent }
+              : platform === "bilibili" ? { lastSeenAt: localSignals.length ? entry.savedAt : null, watchedAt: null, watchPercent: null } : {}),
+          });
           report.detached += 1;
         }
         const records = source.records?.records ?? source.records;
@@ -667,6 +734,10 @@ export class ContentLibraryStore {
         report.accounts.push({ platform, accountId, records: rows.length, staleRelationsDetached: before.size });
       }
       for (const [key, entry] of Object.entries(snapshot.entries)) {
+        // Recalculate from current account events so an old index cannot keep a snapshot refresh as the latest activity.
+        if (rebuildBilibili && entry.platform === "bilibili") {
+          entry.lastSeenAt = latestTimestamp(entry.savedAt, ...entry.sourceAccounts.map(account => account.lastSeenAt)) ?? STABLE_PLATFORM_TIMESTAMP;
+        }
         if (!entry.sourceAccounts.length && !entry.savedAt && !topicMembers.has(key)) delete snapshot.entries[key];
       }
       snapshot.updatedAt = new Date().toISOString();
@@ -886,9 +957,12 @@ export class ContentLibraryStore {
     const temporaryPath = `${this.filePath}.${token}.tmp`;
     const metadataPath = `${this.metaFilePath}.${token}.tmp`;
     const topicKeys = new Set(snapshot.topics.flatMap(topic => topic.items));
-    // Keep every entry needed to reopen a local topic, not just manually
-    // saved entries. The derived platform index may be deleted/rebuilt later.
-    const recoveryEntries = Object.fromEntries(Object.entries(snapshot.entries).filter(([key, entry]) => topicKeys.has(key) || Boolean(entry.savedAt) || entry.sourceAccounts.some((item) => item.signals.includes("manual"))));
+    // Keep every entry needed to reopen a local topic or local watch history,
+    // not just manually saved entries. The derived platform index may be
+    // deleted/rebuilt later.
+    const recoveryEntries = Object.fromEntries(Object.entries(snapshot.entries).filter(([key, entry]) => topicKeys.has(key) || Boolean(entry.savedAt)
+      || entry.sourceAccounts.some((item) => item.signals.includes("manual")
+        || item.localWatch)));
     const writeTemp = async (filePath, payload) => {
       const handle = await open(filePath, "w", 0o600);
       try {

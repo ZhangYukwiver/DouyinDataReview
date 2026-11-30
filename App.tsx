@@ -127,12 +127,16 @@ import { readRecordFolders, type RecordFolders } from "./src/services/recordFold
 import { CreatorWorkspace } from "./src/components/workspace/CreatorWorkspace";
 import { KnowledgeWorkspace } from "./src/components/workspace/KnowledgeWorkspace";
 import { BilibiliWorkspace } from "./src/components/workspace/BilibiliWorkspace";
-import { BilibiliExploreWorkspace, BilibiliFeedWorkspace } from "./src/components/workspace/BilibiliDiscovery";
+import { BilibiliExploreWorkspace } from "./src/components/workspace/BilibiliDiscovery";
+import { PlatformFeedWorkspace } from "./src/components/workspace/PlatformFeedWorkspace";
+import { createDouyinFeed } from "./src/services/douyinFeed";
+import { createBilibiliFeed } from "./src/services/bilibiliFeed";
+import { createKuaishouFeed } from "./src/services/kuaishouFeed";
 import { BilibiliChatWorkspace, BilibiliCreatorWorkspace } from "./src/components/workspace/BilibiliAccountWorkspace";
 import { bilibiliJobActive, getBilibiliStatus, startBilibiliSync } from "./src/services/bilibili";
 import { syncKuaishou } from "./src/services/kuaishou";
-import { KuaishouWorkspace } from "./src/components/workspace/KuaishouWorkspace";
-import { KuaishouExploreWorkspace, KuaishouFeedWorkspace } from "./src/components/workspace/KuaishouDiscovery";
+import { KuaishouLibrary, KuaishouWorkspace } from "./src/components/workspace/KuaishouWorkspace";
+import { KuaishouExploreWorkspace } from "./src/components/workspace/KuaishouDiscovery";
 import { KuaishouCreatorWorkspace } from "./src/components/workspace/KuaishouCreatorWorkspace";
 import { CatalogWorkspace } from "./src/components/workspace/CatalogWorkspace";
 import { PlatformAccountsWorkspace, PlatformSwitcher, accountPath } from "./src/components/workspace/PlatformAccountsWorkspace";
@@ -1991,7 +1995,7 @@ function AppContent() {
     const next = !feedShown;
     setFeedShown(next);
     saveFeedShown(next);
-    if (!next && dashboardView === "feed") setDashboardView("summary");
+    if (!next && ["feed", "allFeed", "bilibiliFeed", "kuaishouFeed"].includes(dashboardView)) setDashboardView("summary");
   };
 
   async function saveAssistantDownload(id: string, fileName: string | null) {
@@ -2217,14 +2221,16 @@ function AppContent() {
     }
     refreshDirectory();
   };
-  const catalogProps = { connection: workspaceConnection, accounts: directory, onConnect: openSettings, onOpen: openRecord,
+  const catalogProps = { connection: workspaceConnection, accounts: directory, onConnect: openSettings, onOpen: openRecord, onLoadVideo: loadRecordVideo,
     onAiSettings: () => openPreferences("ai"), biliEnabled, kuaishouEnabled, heyboxEnabled, revision: directoryRevision, askRequest: libraryAskRequest };
-  const scopedCatalog = (page: "catalog" | "topics" | "knowledge") => privacy
+  const scopedCatalog = (page: "catalog" | "topics" | "knowledge", platform?: "kuaishou") => privacy
     ? <View style={{ padding: 24 }}><Text>隐私模式已开启</Text></View>
-    : <CatalogWorkspace key={page} page={page} {...catalogProps} />;
+    : <CatalogWorkspace key={platform || page} page={page} platform={platform} {...catalogProps} />;
   const waitingForDirectory = directoryResult?.error ? <ErrorLine text={directoryResult.error} onRetry={refreshDirectory} />
     : directory ? <Empty text="请在账号管理中添加平台账号。" /> : <Loading label="正在读取平台账号" />;
   const biliAccountId = directory?.bilibili.activeId;
+  const ksAccountId = directory?.kuaishou?.activeId;
+  const ksAccount = directory?.kuaishou?.accounts.find(account => account.id === ksAccountId);
   const biliAccount = directory?.bilibili.accounts.find(account => account.id === biliAccountId);
   const openBiliLibrary = () => changeDashboardView("bilibili");
   const biliViews = (() => {
@@ -2251,15 +2257,14 @@ function AppContent() {
     const onOpenAuthor = (mid: string) => { setBiliAuthorTarget(mid); changeDashboardView("bilibiliExplore"); };
     return {
       bilibili: <BilibiliWorkspace key={biliAccountId} enabled {...session} onOpenSettings={openSettings} onAccountChanged={refreshDirectory} onOpenAuthor={onOpenAuthor} />,
-      bilibiliFeed: storySrc ? null : biliAccount?.loggedIn ? <BilibiliFeedWorkspace key={biliAccountId} {...session} /> : join,
+      bilibiliFeed: storySrc ? null : <PlatformFeedWorkspace key={biliAccountId} {...session} createSource={createBilibiliFeed}
+        title="B 站推荐" onLogin={openBiliLibrary} onOpenRecord={openRecord} saveFile={triggerBrowserDownload} />,
       bilibiliExplore: biliAccount?.loggedIn ? <BilibiliExploreWorkspace key={biliAccountId} {...session} initialAuthor={biliAuthorTarget}
         onUseInitialAuthor={() => setBiliAuthorTarget(null)} /> : join,
       bilibiliChat: biliAccount?.loggedIn ? <BilibiliChatWorkspace key={biliAccountId} {...session} onOpenSettings={openSettings} onManageAccount={manageBiliAccounts} /> : join,
       bilibiliCreator: biliAccount?.loggedIn ? <BilibiliCreatorWorkspace key={biliAccountId} {...session} onOpenSettings={openSettings} onManageAccount={manageBiliAccounts} /> : join,
     };
   })();
-  const ksAccountId = directory?.kuaishou?.activeId;
-  const ksAccount = directory?.kuaishou?.accounts.find(account => account.id === ksAccountId);
   const openKsLibrary = () => changeDashboardView("kuaishou");
   const ksViews = (() => {
     const unavailable = (view: React.ReactNode) => ({
@@ -2284,8 +2289,10 @@ function AppContent() {
     </View>;
     const onOpenAuthor = (userId: string) => { setKsAuthorTarget(userId); changeDashboardView("kuaishouExplore"); };
     return {
-      kuaishou: <KuaishouWorkspace key={ksAccountId} enabled {...session} onOpenSettings={openSettings} onAccountChanged={refreshDirectory} onOpenAuthor={onOpenAuthor} />,
-      kuaishouFeed: storySrc ? null : ksAccount?.loggedIn ? <KuaishouFeedWorkspace key={ksAccountId} {...session} onOpenAuthor={onOpenAuthor} /> : join,
+      kuaishou: <KuaishouLibrary key={ksAccountId} synced={Boolean(ksAccount?.lastSyncedAt)} gallery={scopedCatalog("catalog", "kuaishou")}
+        tools={<KuaishouWorkspace enabled {...session} onOpenSettings={openSettings} onAccountChanged={refreshDirectory} onOpenAuthor={onOpenAuthor} />} />,
+      kuaishouFeed: storySrc ? null : <PlatformFeedWorkspace key={ksAccountId} {...session} createSource={createKuaishouFeed}
+        title="快手推荐" onLogin={openKsLibrary} onOpenRecord={openRecord} saveFile={triggerBrowserDownload} />,
       kuaishouExplore: ksAccount?.loggedIn ? <KuaishouExploreWorkspace key={ksAccountId} {...session} initialAuthor={ksAuthorTarget}
         onUseInitialAuthor={() => setKsAuthorTarget(null)} /> : join,
       kuaishouCreator: ksAccount?.loggedIn ? <KuaishouCreatorWorkspace key={ksAccountId} {...session} onOpenSettings={openSettings} onManageAccount={manageKsAccounts} onOpenKuaishou={openKsLibrary} /> : join,
@@ -2310,6 +2317,12 @@ function AppContent() {
           explore={<ExploreWorkspace connection={collectorToken ? { baseUrl: collectorUrl, token: collectorToken } : null} accountId={collectorStatus?.account?.id ?? null} onOpenSettings={openSettings} onOpenRecord={openRecord} onDownloadRecord={(record) => downloadRecord(record, true)} downloadStates={downloadStates} onBatchDownloadActiveChange={setBatchDownloadActive} />}
           creator={<CreatorWorkspace connection={collectorToken ? { baseUrl: collectorUrl, token: collectorToken } : null} onOpenSettings={openSettings} onOpenRecord={openRecord} />}
           catalog={scopedCatalog("catalog")} topics={scopedCatalog("topics")} knowledge={scopedCatalog("knowledge")}
+          allFeed={!feedShown ? undefined : storySrc ? null : privacy ? <Empty text="隐私模式已开启。" />
+            : platformSwitching || switchingAccount ? <Loading label="正在切换账号" /> : workspaceConnection && directory ? <PlatformFeedWorkspace
+              connection={workspaceConnection} accountId={directory.douyin.activeId || "default"} createSource={createDouyinFeed}
+              additional={[...(biliEnabled && biliAccountId ? [{ createSource: createBilibiliFeed, accountId: biliAccountId }] : []),
+                ...(kuaishouEnabled && ksAccountId ? [{ createSource: createKuaishouFeed, accountId: ksAccountId }] : [])]}
+              title="全部推荐" onOpenRecord={openRecord} saveFile={triggerBrowserDownload} /> : waitingForDirectory}
           platformSwitcher={space && (directory?.[space]?.accounts.length ?? 0) > 1 && <PlatformSwitcher platform={space} accounts={directory} disabled={switchingAccount || platformSwitching}
             onSelect={id => void chooseAccount(space, id).catch(e => showAlert("无法切换账号", e.message))}
             onManage={() => changeDashboardView("platformAccounts")} />}

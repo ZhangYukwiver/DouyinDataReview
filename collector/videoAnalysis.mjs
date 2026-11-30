@@ -86,9 +86,12 @@ function scriptEntries(frames, segments, durationMs) {
 }
 
 export class VideoAnalysis {
-  constructor({ directory, download, localAi, media = { inspectVideo, extractAudio, extractFrames, extractFrameAt }, transcribe = transcribeAudio }) {
+  constructor({ directory, download, localAi, validId = /^\d{1,24}$/u,
+    sourceUrl = id => `https://www.douyin.com/video/${id}`, media = { inspectVideo, extractAudio, extractFrames, extractFrameAt }, transcribe = transcribeAudio }) {
     this.root = path.join(directory, "video-analysis");
     this.download = download;
+    this.validId = validId;
+    this.sourceUrl = sourceUrl;
     this.localAi = localAi;
     this.media = media;
     this.transcribe = transcribe;
@@ -100,7 +103,7 @@ export class VideoAnalysis {
   }
 
   directory(videoId) {
-    if (!/^\d{1,24}$/u.test(videoId)) throw fail("invalid_video", "解析需要有效的抖音作品编号。");
+    if (!this.validId.test(videoId)) throw fail("invalid_video", "解析需要有效的作品编号。");
     return path.join(this.root, videoId);
   }
 
@@ -117,7 +120,7 @@ export class VideoAnalysis {
     const notes = [];
     const videos = await optional(() => readdir(this.root, { withFileTypes: true }), []);
     for (const video of videos) {
-      if (!video.isDirectory() || !/^\d{1,24}$/u.test(video.name)) continue;
+      if (!video.isDirectory() || !this.validId.test(video.name)) continue;
       const resultsDirectory = path.join(this.root, video.name, "results");
       const files = await optional(() => readdir(resultsDirectory, { withFileTypes: true }), []);
       for (const file of files) {
@@ -142,7 +145,7 @@ export class VideoAnalysis {
   }
 
   async cachedSource(videoId) {
-    if (!/^\d{1,24}$/u.test(videoId ?? "")) return null;
+    if (!this.validId.test(videoId ?? "")) return null;
     const file = path.join(this.directory(videoId), "source.mp4");
     return (await optional(() => stat(file)))?.isFile() ? file : null;
   }
@@ -211,7 +214,7 @@ export class VideoAnalysis {
     const seen = new Set();
     const items = (Array.isArray(rows) ? rows : []).flatMap(row => {
       const videoId = typeof row?.videoId === "string" ? row.videoId : "";
-      if (!/^\d{1,24}$/u.test(videoId) || seen.has(videoId)) return [];
+      if (!this.validId.test(videoId) || seen.has(videoId)) return [];
       seen.add(videoId);
       return [{ videoId, title: typeof row.title === "string" ? row.title.trim().slice(0, 320) : "", status: "waiting", message: "" }];
     });
@@ -340,7 +343,7 @@ export class VideoAnalysis {
         }
         entries.push(entry);
       }
-      article = { title: doc.title, overview: doc.overview, summary: doc.summary, sourceUrl: `https://www.douyin.com/video/${videoId}` };
+      article = { title: doc.title, overview: doc.overview, summary: doc.summary, sourceUrl: this.sourceUrl(videoId) };
     }
     await save(output(request.key), { ...result(request, entries, article), ...(shots && { source: "video", model: (request.videoConfig ?? request.config).model }) }, signal);
   }

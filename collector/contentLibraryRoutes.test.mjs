@@ -80,6 +80,15 @@ describe("content library HTTP routes", () => {
     const detail = await request(`/v1/library/items/${encodeURIComponent("douyin:100")}`);
     expect(detail.body.item.title).toBe("运镜教程（更新）");
     expect((await request("/v1/library/topics")).body.topics[0].items).toHaveLength(2);
+
+    const seen = await request("/v1/library/seen", { method: "POST", body: {
+      platform: "bilibili", accountId: "default", contentId: "BV1LOCALWATCH", title: "B站本地观看",
+      url: "https://www.bilibili.com/video/BV1LOCALWATCH", positionSeconds: 18, durationSeconds: 60,
+    } });
+    expect(seen.status).toBe(200);
+    expect(seen.body.item).toMatchObject({ key: "bilibili:BV1LOCALWATCH", sourceAccounts: [{ accountId: "default", signals: ["watched"], watchPercent: 30 }] });
+    const seenDetail = await request(`/v1/library/items/${encodeURIComponent("bilibili:BV1LOCALWATCH")}`);
+    expect(seenDetail.body.item.sourceAccounts[0]).toMatchObject({ accountId: "default", watchPercent: 30 });
   });
 
   it("asks the configured AI with scoped source citations and rejects unknown citations", async () => {

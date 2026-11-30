@@ -32,10 +32,8 @@ import {
   Funnel,
   Heart,
   History,
-  LayoutGrid,
   LibraryBig,
   LayoutDashboard,
-  List,
   MessageCircle,
   MessageSquareText,
   Music2,
@@ -122,14 +120,16 @@ import { ReportDashboard } from "./ReportDashboard";
 import { UsageSessionsButton } from "./UsageSessionsPanel";
 import { buildReportModel } from "./ReportWorkspace";
 import { alpha, workspaceColors as color, workspaceFonts as font, workspaceRadii as radius } from "./workspaceTheme";
-import { ease, easeImage, fx, useCountUp, useDraw, useInView, ws } from "./motion";
+import { ease, fx, useCountUp, useDraw, useInView, ws } from "./motion";
+import { GallerySearch } from "./ContentWorkspaceControls";
+import { MediaTileContent, LibraryLayoutSwitch, libraryColumns, formatCompactNumber, formatDuration, formatShortDate, fallbackColor } from "./LibraryMediaTile";
 
 const BILIBILI_SIDES = { bilibili: "catalog", bilibiliFeed: "feed", bilibiliExplore: "explore", bilibiliChat: "chat", bilibiliCreator: "creator" } as const;
 type BilibiliView = keyof typeof BILIBILI_SIDES;
 const KUAISHOU_SIDES = { kuaishou: "catalog", kuaishouFeed: "feed", kuaishouExplore: "explore", kuaishouCreator: "creator" } as const;
 type KuaishouView = keyof typeof KUAISHOU_SIDES;
 type PlatformView = BilibiliView | KuaishouView;
-export type WorkspaceViewKey = PersonalRecordType | "live" | "feed_filtered" | "comments" | "summary" | "highlights" | "chat" | "feed" | "explore" | "creator" | "assistant" | "knowledge" | "sources" | "catalog" | "topics" | "platformAccounts" | "douyinKnowledge" | "heybox" | PlatformView;
+export type WorkspaceViewKey = PersonalRecordType | "live" | "feed_filtered" | "comments" | "summary" | "highlights" | "chat" | "feed" | "allFeed" | "explore" | "creator" | "assistant" | "knowledge" | "sources" | "catalog" | "topics" | "platformAccounts" | "douyinKnowledge" | "heybox" | PlatformView;
 export const isBilibiliSpace = (view: WorkspaceViewKey): view is BilibiliView => Object.hasOwn(BILIBILI_SIDES, view);
 export const isKuaishouSpace = (view: WorkspaceViewKey): view is KuaishouView => Object.hasOwn(KUAISHOU_SIDES, view);
 
@@ -151,6 +151,8 @@ export interface ContentWorkspaceProps {
   kuaishouViews?: Record<KuaishouView, React.ReactNode>;
   kuaishouAccount?: { nickname?: string | null; loggedIn: boolean };
   catalog?: React.ReactNode;
+  /** 各平台推荐混在一起刷；没传就不出「全部」 */
+  allFeed?: React.ReactNode;
   topics?: React.ReactNode;
   platformAccounts?: React.ReactNode;
   platformSwitcher?: React.ReactNode;
@@ -203,7 +205,7 @@ type IconComponent = React.ComponentType<{
 
 type NavItem<Id extends string = SideKey> = { id: Id; label: string; icon: IconComponent; accent: string };
 
-const navItems: NavItem<Exclude<WorkspaceViewKey, PlatformView | "heybox">>[] = [
+const navItems: NavItem<Exclude<SideKey, "library" | "report">>[] = [
   { id: "catalog", label: "内容库", icon: LibraryBig, accent: color.cyan },
   { id: "topics", label: "专题", icon: Folder, accent: color.amber },
   { id: "platformAccounts", label: "账号管理", icon: UsersRound, accent: color.cyan },
@@ -228,7 +230,7 @@ const navItems: NavItem<Exclude<WorkspaceViewKey, PlatformView | "heybox">>[] = 
 // 一级入口在侧栏，二级用页内页签：观看历史、直播、喜欢、收藏、推荐流挡掉的、我的评论并成「内容库」，持续报告和变化线索并成「报告」
 const LIBRARY_VIEWS = ["watch_history", "live", "liked_videos", "favorite_videos", "feed_filtered", "comments"] as const;
 const isLibraryView = (view: WorkspaceViewKey) => LIBRARY_VIEWS.some(item => item === view);
-type SideKey = Exclude<WorkspaceViewKey, PlatformView | "heybox"> | "library" | "report";
+type SideKey = Exclude<WorkspaceViewKey, PlatformView | "heybox" | "allFeed"> | "library" | "report";
 const libraryItems = navItems.filter((item) => isLibraryView(item.id));
 const reportItems = navItems.filter((item) => isReportView(item.id));
 // 刷视频、探索、创作者中心和 AI 助手是工具页：不显示条数、隐私和重新读取
@@ -247,7 +249,7 @@ const sideGroups: ReadonlyArray<{ label: string; items: NavItem<SideKey>[] }> = 
 const sideOf = (view: WorkspaceViewKey): SideKey =>
   isBilibiliSpace(view) ? BILIBILI_SIDES[view]
     : isKuaishouSpace(view) ? KUAISHOU_SIDES[view]
-      : isLibraryView(view) || view === "heybox" ? "catalog"
+      : view === "allFeed" ? "feed" : isLibraryView(view) || view === "heybox" ? "catalog"
         : isReportView(view) ? "report"
           : view === "douyinKnowledge" ? "knowledge" : view;
 export const isDouyinSpace = (view: WorkspaceViewKey) =>
@@ -280,7 +282,7 @@ export function ContentWorkspace({
   creator,
   assistant,
   knowledge,
-  bilibiliViews, bilibiliAccount, kuaishouViews, kuaishouAccount, heybox, catalog, topics, platformAccounts, platformSwitcher, douyinKnowledge,
+  bilibiliViews, bilibiliAccount, kuaishouViews, kuaishouAccount, heybox, allFeed, catalog, topics, platformAccounts, platformSwitcher, douyinKnowledge,
   activeView,
   records,
   liveRecords = null,
@@ -330,8 +332,9 @@ export function ContentWorkspace({
   const biliActive = isBilibiliSpace(activeView);
   const ksActive = isKuaishouSpace(activeView);
   const platformActive = biliActive || ksActive;
-  const currentNav = navItems.find((item) => item.id === (platformActive || activeView === "heybox" ? sideKey : activeView)) ?? navItems[0]!;
-  const activeTool = platformActive || activeView === "heybox" || toolView(activeView);
+  const extraPage = activeView === "heybox" || activeView === "allFeed";
+  const currentNav = navItems.find((item) => item.id === (platformActive || extraPage ? sideKey : activeView)) ?? navItems[0]!;
+  const activeTool = platformActive || extraPage || toolView(activeView);
   // 页面标题跟侧栏项走，内容库和报告的页签用页签名。
   const titleNav = isLibraryView(activeView) || reportView ? currentNav : navItems.find((item) => item.id === sideKey) ?? currentNav;
   // 刷视频和 AI 助手都能在设置里隐藏，没传就不进侧栏（feed 传 null 是年志盖着时先不挂播放器，侧栏照常有它）
@@ -417,7 +420,7 @@ export function ContentWorkspace({
     previousReportViewRef.current = reportView;
   }, [reportView]);
 
-  const shownCount = useCountUp(platformActive || activeView === "heybox" ? 0 : counts[activeView]);
+  const shownCount = useCountUp(platformActive || extraPage ? 0 : counts[activeView]);
   const [ringRef, ringDrawn] = useDraw<View>();
 
   const changeView = (nextView: WorkspaceViewKey) => {
@@ -427,7 +430,7 @@ export function ContentWorkspace({
   const openSide = (side: SideKey) => {
     const previous = lastViewBySide.current[side];
     if (previous && (!isBilibiliSpace(previous) || bilibiliViews) && (!isKuaishouSpace(previous) || kuaishouViews) && (previous !== "heybox" || heybox)) changeView(previous);
-    else changeView(side === "report" ? "summary" : side === "library" ? "watch_history" : side);
+    else changeView(side === "feed" && allFeed !== undefined ? "allFeed" : side === "report" ? "summary" : side === "library" ? "watch_history" : side);
   };
 
   // 平台在页面顶上切换。尚未实现的入口置灰。
@@ -441,7 +444,7 @@ export function ContentWorkspace({
   const chips: Chip[] | null =
     sideKey === "catalog" ? [chip("all", "全部", "catalog"), chip("douyin", "抖音", lastLibraryView.current, isLibraryView(activeView)), biliChip, ksChip, ...(heybox ? [chip("heybox", "小黑盒", "heybox")] : [])]
       : sideKey === "feed" || sideKey === "explore" || sideKey === "chat" || sideKey === "creator"
-        ? [chip("douyin", "抖音", sideKey === "feed" && feed === undefined ? null : sideKey), biliChip, ksChip]
+        ? [...(sideKey === "feed" && allFeed !== undefined ? [chip("all", "全部", "allFeed")] : []), chip("douyin", "抖音", sideKey === "feed" && feed === undefined ? null : sideKey), biliChip, ksChip]
         : sideKey === "report" ? [chip("douyin", "抖音", activeView, true), biliChip, ksChip]
           : sideKey === "knowledge" ? [chip("all", "内容库问答", "knowledge"), chip("notes", "视频解析笔记", douyinKnowledge ? "douyinKnowledge" : null)] : null;
   const chipsRow = chips ? (
@@ -718,7 +721,7 @@ export function ContentWorkspace({
         ) : null}
 
         <CommentChatContext.Provider value={selfUid && !platformActive ? { selfUid, connection: commentsConnection ?? null, open: openCommentChat } : null}>
-        {biliActive ? bilibiliViews?.[activeView] : ksActive ? kuaishouViews?.[activeView] : activeView === "heybox" ? heybox : activeView === "catalog" ? catalog : activeView === "topics" ? topics : activeView === "platformAccounts" ? platformAccounts : activeView === "douyinKnowledge" ? douyinKnowledge : activeView === "sources" ? sources : activeView === "feed" ? feed : activeView === "explore" ? explore : activeView === "creator" ? creator : activeView === "assistant" ? assistant : activeView === "knowledge" ? knowledge : activeView === "chat" ? (
+        {activeView === "allFeed" ? allFeed : biliActive ? bilibiliViews?.[activeView] : ksActive ? kuaishouViews?.[activeView] : activeView === "heybox" ? heybox : activeView === "catalog" ? catalog : activeView === "topics" ? topics : activeView === "platformAccounts" ? platformAccounts : activeView === "douyinKnowledge" ? douyinKnowledge : activeView === "sources" ? sources : activeView === "feed" ? feed : activeView === "explore" ? explore : activeView === "creator" ? creator : activeView === "assistant" ? assistant : activeView === "knowledge" ? knowledge : activeView === "chat" ? (
           <ChatWorkspace
             key={selfUid}
             recipient={commentChat?.selfUid === selfUid ? commentChat : null}
@@ -1291,7 +1294,7 @@ function RecordsGallery({
   const [layout, setLayout] = useState<"grid" | "list">("grid");
   // 重新导入凭据后也重新尝试失败的封面，不必切走内容库。
   const coverOwner = JSON.stringify([status?.account?.id, status?.browserSource?.credentials]);
-  const columns = mobile ? 2 : width < 760 ? 3 : width < 1120 ? 4 : 5;
+  const columns = libraryColumns(width, mobile);
   // 网格每行的 key 是这一行几条记录的 id 拼起来的：插进不满一行的新记录，下面每一行都要整个重挂、封面重新加载。
   // 新读到的凑满整行才放上去，零头等下一页，读完整份刷新时一起出来
   const step = layout === "grid" ? columns : 1;
@@ -1617,11 +1620,7 @@ function RecordsGallery({
             </View>
           )}
           {records.length > 0 && !privacy ? (
-            <View {...ws("c-search")} style={styles.searchBox}>
-              <Search size={14} color={color.textMuted} />
-              <TextInput accessibilityLabel="搜索记录" onChangeText={setQuery} placeholder="搜标题、作者、话题或音乐"
-                placeholderTextColor={color.textMuted} style={styles.searchInput} value={query} />
-            </View>
+            <GallerySearch label="搜索记录" placeholder="搜标题、作者、话题或音乐" value={query} onChange={setQuery} />
           ) : null}
           {live && Platform.OS === "web" && !privacy ? <LiveRoomEntry onEnter={setLiveTarget} /> : null}
           {selectMode === "folder" || (list && !privacy && records.length > 0) ? <Pressable {...ws("btn")} accessibilityRole="button"
@@ -1637,28 +1636,7 @@ function RecordsGallery({
             onPress={() => { if (analysisBatchRunning) setAnalysisBatch([]); else { setSelectMode("download"); setSelected(new Set()); } }} style={styles.batchButton}>
             <Sparkles size={15} color={color.textSecondary} /><Text style={styles.batchButtonText}>{analysisBatchRunning ? "解析进度" : "批量解析"}</Text>
           </Pressable> : null}
-          <View {...ws("w-switch")} accessibilityRole="tablist" style={styles.layoutSwitch}>
-            <Pressable
-              {...ws("w-lay", layout === "grid" && "on")}
-              accessibilityLabel="网格视图"
-              accessibilityRole="tab"
-              accessibilityState={{ selected: layout === "grid" }}
-              onPress={() => setLayout("grid")}
-              style={({ pressed }) => [styles.layoutButton, layout === "grid" && styles.layoutButtonSelected, pressed && styles.buttonPressed, webPointer]}
-            >
-              <LayoutGrid color={layout === "grid" ? color.text : color.textMuted} size={18} />
-            </Pressable>
-            <Pressable
-              {...ws("w-lay", layout === "list" && "on")}
-              accessibilityLabel="列表视图"
-              accessibilityRole="tab"
-              accessibilityState={{ selected: layout === "list" }}
-              onPress={() => setLayout("list")}
-              style={({ pressed }) => [styles.layoutButton, layout === "list" && styles.layoutButtonSelected, pressed && styles.buttonPressed, webPointer]}
-            >
-              <List color={layout === "list" ? color.text : color.textMuted} size={18} />
-            </Pressable>
-          </View>
+          <LibraryLayoutSwitch layout={layout} onChange={setLayout} />
         </View>
         {inlineFolders && (searching || currentFolder || folderFilter === UNFILED) ? <Text {...ws("mono w-gmeta")} style={[styles.galleryMeta, styles.galleryMetaBelow]}>{galleryMeta}</Text> : null}
         {live && Platform.OS === "web" && !privacy && commentsConnection ? <FollowingLiveRow connection={commentsConnection} onEnter={setLiveTarget} /> : null}
@@ -1944,7 +1922,6 @@ const RecordTile = memo(function RecordTile({
   const { coverUrl, onError: onCoverError } = useRecordCover(record, coverConnection, coverOwner, inView && !privacy);
   const focusCheckTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const accent = type === "liked_videos" ? color.accent : type === "favorite_videos" ? color.amber : color.cyan;
-  const imageAvailable = Boolean(coverUrl);
   const downloading = downloadState === "queued" || downloadState === "running";
   const showActions = !selection && Platform.OS === "web" && Boolean(record.url) && !privacy && (hovered || focused);
   const downloadLabel = downloading
@@ -2004,46 +1981,9 @@ const RecordTile = memo(function RecordTile({
         onPress={() => selection ? selection.toggle() : record.url && void onOpenRecord(record.url)}
         style={({ pressed }) => [styles.tileMain, pressed && styles.tilePressed, record.url && webPointer]}
       >
-        <View {...ws("w-cover")} style={[styles.tileVisual, { backgroundColor: fallbackColor(record.id) }]}>
-          {selection ? <View style={styles.tileSelection}><SelectionMark selection={selection} /></View> : null}
-          {imageAvailable ? (
-            <ImageBackground
-              accessibilityLabel={privacy ? "已隐藏的视频封面" : `${record.title}的视频封面`}
-              imageStyle={[styles.tileImage, easeImage("transform", 900), hovered && styles.tileImageZoom]}
-              onError={onCoverError}
-              resizeMode="cover"
-              source={{ uri: coverUrl! }}
-              style={styles.tileImage}
-            />
-          ) : (
-            <View style={styles.fallbackVisual}>
-              <View {...ws("w-disc")} style={[styles.fallbackDisc, { borderColor: accent }]}><Music2 color={accent} size={26} strokeWidth={1.8} /></View>
-              <Text {...ws("w-bignum")} style={styles.fallbackIndex}>{String(hashString(record.id) % 99 + 1).padStart(2, "0")}</Text>
-            </View>
-          )}
-          <View style={styles.tileTopMeta}>
-            <View style={[styles.tileTopLeft, selection && styles.tileTopLeftSelecting]}>
-              <View {...ws("w-type")} style={[styles.typeBadge, { backgroundColor: accent }]} />
-              {folderName ? <Text {...ws("stamp w-folder")} numberOfLines={1} style={[styles.durationBadge, styles.folderBadge]}>{folderName}</Text> : null}
-              {record.feedFilter ? <Text {...ws("stamp")} numberOfLines={1} style={[styles.durationBadge, styles.folderBadge]}>{FEED_ACTION_LABEL[record.feedFilter.action]}</Text> : null}
-            </View>
-            {record.durationSeconds ? <Text {...ws("stamp")} style={styles.durationBadge}>{formatDuration(record.durationSeconds)}</Text> : null}
-          </View>
-          <View {...ws("w-tilebar")} style={styles.tileBottomMeta}>
-            {record.watchProgress?.percent !== undefined && record.watchProgress.percent !== null ? (
-              <View style={styles.progressTrack}><View style={[styles.progressFill, { width: `${Math.max(2, Math.min(100, record.watchProgress.percent))}%`, backgroundColor: accent }]} /></View>
-            ) : null}
-            <View style={styles.tilePlayMeta}>
-              <Play color={color.white} fill={color.white} size={12} />
-              <Text {...ws("mono")} style={styles.tilePlayText}>{record.stats?.playCount ? formatCompactNumber(record.stats.playCount) : "记录"}</Text>
-            </View>
-          </View>
-        </View>
-        <Text {...ws("w-tiletitle")} numberOfLines={2} style={styles.tileTitle}>{privacy ? "内容标题已隐藏" : record.title}</Text>
-        <View style={styles.tileMetaRow}>
-          <Text numberOfLines={1} style={styles.tileAuthor}>{privacy ? "创作者已隐藏" : record.author ?? "未知创作者"}</Text>
-          <Text {...ws("mono")} style={styles.tileDate}>{formatShortDate(record.occurredAt)}</Text>
-        </View>
+        <MediaTileContent record={record} coverUrl={coverUrl} onCoverError={onCoverError} accent={accent} hovered={hovered} privacy={privacy}
+          selectionMark={selection ? <View style={styles.tileSelection}><SelectionMark selection={selection} /></View> : null}
+          folderName={folderName} filterLabel={record.feedFilter && FEED_ACTION_LABEL[record.feedFilter.action]} />
         {record.feedFilter?.matched.length ? (
           <Text numberOfLines={1} style={styles.tileFeedRule}>命中：{privacy ? "词条已隐藏" : record.feedFilter.matched.join("、")}</Text>
         ) : null}
@@ -2468,31 +2408,10 @@ function PanelNotice({ text }: { text: string }) {
   return <Text {...ws("w-notice")} style={styles.panelNotice}>{text}</Text>;
 }
 
-function formatCompactNumber(value: number): string {
-  if (value >= 10_000) return `${(value / 10_000).toFixed(value >= 100_000 ? 0 : 1)}万`;
-  return value.toLocaleString("zh-CN");
-}
-
-function formatShortDate(value: string | null): string {
-  if (!value) return "时间未知";
-  const date = new Date(value);
-  if (!Number.isFinite(date.getTime())) return "时间未知";
-  return SHORT_DATE.format(date);
-}
-
-// 每张卡片都要格式化日期，toLocaleDateString 带参数每次新建格式器，建一次复用
-const SHORT_DATE = new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit" });
-
 function formatLongDate(value: string): string {
   const date = new Date(value);
   const sameYear = date.getFullYear() === new Date().getFullYear();
   return `${sameYear ? "" : `${date.getFullYear()} 年 `}${date.getMonth() + 1} 月 ${date.getDate()} 日`;
-}
-
-function formatDuration(seconds: number): string {
-  const rounded = Math.max(0, Math.round(seconds));
-  const minutes = Math.floor(rounded / 60);
-  return `${minutes}:${String(rounded % 60).padStart(2, "0")}`;
 }
 
 function formatHighlightDetail(item: AnnualContentRef): string {
@@ -2513,16 +2432,6 @@ function formatHighlightDetail(item: AnnualContentRef): string {
   if (item.durationSeconds !== null) parts.push(formatDuration(item.durationSeconds));
   if (item.interactionScore !== null) parts.push(`互动快照 ${formatCompactNumber(item.interactionScore)}`);
   return parts.join(" · ") || "时间与辅助字段不可确定";
-}
-
-function hashString(value: string): number {
-  let hash = 0;
-  for (let index = 0; index < value.length; index += 1) hash = ((hash << 5) - hash + value.charCodeAt(index)) | 0;
-  return Math.abs(hash);
-}
-
-function fallbackColor(value: string): string {
-  return color.tints[hashString(value) % color.tints.length]!;
 }
 
 // 矮窗口（如 900×612）里导航项 + 活跃环放不下：让这一段自己滚，别压到底部的设置 / 重看 / 连接与采集。
@@ -2613,36 +2522,13 @@ const styles = StyleSheet.create({
   followLiveName: { color: color.text, fontSize: 13, fontWeight: "600" },
   followLiveRoomTitle: { color: color.textSecondary, fontSize: 11 },
   followLiveMeta: { color: color.textMuted, fontSize: 10 },
-  searchBox: { width: 240, height: 38, flexDirection: "row", alignItems: "center", gap: 7, paddingLeft: 11, borderWidth: 1, borderColor: color.border, borderRadius: radius.medium, backgroundColor: color.surface },
-  searchInput: { flex: 1, minWidth: 0, height: 36, color: color.text, fontSize: 12, paddingRight: 11 },
   liveEntryInput: { width: 230, height: 38, color: color.text, fontSize: 12, paddingHorizontal: 11, borderWidth: 1, borderColor: color.border, borderRadius: radius.medium, backgroundColor: color.surface },
   galleryTitle: { color: color.text, fontSize: 16, fontWeight: "600", letterSpacing: 2.5, fontFamily: font.serif },
   galleryMeta: { color: color.textMuted, fontSize: 10, marginTop: 5 },
-  layoutSwitch: { height: 42, flexDirection: "row", padding: 3, borderWidth: 1, borderColor: color.border, borderRadius: radius.medium, backgroundColor: color.sidebar },
-  layoutButton: { width: 40, height: 34, alignItems: "center", justifyContent: "center", borderRadius: radius.small },
-  layoutButtonSelected: { backgroundColor: color.surfaceMuted },
   gridRow: { gap: 12 },
   tile: { position: "relative", flex: 1, minWidth: 0, marginBottom: 22 },
   tileMain: { width: "100%" },
   tilePressed: { opacity: 0.74 },
-  tileVisual: { position: "relative", width: "100%", aspectRatio: 0.76, overflow: "hidden", borderRadius: radius.small, backgroundColor: color.surface },
-  tileImage: { width: "100%", height: "100%" },
-  tileImageZoom: { transform: [{ scale: 1.06 }] },
-  fallbackVisual: { flex: 1, alignItems: "center", justifyContent: "center" },
-  fallbackDisc: { width: 62, height: 62, alignItems: "center", justifyContent: "center", borderWidth: 1, borderRadius: 31, backgroundColor: color.scrim },
-  fallbackIndex: { position: "absolute", right: 10, bottom: 8, color: color.text, opacity: 0.2, fontSize: 30, fontWeight: "900" },
-  tileTopMeta: { position: "absolute", top: 9, right: 9, left: 9, flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-  typeBadge: { width: 8, height: 8, borderRadius: 4 },
-  durationBadge: { color: color.white, fontSize: 10, fontWeight: "800", paddingHorizontal: 6, paddingVertical: 3, borderRadius: radius.small, backgroundColor: color.scrim },
-  tileBottomMeta: { position: "absolute", right: 0, bottom: 0, left: 0, padding: 9, backgroundColor: color.scrim },
-  progressTrack: { height: 2, overflow: "hidden", marginBottom: 7, backgroundColor: "rgba(239,223,204,0.18)" },
-  progressFill: { height: 2 },
-  tilePlayMeta: { flexDirection: "row", alignItems: "center", gap: 5 },
-  tilePlayText: { color: color.white, fontSize: 10, fontWeight: "700" },
-  tileTitle: { minHeight: 39, color: color.text, fontSize: 13, lineHeight: 19, fontWeight: "700", marginTop: 9 },
-  tileMetaRow: { minHeight: 20, flexDirection: "row", alignItems: "center", gap: 8, marginTop: 3 },
-  tileAuthor: { flex: 1, color: color.textMuted, fontSize: 10 },
-  tileDate: { color: color.textMuted, fontSize: 9 },
   tileFeedRule: { color: color.textMuted, fontSize: 10, marginTop: 1 },
   tileActionsOverlay: {
     position: "absolute",
@@ -2679,10 +2565,6 @@ const styles = StyleSheet.create({
   tileActionText: { color: color.white, fontSize: 11, fontWeight: "800", letterSpacing: 0.5 },
   tileActionPressed: { backgroundColor: "rgba(239,223,204,0.18)" },
   tileActionDisabled: { opacity: 0.72 },
-  tileTopLeft: { flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1, minWidth: 0, marginRight: 6 },
-  // 多选时左上角是勾选框，文件夹名让到它右边
-  tileTopLeftSelecting: { marginLeft: 30 },
-  folderBadge: { flexShrink: 1, maxWidth: 110 },
   tileFolderButton: { position: "absolute", top: 10, right: 10, width: 34, height: 34, minHeight: 34, paddingHorizontal: 0 },
   rowFolder: { flexDirection: "row", alignItems: "center", gap: 4, maxWidth: 160 },
   // 文件夹芯片照聊天页的筛选芯片写（c-filters / c-filter），另外两种风格的样式都已经覆盖到
