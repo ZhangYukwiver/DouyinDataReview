@@ -108,6 +108,7 @@ import {
 import { shouldAutoSync, shouldSuppressBrowserLoginAutoSync } from "./src/services/autoSync";
 import { createChatAutomaticRequestTracker, createChatStartupRequest } from "./src/services/chatStartup";
 import { sparkRenewJob } from "./src/services/sparkRenew";
+import { commentDmJob } from "./src/services/commentDm";
 import { applyAppStyle, buildPosterStoryUrl, buildStoryEntryUrl, loadAppStyle, loadAssistantFabShown, loadAssistantInstalled, loadAutoSync, loadFeedShown, loadReadTypes, loadStoryStyle, resolveStoryStyle, saveAppStyle, saveAssistantFabShown, saveAssistantInstalled, saveAutoSync, saveFeedShown, saveReadTypes, saveStoryStyle, type AppStyle, type StoryStyle } from "./src/services/appStyle";
 import { getAssistant, type AssistantVideo, type AssistantView } from "./src/services/assistant";
 import { loadDismissedNotices, loadSiteNotices, saveDismissedNotices, type SiteNotices } from "./src/services/siteNotice";
@@ -1376,6 +1377,7 @@ function AppContent() {
     downloadRequestRef.current += 1;
     downloadInFlightRef.current.clear();
     sparkRenewJob.reset();
+    commentDmJob.reset();
     storySnapshotStaleRef.current = false;
     setStorySrc(null);
     // 导入的文件会盖住新账号的数据，也会让自动补读一直不跑

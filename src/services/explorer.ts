@@ -20,7 +20,8 @@ export interface ExploreComment {
 /** Someone in the site's "分享给朋友" list; groups share the same id space as people. */
 export interface ExploreSharee { id: string; name: string; avatar: string | null; group: boolean | null; shared: boolean }
 export type ExploreKind = "users" | "videos" | "profile" | "detail" | "comments" | "replies" | "sharees" | "feed";
-export interface ExploreQuery { kind: ExploreKind; query?: string; id?: string; sessionId?: string; commentId?: string; words?: string[] }
+export interface ExploreQuery { kind: ExploreKind; query?: string; id?: string; sessionId?: string; commentId?: string; words?: string[];
+  /** 只给 detail：作品链接（含 v.douyin.com 短链接），采集器换成作品 ID */ link?: string }
 export interface ExplorePage {
   sessionId: string; kind: ExploreKind; items: Array<ExploreUser | ExploreVideo | ExploreComment | ExploreSharee>;
   profile: ExploreUser | null; video: ExploreVideo | null; hasMore: boolean | null; limited: boolean;

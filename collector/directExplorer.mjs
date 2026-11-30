@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { DouyinExplorer, ExploreError, validateExploreRequest, ingestExploreResponse, ingestExploreReplies, normalizeExploreComment, normalizeExploreVideo, playableAweme } from "./explorer.mjs";
 import { directWrite } from "./directWrites.mjs";
+import { resolveDirectVideoId, VideoDownloadError } from "./videoDownloader.mjs";
 import "../extension/filter.js";
 
 // 屏蔽词条的匹配和浏览器扩展共用一份，filter.js 挂在 globalThis.DYF 上
@@ -129,6 +130,8 @@ export class DirectExplorer extends DouyinExplorer {
   constructor(getContext, getApi, getChat) { super(getContext); this.getApi = getApi; this.getChat = getChat; }
   async read(input, { signal } = {}) {
     if (input?.kind === "sharees") return this.readDirectSharees(input, signal);
+    // 粘贴的作品链接（分享口令里的短链接也行）先换成作品 ID
+    if (input?.kind === "detail" && typeof input.link === "string") input = { kind: "detail", id: await this.resolveLink(input.link, signal) };
     const validated = validateExploreRequest(input);
     signal?.throwIfAborted();
     if (validated.kind === "replies") return this.readDirectReplies({ ...validated, sessionId: input.sessionId }, signal);
@@ -197,6 +200,13 @@ export class DirectExplorer extends DouyinExplorer {
     }
     // filtered 由 server 记进处置记录、pickHistory 由 server 存盘，都不发给页面
     return { ...this.snapshot(session), ...(ahead ? { pickHistory: pickHistoryOf(session) } : {}), ...(hits.length ? { filtered: hits.map((hit) => ({ ...hit, t: Date.now(), action: hide || hit.isAd ? "hidden" : "observed" })) } : {}) };
+  }
+  async resolveLink(link, signal) {
+    const api = await this.getApi({ signal });
+    try { return (await resolveDirectVideoId(api, link, signal)).videoId; } catch (error) {
+      if (error instanceof VideoDownloadError) throw new ExploreError("invalid_request", error.message, 400);
+      throw error;
+    }
   }
   async readDirectSharees(input, signal) {
     const validated = validateExploreRequest(input);
