@@ -1144,6 +1144,7 @@ export async function startCollectorServer({
               xiaohongshu: await xiaohongshu.accounts(),
               bilibili: bilibiliAccountList(),
               kuaishou: kuaishouAccountList(),
+              heybox: await heybox.accounts(),
             },
             bilibiliEnabled: Boolean(bilibiliEnabled),
             kuaishouEnabled: Boolean(kuaishouEnabled),

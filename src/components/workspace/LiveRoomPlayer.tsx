@@ -210,7 +210,7 @@ export function LiveRoomPlayer({ target, connection, onClose, onOpenRecord, onOp
             </div> : null}
             {!connection ? <div className="rv-message lv-message">
               <p>连上本地采集器才能看直播。</p>
-              {onOpenSettings ? <button className="rv-button" onClick={onOpenSettings}>连接与采集</button> : null}
+              {onOpenSettings ? <button className="rv-button" onClick={onOpenSettings}>账号与采集</button> : null}
             </div> : null}
             {stream ? <div className="lv-controls">
               <button className="rv-icon-button" aria-label={settings.enabled ? "关闭弹幕" : "打开弹幕"} aria-pressed={settings.enabled} onClick={() => update({ enabled: !settings.enabled })}>

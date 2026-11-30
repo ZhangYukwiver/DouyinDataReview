@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Image,
@@ -19,7 +19,6 @@ import {
 import Svg, { Path } from "react-native-svg";
 import {
   AppWindow,
-  ArrowLeftRight,
   CircleCheck,
   ArrowRight,
   BookOpen,
@@ -48,22 +47,22 @@ import {
   Trash2,
   Unplug,
   UserRound,
-  UserRoundPlus,
   X,
 } from "lucide-react-native";
 
 import type { PersonalRecordCollection, PersonalRecordType } from "../../domain/personalRecords";
 import type { DesktopUpdateState } from "../../desktopRuntime";
-import type { ExploreConnection } from "../../services/explorer";
-import { accountLabel as platformAccountLabel, type PlatformDirectory } from "../../services/contentWorkspace";
-import { collectorAccountName, findTwinAccount, formatAccountAddedDay, type CollectorAccount, type CollectorAccounts, type CollectorStatus } from "../../services/localCollector";
+import { platformLabels, withPlatform } from "../../services/contentWorkspace";
+import type { CollectorAccounts, CollectorStatus } from "../../services/localCollector";
+import type { PlatformRecords } from "../../services/platformCollect";
 import type { AppStyle } from "../../services/appStyle";
 import type { SettingsSection } from "./SettingsDialog";
 import { MinimalSetupWorkspace } from "./MinimalSetupWorkspace";
-import { ReadTypePicker } from "./ReadTypePicker";
-import { FirstScreenLogin, type DesktopLogin, type LoginStartAction, type LoginStartProps } from "./BrowserConnectionPanel";
+import { DOUYIN_READ_TYPES, ReadTypePicker } from "./ReadTypePicker";
+import { FirstScreenLogin, type BrowserConnectionPanelProps, type DesktopLogin, type LoginStartAction, type LoginStartProps } from "./BrowserConnectionPanel";
+import { activeAccount, PlatformAccountList, usePlatformCollect, type SetupPlatforms } from "./PlatformAccountList";
+import { DouyinLoginModal, PlatformQrLoginPanel } from "./PlatformQrLoginCard";
 import {
-  accountBlockedReason,
   activeAccountLabel,
   appUpdateAction,
   deriveSetup,
@@ -81,6 +80,7 @@ import {
   type SetupTip,
 } from "./setupModel";
 import { ease, useCountUp } from "./motion";
+import { solidSurface, workspaceColors as color } from "./workspaceTheme";
 import {
   dayWindow,
   digestRecords,
@@ -131,13 +131,6 @@ export interface SetupWorkspaceProps {
   onStartFullSync: () => void;
   onStopSync: () => Promise<void>;
   accounts: CollectorAccounts | null;
-  /** 有视频在下载（含批量下载）：换号会把它丢掉 */
-  downloading: boolean;
-  /** 一键续火花还在发 */
-  sparkRenewing: boolean;
-  onActivateAccount: (id: string) => void;
-  onAddAccount: () => void;
-  onRemoveAccount: (id: string, name: string) => void;
   onClearCache: () => void;
   onExportData: () => void;
   onPickArchive: () => Promise<void>;
@@ -162,15 +155,10 @@ export interface SetupWorkspaceProps {
   desktopLogin: DesktopLogin | null;
   /** 嵌在工作台外壳里当一页：品牌名换成页名，「设置」「进入工作台」由侧栏管，档位按自己量到的大小算而不是窗口 */
   embedded?: boolean;
-  /** 各平台账号目录（抖音、B 站、快手），用于在连接与采集页统一展示各平台账号状态与扫码入口 */
-  platformDirectory?: PlatformDirectory | null;
-  platformConnection?: ExploreConnection | null;
-  biliEnabled?: boolean;
-  kuaishouEnabled?: boolean;
-  onRefreshPlatforms?: () => void;
-  /** 各平台（B 站 / 快手）实时采集状态与单平台同步触发器 */
-  platformSyncState?: Partial<Record<"bilibili" | "kuaishou", { busy: boolean; note?: string | null }>>;
-  onSyncPlatform?: (platform: "bilibili" | "kuaishou") => void;
+  /** 各平台的账号、登录和采集：选中哪个平台，记录和采集控制就是哪一家的 */
+  platforms: SetupPlatforms;
+  /** 网页版登录抖音用的；桌面版走 desktopLogin */
+  browserLogin: Omit<BrowserConnectionPanelProps, "visible"> | null;
 }
 
 const web = Platform.OS === "web";
@@ -246,9 +234,23 @@ function useSize(): [Size | null, (event: LayoutChangeEvent) => void] {
   return [size, onLayout];
 }
 
-// 两套版式是两个组件：运行中切风格时整页重挂，各自的 hook 不会串
+// 两套版式是两个组件：运行中切风格时整页重挂，各自的 hook 不会串；登录浮窗两套共用
 export function SetupWorkspace(props: SetupWorkspaceProps) {
-  return props.appStyle === "minimal" ? <MinimalSetupWorkspace {...props} /> : <SketchSetupWorkspace {...props} />;
+  return <>
+    {props.appStyle === "minimal" ? <MinimalSetupWorkspace {...props} /> : <SketchSetupWorkspace {...props} />}
+    <LoginModal browserLogin={props.browserLogin} platforms={props.platforms} />
+  </>;
+}
+
+function LoginModal({ browserLogin, platforms }: Pick<SetupWorkspaceProps, "browserLogin" | "platforms">) {
+  const { connection, directory, loginTarget, onLogin, onReload } = platforms;
+  if (!loginTarget || !connection || !directory) return null;
+  const close = () => { onLogin(null); onReload(); };
+  // 桌面版的抖音扫码画在页面里
+  if (loginTarget === "douyin") return browserLogin ? <DouyinLoginModal {...browserLogin} onClose={close} /> : null;
+  const account = activeAccount(directory, loginTarget);
+  return <PlatformQrLoginPanel accountId={account?.id ?? "default"} accountName={account?.nickname ?? null} connection={connection} key={`${loginTarget}-${account?.id}`}
+    loggedIn={Boolean(account?.loggedIn)} onClose={close} onSuccess={() => { close(); platforms.onCollect(loginTarget); }} platform={loginTarget} />;
 }
 
 function SketchSetupWorkspace({
@@ -259,7 +261,6 @@ function SketchSetupWorkspace({
   chatCount,
   collectorUrl,
   connected,
-  downloading,
   error,
   onChangeCollectorUrl,
   onChangePairingCode,
@@ -270,9 +271,6 @@ function SketchSetupWorkspace({
   onEnterWorkspace,
   onOpenDashboard,
   onOpenPreferences,
-  onActivateAccount,
-  onAddAccount,
-  onRemoveAccount,
   onPickArchive,
   onRemoveArchive,
   onMergeArchive,
@@ -292,7 +290,6 @@ function SketchSetupWorkspace({
   records,
   snapshotSource,
   snapshotUpdatedAt,
-  sparkRenewing,
   status,
   stoppingSync,
   switchingAccount,
@@ -302,9 +299,7 @@ function SketchSetupWorkspace({
   onInstallAppUpdate,
   desktopLogin,
   embedded,
-  platformDirectory,
-  biliEnabled = false,
-  kuaishouEnabled = false,
+  platforms,
 }: SetupWorkspaceProps) {
   useSetupDecor();
   const windowSize = useWindowDimensions();
@@ -324,26 +319,28 @@ function SketchSetupWorkspace({
   const [stoppingChat, setStoppingChat] = useState(false);
   const actions = readActions({ connected, busy, chatCollecting, chatBusy, stoppingSync, switchingAccount, stoppingChat }, setup);
   const handlers = { onStartIncrementalSync, onStartFullSync, onStopSync, onStopChatObservation, onStartChatObservation, onCollectChatHistory, setStoppingChat };
-  const digest = useMemo(() => digestRecords(records, 24), [records]);
+  const collect = usePlatformCollect(platforms);
+  const stored = collect?.stored?.records;
+  const digest = useMemo(() => digestRecords(collect ? stored ?? NO_RECORDS : records, 24), [Boolean(collect), stored, records]);
 
-  const recordDetail = recordSummary(total, digest.first);
-  const notes = tipNotes({ fromArchive, connected, loginNeeded: loginNeeded || desktopLoginNeeded(desktopLogin, connected, status), syncing, ready, autoSyncEnabled: autoSyncEnabled && setup.videosAllowed, desktop: Boolean(desktopLogin) }).map((tip) => ({ ...tip, ...NOTE_LOOK[tip.key] }));
+  const recordDetail = !collect || digest.total ? recordSummary(collect ? digest.total : total, digest.first) : collect.hint;
+  const updatedAt = collect ? collect.stored?.updatedAt ?? null : snapshotUpdatedAt;
+  const notes = tipNotes({ fromArchive, connected, loginNeeded: loginNeeded || desktopLoginNeeded(desktopLogin, connected, status), syncing, ready, autoSyncEnabled: autoSyncEnabled && setup.videosAllowed, desktop: Boolean(desktopLogin) })
+    .filter((tip) => !collect || tip.key !== "tip").map((tip) => ({ ...tip, ...NOTE_LOOK[tip.key] }));
   const cardPad = narrow ? styles.cardNarrow : short ? styles.cardShort : roomy ? styles.cardRoomy : null;
 
-  const [accountMenu, setAccountMenu] = useState(false);
-  const closeAccountMenu = useCallback(() => setAccountMenu(false), []);
-  useEffect(() => { if (!connected) setAccountMenu(false); }, [connected]);
-  const accountRows = accounts?.accounts ?? [];
-  const activeAccountId = accounts?.activeId ?? status?.account?.id ?? null;
+  const [accountsOpen, setAccountsOpen] = useState(false);
+  useEffect(() => { if (!connected) setAccountsOpen(false); }, [connected]);
   const accountLabel = activeAccountLabel(connected, status, accounts);
-  const accountBlocked = accountBlockedReason({ switchingAccount, syncing, busy, downloading, sparkRenewing });
+  const douyinOn = connected && ["ready", "exporting"].includes(status?.browserSource?.credentials ?? "");
+  const douyin = { name: douyinOn ? accountLabel : "未登录", loggedIn: douyinOn, note: douyinOn ? "已登录，可以读取" : "登录后才能读新记录" };
 
   return (
     <View {...SKETCH_SKIN} onLayout={embedded ? onRootLayout : undefined} testID="setup-workspace" style={styles.root}>
       <View style={[styles.topbar, narrow && styles.topbarNarrow]}>
         <View style={styles.brand}>
           <SketchBox seed="brand-mark" fill={C.card} passes={2} amp={1} style={styles.mark}><NotebookPen color={C.ink} size={17} strokeWidth={1.8} /></SketchBox>
-          <Hand style={[styles.brandName, narrow && styles.brandNameNarrow]}>{embedded ? "连接与采集" : "DouyinDataReview"}</Hand>
+          <Hand style={[styles.brandName, narrow && styles.brandNameNarrow]}>{embedded ? "账号与采集" : "DouyinDataReview"}</Hand>
         </View>
         <View style={styles.topStatus}><View style={[styles.dot, connected && styles.dotOn]} /><Text numberOfLines={1} style={styles.statusText}>{setup.statusLine}</Text></View>
         <View style={styles.row8}>
@@ -358,12 +355,15 @@ function SketchSetupWorkspace({
       <ScrollView contentContainerStyle={[styles.scrollContent, short && styles.scrollContentShort, narrow && styles.scrollContentNarrow]} showsVerticalScrollIndicator={false} style={styles.scroll}>
         <View style={[styles.page, short && styles.pageShort]}>
           <SketchBox seed="flow-strip" fill={C.card} stroke={C.pencil} passes={2} amp={1.8} style={[styles.statusBar, narrow && styles.statusBarNarrow]}>
-            <FlowDiagram archive={fromArchive} compact={narrow} done={flow.done} note={flow.note} step={flow.step} />
+            {collect
+              ? <FlowDiagram archive={false} compact={narrow} source={collect.label} {...(!collect.loggedIn ? { step: 0, done: [false, connected, false], note: "要登录" }
+                : digest.total && !collect.busy ? { step: 2, done: [true, true, true], note: "采到了" } : { step: 1, done: [true, false, false], note: collect.busy ? "采集中" : "去采集" })} />
+              : <FlowDiagram archive={fromArchive} compact={narrow} done={flow.done} note={flow.note} step={flow.step} />}
             <VRule height={34} seed="flow-divider" />
             <View style={[styles.statusCopy, narrow && styles.statusCopyNarrow]}>
               {/* 窄窗口里流向图已经圈出了状态，标题让位给说明 */}
               {narrow ? null : <Hand numberOfLines={1} style={styles.statusTitle}>{fromArchive ? "正在用导入的文件" : connected ? "采集器已就绪" : "等待连接数据源"}</Hand>}
-              <Text numberOfLines={2} style={[styles.meta, styles.flex]}>{switchingAccount && !desktopLogin?.loggingIn ? "正在切换抖音账号，等旧账号的浏览器关好就换过去。" : status?.message ?? "所有操作均在本机执行"}</Text>
+              <Text numberOfLines={2} style={[styles.meta, styles.flex]}>{collect ? collect.hint : switchingAccount && !desktopLogin?.loggingIn ? "正在切换抖音账号，等旧账号的浏览器关好就换过去。" : status?.message ?? "所有操作均在本机执行"}</Text>
             </View>
           </SketchBox>
 
@@ -372,7 +372,25 @@ function SketchSetupWorkspace({
             <SketchBox seed="card-connect" fill={C.card} style={[styles.card, cardPad]}>
               <Tape seed="tape-1" />
               <CardHead index="01" done={connected} title="连接数据源" detail="本地采集器，不上传云端" size={narrow ? "small" : roomy ? "large" : "medium"} />
-              {desktopLogin ? <FirstScreenLogin busy={busy} login={desktopLogin} onConnect={() => void onConnect()} renderStart={(start) => <SketchLoginStart {...start} />} status={status} /> : <>
+              {connected && platforms.directory ? (
+                <View accessibilityLabel="选择平台，采集控制跟着换" accessibilityRole="radiogroup" style={styles.platformRow}>
+                  {platforms.available.map((item) => {
+                    const account = activeAccount(platforms.directory, item);
+                    const on = item === platforms.selected;
+                    const in_ = item === "douyin" ? douyinOn : Boolean(account?.loggedIn);
+                    return (
+                      <Pressable accessibilityLabel={`${platformLabels[item]}：${in_ ? "已登录" : "未登录"}`} accessibilityRole="radio" accessibilityState={{ checked: on }} aria-checked={on} key={item} onPress={() => platforms.onSelect(item)} style={[styles.platformChip, on && styles.platformChipOn, pointer]} testID={`sketch-platform-${item}`}>
+                        <View style={[styles.dot, in_ && styles.dotOn]} />
+                        <Text style={[styles.platformChipText, on && styles.strong]}>{platformLabels[item]}</Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              ) : null}
+              {collect ? <>
+                <Text numberOfLines={1} style={[styles.strong, styles.platformName]}>{collect.name}</Text>
+                <SketchButton disabled={platforms.disabled} full icon={QrCode} kind={collect.loggedIn ? "outline" : "ink"} label={withPlatform(collect.loggedIn ? "重新登录" : "登录", collect.platform)} onPress={() => platforms.onLogin(collect.platform)} seed="platform-login" tall={!short} testID="sketch-platform-login" />
+              </> : desktopLogin ? <FirstScreenLogin busy={busy} login={desktopLogin} onConnect={() => void onConnect()} renderStart={(start) => <SketchLoginStart {...start} />} status={status} /> : <>
               <Text style={styles.label}>服务地址</Text>
               <SketchBox seed="input-url" fill={connected ? C.sunken : "#FFFFFF"} stroke={C.pencil} passes={1} amp={1.3} style={[styles.inputBox, short && styles.inputShort]}>
                 <TextInput accessibilityLabel="采集服务地址" autoCapitalize="none" autoCorrect={false} editable={!connected && !busy} onChangeText={onChangeCollectorUrl} placeholder="http://127.0.0.1:4765" placeholderTextColor={C.faint} style={[styles.input, connected && styles.inputDisabled]} value={collectorUrl} />
@@ -385,56 +403,49 @@ function SketchSetupWorkspace({
                 </SketchBox>
               </> : null}
               <SketchButton seed="connect" busy={busy} disabled={busy} full icon={connected ? Unplug : Link2} kind={connected ? "outline" : "ink"} label={connected ? "断开连接" : "连接采集器"} onPress={() => void (connected ? onDisconnect() : onConnect())} tall={!short} />
+              {connected ? <SketchButton disabled={platforms.disabled} full icon={QrCode} kind={douyinOn ? "outline" : "ink"} label={douyinOn ? "重新登录抖音" : "登录抖音"} onPress={() => platforms.onLogin("douyin")} seed="douyin-login" style={styles.platformName} tall={!short} /> : null}
               </>}
-              {connected && platformDirectory && (biliEnabled || kuaishouEnabled) ? (
-                <Pressable accessibilityRole="button" onPress={() => onOpenPreferences("account")} style={[styles.row8, { flexWrap: "wrap", marginTop: 10 }, pointer]}>
-                  {(["douyin", ...(biliEnabled ? ["bilibili"] as const : []), ...(kuaishouEnabled ? ["kuaishou"] as const : [])] as const).map((plat) => {
-                    const grp = platformDirectory[plat];
-                    const active = grp?.accounts.find((a) => a.id === grp.activeId) ?? grp?.accounts[0];
-                    const on = plat === "douyin" ? status?.browserSource?.credentials === "ready" : Boolean(active?.loggedIn);
-                    const title = plat === "douyin" ? "抖音" : plat === "bilibili" ? "B 站" : "快手";
-                    const name = on ? (plat === "douyin" ? accountLabel : active ? platformAccountLabel(active) : "已登录") : "未登录";
-                    return (
-                      <View key={plat} style={{ flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, borderWidth: 1, borderColor: C.pencil, backgroundColor: C.card }}>
-                        <View style={[styles.dot, on && styles.dotOn]} />
-                        <Text style={{ fontSize: 11, color: C.text }}>{title} · {name}</Text>
-                      </View>
-                    );
-                  })}
-                </Pressable>
-              ) : null}
               {/* 报错和便签共用按钮下面这块地方：报错先写，能写几行写几行，剩下的再贴便签 */}
-              <FitSlot style={styles.slotTop}>{(size) => <NoteStack error={error} notes={notes} size={size} roomy={roomy} />}</FitSlot>
+              <FitSlot style={styles.slotTop}>{(size) => <NoteStack error={collect ? null : error} notes={notes} size={size} roomy={roomy} />}</FitSlot>
             </SketchBox>
 
             {/* 02 内容记录 */}
             <SketchBox seed="card-records" fill={C.card} style={[styles.card, styles.cardWide, cardPad]}>
               <Tape seed="tape-2" />
-              <CardHead index="02" done={ready} title="读取内容记录" detail={recordDetail} aside={snapshotUpdatedAt ? `更新于 ${formatDate(snapshotUpdatedAt)}` : undefined} size={narrow ? "small" : roomy ? "large" : "medium"} />
+              <CardHead index="02" done={collect ? digest.total > 0 : ready} title={`${platformLabels[platforms.selected]}记录`} detail={recordDetail} aside={updatedAt ? `更新于 ${formatDate(updatedAt)}` : undefined} size={narrow ? "small" : roomy ? "large" : "medium"} />
               <View style={styles.counts}>
-                <Count label="观看历史" value={counts.watch} icon={Eye} size={narrow ? "small" : roomy ? "large" : "medium"} />
-                <VRule height={32} seed="count-1" />
-                <Count label="喜欢" value={counts.liked} icon={Heart} size={narrow ? "small" : roomy ? "large" : "medium"} />
-                <VRule height={32} seed="count-2" />
-                <Count label="收藏" value={counts.favorite} icon={BookmarkIcon} size={narrow ? "small" : roomy ? "large" : "medium"} />
-                <VRule height={32} seed="count-3" />
-                <Count label="聊天" value={counts.chat} icon={MessageCircle} size={narrow ? "small" : roomy ? "large" : "medium"} />
+                {(collect ? collect.options.map((option, index) => ({ label: option.label, value: collect.counts[index]!.value, icon: RECORD_ICONS[option.record] }))
+                  : [{ label: "观看历史", value: counts.watch, icon: Eye }, { label: "喜欢", value: counts.liked, icon: Heart }, { label: "收藏", value: counts.favorite, icon: BookmarkIcon }, { label: "聊天", value: counts.chat, icon: MessageCircle }])
+                  .map((item, index) => <React.Fragment key={`${platforms.selected}-${item.label}`}>
+                    {index ? <VRule height={32} seed={`count-${index}`} /> : null}
+                    <Count label={item.label} value={item.value} icon={item.icon} size={narrow ? "small" : roomy ? "large" : "medium"} />
+                  </React.Fragment>)}
               </View>
               <FitSlot style={styles.slotChart}>{(size) => <RecordSketches digest={digest} roomy={roomy} size={size} />}</FitSlot>
+              {collect ? <>
+                {collect.pickable
+                  ? <ReadTypePicker options={collect.options} types={collect.picked} onToggle={collect.toggle} disabled={collect.busy} textStyle={styles.meta} activeStyle={styles.strong} />
+                  : <Text style={styles.meta}>{collect.options.map((option) => option.label).join("和")}一起读</Text>}
+                <View style={styles.actions}>
+                  <ActionButton busy={collect.action.busy} compact={narrow} disabled={collect.action.disabled} icon={COLLECT_ICONS[collect.action.icon]} label={collect.action.label} onPress={collect.action.onPress} seed="act-platform" />
+                </View>
+                <Text accessibilityLiveRegion="polite" numberOfLines={2} style={styles.hint}>{collect.hint}</Text>
+              </> : <>
               <ChatProgress progress={chatProgress} />
-              <ReadTypePicker types={readTypes} onToggle={onToggleReadType} disabled={busy || !setup.videosAllowed} textStyle={styles.meta} activeStyle={styles.strong} />
+              <ReadTypePicker options={DOUYIN_READ_TYPES} types={readTypes} onToggle={onToggleReadType} disabled={busy || !setup.videosAllowed} textStyle={styles.meta} activeStyle={styles.strong} />
               <View style={styles.actions}>
                 {actions.map((action) => (
                   <ActionButton key={action.key} seed={`act-${action.key}`} compact={narrow} disabled={action.disabled} icon={READ_ICONS[action.icon]} label={action.label} onPress={() => runReadCommand(action.command, handlers)} busy={action.busy} />
                 ))}
               </View>
-              <Text style={styles.hint}>{status?.readPermissions ? `视频读取${setup.videosAllowed ? "已开启" : "未开启"} · 聊天读取${setup.chatAllowed ? "已开启" : "未开启"}。${desktopLogin ? "重新扫码登录时可调整。" : "在账号管理中重新导入凭据可调整。"}` : "凭据有效时，完整和增量读取均无需打开浏览器。"}</Text>
+              <Text style={styles.hint}>{status?.readPermissions ? `视频读取${setup.videosAllowed ? "已开启" : "未开启"} · 聊天读取${setup.chatAllowed ? "已开启" : "未开启"}。重新登录时可调整。` : "凭据有效时，完整和增量读取均无需打开浏览器。"}</Text>
               <HRule seed="auto-rule" color={C.pencil} style={[styles.rule, short && styles.ruleShort]} />
               <Pressable accessibilityRole="switch" disabled={!setup.videosAllowed} accessibilityState={{ checked: autoSyncEnabled && setup.videosAllowed, disabled: !setup.videosAllowed }} aria-checked={autoSyncEnabled && setup.videosAllowed} onPress={onToggleAutoSync} style={(state) => [styles.auto, state.pressed && styles.pressed, pointer]}>
                 <Text style={[styles.strong, styles.flex]}>自动补读新记录</Text>
                 <Hand style={[styles.autoState, autoSyncEnabled && setup.videosAllowed && styles.autoStateOn]}>{!setup.videosAllowed ? "未授权" : autoSyncEnabled ? "已开启" : "已暂停"}</Hand>
                 <SketchSwitch on={autoSyncEnabled && setup.videosAllowed} />
               </Pressable>
+              </>}
             </SketchBox>
 
             {/* 档案与维护 */}
@@ -451,8 +462,7 @@ function SketchSetupWorkspace({
               <FitSlot style={styles.slotTop}>{(size) => <RecentList digest={digest} size={size} />}</FitSlot>
               <HRule seed="tools-rule" color={C.pencil} style={[styles.rule, short && styles.ruleShort]} />
               <View style={styles.smallRow}>
-                {/* 写着正在用的账号，点开是账号面板。宽度封顶：不比原来的「切换账号」宽，宽窗口里这行有余量才多露几个字，所以这一行不会因为它多折一行 */}
-                <SketchButton accessibilityLabel={`抖音账号：${accountLabel}，点开切换或添加`} busy={switchingAccount} compact={narrow} disabled={!connected} icon={UserRound} kind="small" label={accountLabel} onPress={() => setAccountMenu(true)} seed="tool-account" style={{ maxWidth: narrow ? 75 : width >= 1600 ? 180 : width >= 1300 ? 112 : 89 }} testID="account-button" />
+                <SketchButton accessibilityLabel="管理各平台账号：切换、添加、备注、退出和删除" busy={switchingAccount} compact={narrow} disabled={!connected} icon={UserRound} kind="small" label="管理账号" onPress={() => setAccountsOpen(true)} seed="tool-account" testID="account-button" />
                 {web ? <SketchButton seed="tool-export" compact={narrow} disabled={!connected} icon={Download} kind="small" label="导出数据" onPress={onExportData} /> : null}
                 <SketchButton seed="tool-clear" compact={narrow} disabled={!(counts.watch + counts.liked + counts.favorite) || busy} icon={Trash2} kind="small" label="清除本地记录" onPress={onClearCache} />
               </View>
@@ -461,113 +471,28 @@ function SketchSetupWorkspace({
           </View>
         </View>
       </ScrollView>
-      {accountMenu && connected ? (
-        <AccountMenu
-          accounts={accountRows}
-          activeId={activeAccountId}
-          blocked={accountBlocked}
-          maxListHeight={Math.max(96, height - (short ? 250 : 300))}
-          onActivate={(id) => { setAccountMenu(false); onActivateAccount(id); }}
-          onAdd={() => { setAccountMenu(false); onAddAccount(); }}
-          onClose={closeAccountMenu}
-          onRemove={onRemoveAccount}
-          switching={switchingAccount}
-        />
-      ) : null}
+      {accountsOpen && connected ? <AccountsDialog douyin={douyin} onClose={() => setAccountsOpen(false)} platforms={platforms} /> : null}
     </View>
   );
 }
 
 // ---------- 账号面板 ----------
 
-/** 盖在页面上的一张卡：列出存着的抖音账号，切换、删除、添加都在这里。不占布局，关掉就没了。 */
-function AccountMenu({ accounts, activeId, blocked, maxListHeight, onActivate, onAdd, onClose, onRemove, switching }: {
-  accounts: CollectorAccount[];
-  activeId: string | null;
-  blocked: string | null;
-  maxListHeight: number;
-  onActivate: (id: string) => void;
-  onAdd: () => void;
-  onClose: () => void;
-  onRemove: (id: string, name: string) => void;
-  switching: boolean;
-}) {
-  // Modal 管着焦点圈定、Esc 关闭和关掉后把焦点还给账号按钮；打开时先把焦点放到关闭钮上，别留在被遮住的按钮上
-  const closeRef = useRef<View>(null);
-  useEffect(() => {
-    if (!web) return undefined;
-    const frame = requestAnimationFrame(() => (closeRef.current as unknown as HTMLElement | null)?.focus?.());
-    return () => cancelAnimationFrame(frame);
-  }, []);
+/** 盖在页面上的一张卡：各平台的账号都在里面，切换、添加、备注、退出、删除。登录浮窗另开，先把这张收起来。 */
+function AccountsDialog({ douyin, onClose, platforms }: { douyin: { name: string; loggedIn: boolean; note: string }; onClose: () => void; platforms: SetupPlatforms }) {
+  // Modal 管着焦点圈定、Esc 关闭和关掉后把焦点还给账号按钮
   return (
     <Modal animationType="none" onRequestClose={onClose} transparent visible>
-    <View style={styles.menuLayer}>
-      <Pressable focusable={false} onPress={onClose} style={styles.menuBackdrop} />
-      <SketchBox accessibilityLabel="抖音账号" accessibilityViewIsModal fill={C.card} seed="account-menu" style={styles.menu} testID="account-menu">
-        <Tape seed="tape-account" />
-        <View style={styles.menuHead}>
-          <Hand style={styles.menuTitle}>抖音账号</Hand>
-          <Pressable accessibilityLabel="关掉账号面板" accessibilityRole="button" onPress={onClose} ref={closeRef} style={(state) => [styles.menuClose, hovered(state) && styles.menuCloseHover, pointer]}>
-            <X color={C.text2} size={16} strokeWidth={1.9} />
-          </Pressable>
+      <View style={styles.menuLayer}>
+        <Pressable focusable={false} onPress={onClose} style={styles.menuBackdrop} />
+        <View accessibilityLabel="平台账号" accessibilityViewIsModal style={styles.menu} testID="account-menu">
+          <PlatformAccountList douyin={douyin} platforms={{ ...platforms, onLogin: (platform) => { onClose(); platforms.onLogin(platform); } }} extra={
+            <Pressable accessibilityLabel="关掉账号面板" accessibilityRole="button" onPress={onClose} style={(state) => [styles.menuClose, hovered(state) && styles.menuCloseHover, pointer]}>
+              <X color={color.textSecondary} size={16} strokeWidth={1.9} />
+            </Pressable>} />
         </View>
-        <Text style={styles.meta}>每个账号的登录和记录分开存，切换不会删掉记录。</Text>
-        {blocked ? <Hand numberOfLines={2} style={styles.menuBlocked}>{blocked}</Hand> : null}
-        <HRule color={C.pencil} seed="account-rule-top" style={styles.menuRule} />
-        <ScrollView style={{ maxHeight: maxListHeight }}>
-          {accounts.length ? accounts.map((account, index) => {
-            const name = collectorAccountName(account, index);
-            const current = account.id === activeId;
-            // 同一个号添加了两次时两行长得一样，靠添加日期分清
-            const added = formatAccountAddedDay(account.createdAt);
-            const note = [added ? `${added}添加` : null, findTwinAccount(accounts, account) ? "和另一个是同一个抖音号" : null].filter(Boolean).join("，");
-            return (
-              <View key={account.id} style={styles.accountRow} testID={`account-row-${account.id}`}>
-                <AccountAvatar initial={account.nickname ? Array.from(account.nickname)[0]! : String(index + 1)} seed={account.id} uri={account.avatar} />
-                <View style={styles.accountCopy}>
-                  <Text numberOfLines={1} style={[styles.accountName, current && styles.accountNameOn]}>{name}</Text>
-                  {note ? <Text numberOfLines={1} style={styles.fine}>{note}</Text> : null}
-                </View>
-                {current ? <CurrentMark seed={account.id} /> : <>
-                  <SketchButton accessibilityLabel={`切换到${name}`} disabled={Boolean(blocked)} icon={ArrowLeftRight} kind="small" label="切换" onPress={() => onActivate(account.id)} seed={`account-switch-${account.id}`} />
-                  <SketchButton accessibilityLabel={`删除${name}`} disabled={switching} icon={Trash2} kind="small" label="删除" onPress={() => onRemove(account.id, name)} seed={`account-remove-${account.id}`} />
-                </>}
-              </View>
-            );
-          }) : <Text style={[styles.meta, styles.accountEmpty]}>还没读到账号列表，稍后再点开看看。</Text>}
-        </ScrollView>
-        <HRule color={C.pencil} seed="account-rule-bottom" style={styles.menuRule} />
-        <View style={styles.menuFoot}>
-          <SketchButton disabled={Boolean(blocked)} icon={UserRoundPlus} kind="ink" label="添加账号" onPress={onAdd} seed="account-add" testID="account-add" />
-          <Text style={[styles.fine, styles.flex]}>添加后在账号管理中连接浏览器并导入该账号的凭据。</Text>
-        </View>
-      </SketchBox>
-    </View>
+      </View>
     </Modal>
-  );
-}
-
-/** 头像：有图就是一张小圆图套一道铅笔圈；没有（或者图过期了）就在手绘圈里写昵称的头一个字。 */
-function AccountAvatar({ initial, seed, uri }: { initial: string; seed: string; uri: string | null }) {
-  // 记下是哪个地址没加载出来：头像签名过期后重新登录会换新地址，新地址要重新试
-  const [failedUri, setFailedUri] = useState<string | null>(null);
-  const ring = useMemo(() => roughEllipse(17, 17, 14.5, 14.5, `avatar-${seed}`, { turns: 1.12, jitter: 0.05 }), [seed]);
-  const photo = uri && failedUri !== uri;
-  return (
-    <View style={styles.avatar}>
-      {photo ? <Image accessibilityIgnoresInvertColors onError={() => setFailedUri(uri)} source={{ uri }} style={styles.avatarImage} /> : <Hand style={styles.avatarInitial}>{initial}</Hand>}
-      <Svg height={34} style={styles.under} width={34}><Path d={ring} fill={photo ? "none" : C.noteYellow} stroke={C.line} strokeLinecap="round" strokeWidth={1.3} /></Svg>
-    </View>
-  );
-}
-
-function CurrentMark({ seed }: { seed: string }) {
-  const check = useMemo(() => roughCheck(1, 1, 12, `current-${seed}`), [seed]);
-  return (
-    <View style={styles.currentMark}>
-      <Svg height={14} width={14}><Path d={check} fill="none" stroke={C.green} strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.9} /></Svg>
-      <Hand style={styles.currentText}>正在用</Hand>
-    </View>
   );
 }
 
@@ -757,10 +682,11 @@ const FLOW_NODES: ReadonlyArray<{ label: string; archiveLabel: string; icon: Ico
   { label: "报告", archiveLabel: "报告", icon: BookOpen, archiveIcon: BookOpen },
 ];
 
-function FlowDiagram({ archive, compact, done, note, step }: { archive: boolean; compact: boolean; done: boolean[]; note: string; step: number }) {
+function FlowDiagram({ archive, compact, done, note, source, step }: { archive: boolean; compact: boolean; done: boolean[]; note: string; /** 选的不是抖音时，第一站写那个平台；记录进内容库，不进抖音的报告 */ source?: string; step: number }) {
+  const nodes = source ? FLOW_NODES.slice(0, 3).map((node, index) => (index ? node : { ...node, label: source })) : FLOW_NODES;
   return (
-    <View accessibilityLabel={`数据流向：${FLOW_NODES.map((node) => (archive ? node.archiveLabel : node.label)).join(" → ")}，现在在「${archive ? FLOW_NODES[step]?.archiveLabel : FLOW_NODES[step]?.label}」这一步，${note}`} style={styles.flow}>
-      {FLOW_NODES.map((node, index) => {
+    <View accessibilityLabel={`数据流向：${nodes.map((node) => (archive ? node.archiveLabel : node.label)).join(" → ")}，现在在「${archive ? nodes[step]?.archiveLabel : nodes[step]?.label}」这一步，${note}`} style={styles.flow}>
+      {nodes.map((node, index) => {
         const reached = index <= step || Boolean(done[index]);
         return (
           <React.Fragment key={node.label}>
@@ -1071,6 +997,9 @@ const NOTE_LOOK: Record<SetupTip["key"], { color: string; tilt: number }> = {
   carry: { color: C.notePink, tilt: -0.6 },
 };
 
+const NO_RECORDS: PlatformRecords = { watch_history: [], liked_videos: [], favorite_videos: [] };
+const COLLECT_ICONS = { play: Play, pause: Pause, login: QrCode };
+const RECORD_ICONS: Record<PersonalRecordType, Icon> = { watch_history: Eye, liked_videos: Heart, favorite_videos: BookmarkIcon };
 const READ_ICONS: Record<ReadActionIcon, Icon> = { play: Play, pause: Pause, refresh: RefreshCw, eye: Eye, message: MessageCircle };
 
 /** 便签：按剩下的高度估算能贴几张（估行数：一行约放 宽÷字号 个字）。 */
@@ -1291,20 +1220,14 @@ const styles = StyleSheet.create({
   updateHead: { flexDirection: "row", alignItems: "center", gap: 8 }, updateTitleRow: { flexDirection: "row", alignItems: "baseline", gap: 8 }, updateTitle: { fontSize: 20, lineHeight: 23 }, updateBadge: { color: C.red, fontSize: 17, lineHeight: 20, transform: [{ rotate: "-4deg" }] },
   updateTarget: { color: C.blue, fontSize: 11 }, updateError: { color: C.red, fontSize: 11, lineHeight: 16 },
   pressed: { opacity: 0.8, transform: [{ translateY: 1 }] }, disabled: { opacity: 0.4 }, glyph: { flexShrink: 0 },
-  menuLayer: { position: "absolute", left: 0, top: 0, right: 0, bottom: 0, zIndex: 20, alignItems: "center", justifyContent: "center", padding: 24 },
+  // 各平台账号的弹层用工作台的配色（那张列表两套版式共用）
+  menuLayer: { flex: 1, alignItems: "center", justifyContent: "center", padding: 24 },
   menuBackdrop: { position: "absolute", left: 0, top: 0, right: 0, bottom: 0, backgroundColor: "rgba(38,42,51,.22)" },
-  menu: { width: 460, maxWidth: "100%", paddingHorizontal: 22, paddingTop: 20, paddingBottom: 18 },
-  menuHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 2 },
-  menuTitle: { fontSize: 26, lineHeight: 32 },
+  menu: { width: 460, maxWidth: "100%", maxHeight: "100%", paddingHorizontal: 22, paddingTop: 18, paddingBottom: 12, borderWidth: 1, borderColor: color.border, borderRadius: 16, ...solidSurface },
   menuClose: { width: 30, height: 30, alignItems: "center", justifyContent: "center" },
-  menuBlocked: { color: C.red, fontSize: 18, lineHeight: 22, marginTop: 6 },
-  menuRule: { marginTop: 12, marginBottom: 6 },
-  menuFoot: { flexDirection: "row", alignItems: "center", gap: 12, marginTop: 6 },
-  accountRow: { minHeight: 48, flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 5 },
-  accountCopy: { flex: 1, minWidth: 0, marginLeft: 4 },
-  accountName: { color: C.text2, fontSize: 14, fontWeight: "500" }, accountNameOn: { color: C.text, fontWeight: "700" },
-  accountEmpty: { paddingVertical: 10 },
-  avatar: { width: 34, height: 34, flexGrow: 0, flexShrink: 0, flexBasis: "auto", alignItems: "center", justifyContent: "center" },
-  avatarImage: { width: 28, height: 28, borderRadius: 14 }, avatarInitial: { fontSize: 19, lineHeight: 22, color: C.noteInk },
-  currentMark: { flexDirection: "row", alignItems: "center", gap: 3, paddingHorizontal: 4 }, currentText: { color: C.green, fontSize: 19, lineHeight: 22 },
+  platformRow: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 10 },
+  platformChip: { flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, borderWidth: 1, borderColor: C.pencil, backgroundColor: C.card },
+  platformChipOn: { borderColor: C.ink, backgroundColor: C.noteYellow },
+  platformChipText: { fontSize: 12, lineHeight: 18, color: C.text },
+  platformName: { marginTop: 8, marginBottom: 8 },
 });

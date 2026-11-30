@@ -107,6 +107,7 @@ describe("collector server Kuaishou multi-platform integration", () => {
     // 1. Unified platform accounts directory includes kuaishou
     const directory = await (await fetch(`${server.baseUrl}/v1/platform-accounts`, { headers: auth })).json();
     expect(directory.kuaishouEnabled).toBe(true);
+    expect(directory.platforms.heybox).toEqual({ platform: "heybox", activeId: null, accounts: [] });
     expect(directory.platforms.kuaishou.activeId).toBe("default");
 
     const status0 = await (await fetch(`${server.baseUrl}/v1/kuaishou?account=default`, { headers: auth })).json();

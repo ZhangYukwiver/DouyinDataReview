@@ -1,4 +1,4 @@
-import type { PersonalRecordCollection } from "../../domain/personalRecords";
+import type { PersonalRecordCollection, PersonalRecordType, PersonalVideoRecord } from "../../domain/personalRecords";
 
 /**
  * 采集器页的两样纯函数：
@@ -220,7 +220,7 @@ function startOfDay(time: number): number {
 }
 
 /** 扫一遍记录：按天计数、最早最晚、最近的几条（按发生时间倒序）。 */
-export function digestRecords(records: PersonalRecordCollection, recentLimit = 14, now = Date.now()): RecordDigest {
+export function digestRecords(records: Record<PersonalRecordType, ReadonlyArray<Pick<PersonalVideoRecord, "id" | "title" | "author" | "occurredAt">>>, recentLimit = 14, now = Date.now()): RecordDigest {
   const perDay = new Map<number, number>();
   const perHour = Array.from({ length: 24 }, () => 0);
   let first: number | null = null;

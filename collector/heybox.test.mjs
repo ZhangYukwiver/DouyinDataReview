@@ -74,6 +74,9 @@ describe("小黑盒", () => {
     if (process.platform !== "win32") expect((await stat(path.join(directory, "heybox", "session.json"))).mode & 0o777).toBe(0o600);
     expect(calls.some(call => call.path.includes("/link/tree"))).toBe(false);
 
+    // 账号目录里和别的平台一个形状
+    expect(await heybox.accounts()).toMatchObject({ platform: "heybox", activeId: "42", accounts: [{ id: "42", nickname: "昵称", loggedIn: true, lastSyncedAt: result.snapshot.fetchedAt }] });
+
     // 再读一次：第一页没变就停
     calls.length = 0;
     await run(heybox, "sync");
