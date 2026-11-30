@@ -333,6 +333,16 @@ export function createHeybox({ dataDirectory, fetch: request = fetch, pageDelayM
     };
   }
 
+  /** 账号目录里的那一组：和别的平台一个形状，最多一个号 */
+  async function accounts() {
+    const account = (await loadSession().catch(() => null))?.account;
+    if (!account) return { platform: "heybox", activeId: null, accounts: [] };
+    const fetchedAt = (await loadSnapshot(account.id).catch(() => null))?.fetchedAt ?? null;
+    return { platform: "heybox", activeId: account.id, accounts: [{
+      id: account.id, platform: "heybox", uid: account.id, nickname: account.name, avatar: account.avatar, note: null, loggedIn: true, lastSyncedAt: fetchedAt,
+    }] };
+  }
+
   async function handle({ method, pathname, loopback }) {
     if (pathname !== HEYBOX_ROUTE_PREFIX && !pathname.startsWith(`${HEYBOX_ROUTE_PREFIX}/`)) return null;
     const route = `${method} ${pathname.slice(HEYBOX_ROUTE_PREFIX.length)}`;
@@ -353,7 +363,7 @@ export function createHeybox({ dataDirectory, fetch: request = fetch, pageDelayM
   }
 
   return {
-    handle, cancel, status, start, snapshots, idle: () => running,
+    handle, cancel, status, accounts, start, snapshots, idle: () => running,
     sourceFiles: async () => (await snapshotIds()).map(id => ({ platform: "heybox", accountId: id, file: snapshotFile(id) })),
   };
 }

@@ -4,21 +4,20 @@ import { Bookmark, Heart, History, Radio, Video, type LucideIcon } from "lucide-
 import type { ExploreConnection } from "../../services/explorer";
 import {
   BILIBILI_LIST_LABEL, bilibiliJobActive, cancelBilibiliJob, filterBilibiliItems,
-  getBilibiliStatus, logoutBilibili, saveBilibiliItem, startBilibiliSync,
+  getBilibiliStatus, saveBilibiliItem, startBilibiliSync,
   type BilibiliFolder, type BilibiliItem, type BilibiliStatus,
 } from "../../services/bilibili";
 import { BilibiliLivePlayer, BilibiliOnlineRecords } from "./BilibiliDiscovery";
 import { BilibiliVideoDetail } from "./BilibiliVideoDetail";
 import { Empty, ErrorLine, kit, SmallButton, Tabs } from "./CreatorKit";
-import { PlatformQrLoginPanel } from "./PlatformQrLoginCard";
 import { workspaceColors as color, workspaceRadii as radius } from "./workspaceTheme";
 import { ws } from "./motion";
 import { GalleryWithDetail, LibraryMediaGallery, type GalleryItem } from "./LibraryMediaGallery";
 import { LibraryLayoutSwitch, type LibraryLayout } from "./LibraryMediaTile";
-import { GallerySearch, GalleryTabs } from "./ContentWorkspaceControls";
+import { GallerySearch, GalleryTabs, LoginGate } from "./ContentWorkspaceControls";
 
 type Props = { connection: ExploreConnection | null; accountId?: string; onOpenSettings: () => void; enabled?: boolean;
-  onAccountChanged?: () => void; onOpenAuthor?: (mid: string) => void };
+  onAccountChanged?: () => void; /** 登录、换号、退出都在「账号与采集」 */ onAccounts: (login: boolean) => void; onOpenAuthor?: (mid: string) => void };
 type Tab = "favorites" | "history" | "likes" | "live";
 const tabs: Array<{ label: string; value: Tab; icon: LucideIcon }> = [
   { label: "观看历史", value: "history", icon: History }, { label: "直播", value: "live", icon: Radio }, { label: "喜欢", value: "likes", icon: Heart }, { label: "收藏夹", value: "favorites", icon: Bookmark },
@@ -27,8 +26,8 @@ const tabs: Array<{ label: string; value: Tab; icon: LucideIcon }> = [
 const message = (error: unknown, fallback: string) => error instanceof Error && error.message ? error.message : fallback;
 const when = (iso?: string | null) => iso ? new Date(iso).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
 
-/** 入口随当前采集器支持的平台而显示。与快手共享同一套页面骨架与应用内扫码登录体验。 */
-export function BilibiliWorkspace({ connection: given, accountId = "default", onOpenSettings, enabled = false, onAccountChanged, onOpenAuthor }: Props) {
+/** 入口随当前采集器支持的平台而显示。与快手共享同一套页面骨架。 */
+export function BilibiliWorkspace({ connection: given, accountId = "default", onOpenSettings, enabled = false, onAccountChanged, onAccounts, onOpenAuthor }: Props) {
   const baseUrl = given?.baseUrl;
   const token = given?.token;
   const connection = useMemo(() => baseUrl && token ? { baseUrl, token } : null, [baseUrl, token]);
@@ -46,7 +45,6 @@ export function BilibiliWorkspace({ connection: given, accountId = "default", on
   const [bvid, setBvid] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [loginModalOpen, setLoginModalOpen] = useState(false);
   const viewGeneration = useRef(0);
   const previousLogin = useRef<boolean | undefined>(undefined);
 
@@ -64,7 +62,7 @@ export function BilibiliWorkspace({ connection: given, accountId = "default", on
   useEffect(() => {
     const generation = ++viewGeneration.current;
     previousLogin.current = undefined;
-    setStatus(null); setSelected(null); setRoom(null); setFolderId("all"); setError(""); setLoginModalOpen(false);
+    setStatus(null); setSelected(null); setRoom(null); setFolderId("all"); setError("");
     if (connection) void reload(generation).catch(() => undefined);
     return () => { viewGeneration.current += 1; };
   }, [connection, accountId]);
@@ -96,7 +94,6 @@ export function BilibiliWorkspace({ connection: given, accountId = "default", on
   const matching = filterBilibiliItems(items, query);
   const active = bilibiliJobActive(status?.job);
   const syncActive = active && status?.job?.type === "sync";
-  const loginActive = active && status?.job?.type === "login";
 
   const run = (operation?: () => Promise<unknown>) => {
     const generation = viewGeneration.current;
@@ -139,7 +136,7 @@ export function BilibiliWorkspace({ connection: given, accountId = "default", on
       <View style={[kit.row, { maxWidth: "100%" }]}>
         {!online && <GallerySearch label="搜索 B 站内容" placeholder="搜索标题、作者或 BVID" value={query} onChange={setQuery} />}
         <SmallButton label="刷新" disabled={busy || active} onPress={() => { setOnlineRevision(value => value + 1); run(); }} />
-        <SmallButton label={account ? "同步与保存" : "登录与保存"} done={showTools} onPress={() => setShowTools(!showTools)} />
+        <SmallButton label="同步与保存" done={showTools} onPress={() => setShowTools(!showTools)} />
         <LibraryLayoutSwitch layout={layout} onChange={setLayout} />
       </View>
     </View>
@@ -149,13 +146,12 @@ export function BilibiliWorkspace({ connection: given, accountId = "default", on
         <>
           <Text style={kit.muted}>已登录 · {status?.snapshot?.fetchedAt ? `上次同步 ${when(status.snapshot.fetchedAt)}` : "尚未同步"}</Text>
           <SmallButton label={syncActive ? "正在同步…" : "同步收藏和历史"} disabled={busy || active} onPress={() => run(() => startBilibiliSync(connection, accountId))} />
-          <SmallButton label="重新扫码" disabled={busy || syncActive} onPress={() => setLoginModalOpen(true)} />
-          <SmallButton label="退出登录" disabled={busy || active} onPress={() => run(() => logoutBilibili(connection, accountId))} />
+          <SmallButton label="管理账号" onPress={() => onAccounts(false)} />
         </>
       ) : (
         <>
           <Text style={kit.muted}>{status?.snapshot ? "已退出登录 · 本地收藏和历史仍可查看" : "还没有登录 B 站"}</Text>
-          <SmallButton label={loginActive ? "正在扫码登录…" : "扫码登录"} disabled={busy || syncActive} onPress={() => setLoginModalOpen(true)} />
+          <SmallButton label="去登录" onPress={() => onAccounts(true)} />
         </>
       )}
       {syncActive ? <SmallButton label="取消" onPress={() => run(() => cancelBilibiliJob(connection, accountId, status!.job!.id))} /> : null}
@@ -168,15 +164,6 @@ export function BilibiliWorkspace({ connection: given, accountId = "default", on
       </View>
     </View>
     </>}
-    {status && !account && !loginModalOpen && (showTools || !status.snapshot) ? (
-      <PlatformQrLoginPanel accountId={accountId} autoStart={false} connection={connection} loggedIn={false} platform="bilibili" variant="inline"
-        onSuccess={() => { void reload(); onAccountChanged?.(); }} />
-    ) : null}
-    {loginModalOpen ? (
-      <PlatformQrLoginPanel accountId={accountId} accountName={account?.uname ?? null} autoStart connection={connection} loggedIn={Boolean(account)} platform="bilibili" variant="modal"
-        onClose={() => { setLoginModalOpen(false); void reload().catch(() => undefined); }}
-        onSuccess={() => { setLoginModalOpen(false); void reload(); onAccountChanged?.(); }} />
-    ) : null}
     {syncActive && status?.job ? <Text style={kit.muted} accessibilityLiveRegion="polite">{status.job.message}</Text> : null}
     {error ? <ErrorLine text={error} onRetry={() => void reload().catch(() => undefined)} /> : null}
   </>;
@@ -188,7 +175,7 @@ export function BilibiliWorkspace({ connection: given, accountId = "default", on
     : <LibraryMediaGallery testID="bilibili-workspace" header={header} layout={layout} onSelect={setSelected}
     resetKey={JSON.stringify([accountId, tab, historyView, folderId, query])}
     items={online ? [] : matching.map(item => biliCard(item, folderNames, tab))}
-    empty={status ? <Empty text={empty} /> : undefined} />}</GalleryWithDetail>;
+    empty={!status ? undefined : account ? <Empty text={empty} /> : online ? <LoginGate platform="bilibili" onLogin={() => onAccounts(true)} /> : <Empty text={empty} />} />}</GalleryWithDetail>;
 }
 
 function biliCard(item: BilibiliItem, folderNames: Map<string, string>, tab: Tab): GalleryItem {

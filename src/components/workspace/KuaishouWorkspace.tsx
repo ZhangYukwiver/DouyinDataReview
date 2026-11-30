@@ -10,8 +10,6 @@ import {
   getKuaishouDownload,
   getKuaishouStatus,
   KUAISHOU_QUALITIES,
-  kuaishouJobActive,
-  logoutKuaishou,
   saveKuaishouItem,
   startKuaishouDownload,
   syncKuaishou,
@@ -25,7 +23,6 @@ import {
 } from "../../services/kuaishou";
 import { Empty, ErrorLine, kit, Loading, Segmented, SmallButton, Tabs } from "./CreatorKit";
 import { KuaishouVideoDetail } from "./KuaishouVideoDetail";
-import { PlatformQrLoginPanel } from "./PlatformQrLoginCard";
 import { alpha, workspaceColors as color, workspaceRadii as radius } from "./workspaceTheme";
 import { ws } from "./motion";
 
@@ -35,6 +32,8 @@ export type KuaishouWorkspaceProps = {
   enabled: boolean;
   onOpenSettings: () => void;
   onAccountChanged?: () => void;
+  /** 登录、换号、退出都在「账号与采集」 */
+  onAccounts: (login: boolean) => void;
   onOpenAuthor?: (userId: string) => void;
 };
 
@@ -59,13 +58,14 @@ const messageOf = (error: unknown, fallback: string) =>
 const when = (iso?: string | null) =>
   iso ? new Date(iso).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
 
-/** 与 B 站和抖音保持统一的页面布局、顶栏工具条、应用内扫码登录与记录列表风格。 */
+/** 与 B 站和抖音保持统一的页面布局、顶栏工具条与记录列表风格。 */
 export function KuaishouWorkspace({
   connection,
   accountId,
   enabled,
   onOpenSettings,
   onAccountChanged,
+  onAccounts,
   onOpenAuthor,
 }: KuaishouWorkspaceProps) {
   const [status, setStatus] = useState<KuaishouStatusResponse | null>(null);
@@ -73,7 +73,6 @@ export function KuaishouWorkspace({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [loginModalOpen, setLoginModalOpen] = useState(false);
 
   const [selectedLists, setSelectedLists] = useState<KuaishouRecordList[]>(["likes", "favorites", "history"]);
   const [linkInput, setLinkInput] = useState("");
@@ -104,7 +103,6 @@ export function KuaishouWorkspace({
     previousLogin.current = undefined;
     setSelectedItem(null);
     setNotice("");
-    setLoginModalOpen(false);
     void refreshStatus(false);
   }, [refreshStatus]);
 
@@ -151,14 +149,6 @@ export function KuaishouWorkspace({
       return next.length ? next : current;
     });
   };
-
-  const handleLogout = () => runAction("logout", async () => {
-    if (!connection) return;
-    await logoutKuaishou(connection, accountId);
-    setNotice("已退出当前快手账号。");
-    await refreshStatus(true);
-    onAccountChanged?.();
-  });
 
   const handleSync = (exportFile: boolean) => runAction(exportFile ? "export" : "sync", async () => {
     if (!connection) return;
@@ -256,7 +246,6 @@ export function KuaishouWorkspace({
   }
 
   const loggedIn = status?.loggedIn === true;
-  const loginActive = kuaishouJobActive(status?.job);
 
   return (
     <ScrollView testID="kuaishou-workspace" style={styles.root} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
@@ -303,53 +292,16 @@ export function KuaishouWorkspace({
               </View>
               <SmallButton label={busyAction === "sync" ? "正在同步…" : "同步个人记录"} disabled={Boolean(busyAction)} onPress={() => void handleSync(false)} />
               <SmallButton label={busyAction === "export" ? "正在导出…" : "导出 JSON"} disabled={Boolean(busyAction)} onPress={() => void handleSync(true)} />
-              <SmallButton label="重新扫码" disabled={Boolean(busyAction)} onPress={() => setLoginModalOpen(true)} />
-              <SmallButton label="退出登录" disabled={Boolean(busyAction)} onPress={() => void handleLogout()} />
+              <SmallButton label="管理账号" onPress={() => onAccounts(false)} />
             </>
           ) : (
             <>
               <Text style={kit.muted}>{status?.snapshot?.items?.length ? "已退出登录 · 本地同步记录仍可查看" : "还没有登录快手"}</Text>
-              <SmallButton label={loginActive ? "正在扫码登录…" : "扫码登录"} disabled={Boolean(busyAction)} onPress={() => setLoginModalOpen(true)} />
+              <SmallButton label="去登录" onPress={() => onAccounts(true)} />
             </>
           )}
         </View>
       )}
-
-      {!loggedIn && !loading && !loginModalOpen ? (
-        <PlatformQrLoginPanel
-          accountId={accountId}
-          autoStart={false}
-          connection={connection}
-          loggedIn={false}
-          onSuccess={() => {
-            void refreshStatus(true);
-            onAccountChanged?.();
-          }}
-          platform="kuaishou"
-          variant="inline"
-        />
-      ) : null}
-
-      {loginModalOpen ? (
-        <PlatformQrLoginPanel
-          accountId={accountId}
-          accountName={status?.nickname ?? status?.uid ?? null}
-          autoStart
-          connection={connection}
-          loggedIn={loggedIn}
-          onClose={() => {
-            setLoginModalOpen(false);
-            void refreshStatus(true);
-          }}
-          onSuccess={() => {
-            setLoginModalOpen(false);
-            void refreshStatus(true);
-            onAccountChanged?.();
-          }}
-          platform="kuaishou"
-          variant="modal"
-        />
-      ) : null}
 
       {error ? <ErrorLine text={error} onRetry={() => void refreshStatus(false)} /> : null}
       {notice ? <View style={styles.notice}><Text style={kit.body}>{notice}</Text></View> : null}

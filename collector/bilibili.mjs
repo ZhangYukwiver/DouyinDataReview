@@ -672,7 +672,7 @@ export function createBilibili({ dataDirectory, resolveAccountDirectory = (id) =
     return online(accountId, signal, async (context, requestSignal) => {
       const session = await openBilibiliProtocol(context, { signal: requestSignal });
       const linkedMid = expectedMid ?? (await readSnapshot(accountId))?.account?.mid;
-      if (write && !linkedMid) throw new BilibiliError("bilibili_login_required", "请先在账号管理中登录并绑定当前 B 站账号。", 409);
+      if (write && !linkedMid) throw new BilibiliError("bilibili_login_required", "请先在「账号与采集」里登录并绑定当前 B 站账号。", 409);
       verifyMid(session.mid, linkedMid);
       if (write && !deviceIds.has(accountId)) deviceIds.set(accountId, randomUUID());
       const data = await operation({ ...session, deviceId: deviceIds.get(accountId) });

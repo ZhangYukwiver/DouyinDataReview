@@ -337,7 +337,7 @@ export function ChatWorkspace({
   const chatAllowed = status?.readPermissions?.chat !== false;
   const chatError = status?.chat.state === "error" ? status.chat.message : null;
   const receptionLabel = !connected ? "未连接采集器"
-    : !chatAllowed ? "聊天读取未开启 · 在账号管理中重新导入凭据可开启"
+    : !chatAllowed ? "聊天读取未开启 · 在「账号与采集」里重新导入凭据可开启"
     : chatError ? "聊天接收失败"
       : !receiving ? "已暂停接收"
       : status?.chatConnection === "connected" ? "实时接收中"
@@ -712,7 +712,7 @@ function ChatListEmpty({ busy, hasQuery, onOpenSettings, privacy }: { busy: bool
       <Text {...ws("w-emptytitle small")} style={styles.listEmptyTitle}>{busy ? "正在整理聊天" : "还没有聊天快照"}</Text>
       <Text style={styles.listEmptyBody}>{privacy ? "隐私模式已开启；读取后仍只在本机显示。" : "连接采集器后读取聊天，即可在这里回看好友对话。"}</Text>
       <Pressable {...ws("btn-solid")} accessibilityRole="button" onPress={onOpenSettings} style={({ pressed }) => [styles.emptyAction, pressed && styles.pressed, webPointer]}>
-        <Text style={styles.emptyActionText}>连接与采集</Text>
+        <Text style={styles.emptyActionText}>账号与采集</Text>
       </Pressable>
     </View>
   );

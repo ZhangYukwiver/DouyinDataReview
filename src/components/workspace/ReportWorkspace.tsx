@@ -423,7 +423,7 @@ export function ContentWorkspace(props: ContentWorkspaceProps) {
         <Pressable accessibilityLabel="上一章" accessibilityRole="button" disabled={page === 0} onPress={() => step(-1)} style={({ pressed }) => [styles.navButton, compactNav && styles.navButtonCompact, page === 0 && styles.disabled, pressed && styles.pressed, pointer]}><ChevronLeft color="#9A9084" size={15} /></Pressable>
         <Text style={[styles.navCount, compactNav && styles.navCountCompact]}>{String(page + 1).padStart(2, "0")} / {String(pages.length).padStart(2, "0")}</Text>
         <Pressable accessibilityLabel="下一章" accessibilityRole="button" disabled={page === pages.length - 1} onPress={() => step(1)} style={({ pressed }) => [styles.navButton, compactNav && styles.navButtonCompact, page === pages.length - 1 && styles.disabled, pressed && styles.pressed, pointer]}><ChevronRight color="#9A9084" size={15} /></Pressable>
-        <Pressable accessibilityLabel="连接与采集" accessibilityRole="button" onPress={props.onOpenSettings} style={({ pressed }) => [styles.navButton, compactNav && styles.navButtonCompact, pressed && styles.pressed, pointer]}><Settings2 color="#6F665B" size={13} /></Pressable>
+        <Pressable accessibilityLabel="账号与采集" accessibilityRole="button" onPress={props.onOpenSettings} style={({ pressed }) => [styles.navButton, compactNav && styles.navButtonCompact, pressed && styles.pressed, pointer]}><Settings2 color="#6F665B" size={13} /></Pressable>
       </View>
     </View>
     {Platform.OS === "web" && gate === "book" ? <BookGate covers={bookCoverUris} onDone={(start) => { setSealStart(start); setGate(SKIP_INTRO ? "done" : "seal"); }} privacy={props.privacy} /> : null}

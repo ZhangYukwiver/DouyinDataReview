@@ -5,7 +5,7 @@ import { ws } from "./motion";
 import { SmallButton, kit } from "./CreatorKit";
 import { workspaceColors as color, workspaceFonts as font, workspaceRadii as radius } from "./workspaceTheme";
 import type { ExploreConnection } from "../../services/explorer";
-import { workspaceRequest } from "../../services/contentWorkspace";
+import { withPlatform, workspaceRequest, type LoginPlatform } from "../../services/contentWorkspace";
 
 /** Only display a response for the connection and filters that requested it. */
 export function useWorkspaceRead<T>(connection: ExploreConnection | null, path: string | null, revision = 0) {
@@ -58,10 +58,18 @@ export function GalleryTabs<T extends string>({ options, value, onChange }: {
 export function ConnectLibrary({ onConnect }: { onConnect: () => void }) {
   return <View style={contentStyles.page}><Text style={kit.subhead}>连接本机采集器</Text>
     <Text style={kit.body}>连接后即可查看这台电脑保存的账号、内容和专题。</Text>
-    <View style={kit.row}><SmallButton label="连接与采集" onPress={onConnect} /></View></View>;
+    <View style={kit.row}><SmallButton label="账号与采集" onPress={onConnect} /></View></View>;
+}
+
+/** 内容页没登录时：登录都在「账号与采集」，这里只给个去那边的按钮 */
+export function LoginGate({ platform, onLogin }: { platform: LoginPlatform; onLogin: () => void }) {
+  return <View style={contentStyles.gate}><Text style={kit.subhead}>{withPlatform("还没登录", platform)}</Text>
+    <Text style={kit.body}>各平台的登录都在「账号与采集」，登录后再回到这里。</Text>
+    <SmallButton label={withPlatform("去登录", platform)} onPress={onLogin} /></View>;
 }
 
 export const contentStyles = StyleSheet.create({
+  gate: { flex: 1, alignItems: "center", justifyContent: "center", gap: 12, padding: 28 },
   searchBox: { width: 240, maxWidth: "100%", flexShrink: 1, height: 38, flexDirection: "row", alignItems: "center", gap: 7, paddingLeft: 11, borderWidth: 1, borderColor: color.border, borderRadius: radius.medium, backgroundColor: color.surface },
   searchInput: { flex: 1, minWidth: 0, height: 36, color: color.text, fontSize: 12, paddingRight: 11 },
   galleryTabs: { flexDirection: "row", flexWrap: "wrap", gap: 6, paddingBottom: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: color.border },

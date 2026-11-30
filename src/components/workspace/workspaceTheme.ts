@@ -270,6 +270,11 @@ export function alpha(token: string, ratio: number): string {
   return `var(--ws-unset, color-mix(in srgb, ${token} ${Math.round(ratio * 100)}%, transparent))`;
 }
 
+/** 浮在页面上的卡：年志的 surface 是半透明玻璃，底下垫一层不透明的墨色（别的风格看不出差别） */
+export const solidSurface: object = web
+  ? { backgroundColor: workspaceColors.black, backgroundImage: `linear-gradient(${workspaceColors.surface}, ${workspaceColors.surface})` }
+  : { backgroundColor: workspaceColors.surface };
+
 function declarations(style: AppStyle): string {
   const { colors, fonts, radii } = palettes[style];
   const lines: string[] = [];

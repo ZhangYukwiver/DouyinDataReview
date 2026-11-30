@@ -775,8 +775,8 @@ export function formatAccountAddedDay(createdAt: string | null, now = new Date()
   return time.getFullYear() === now.getFullYear() ? day : `${time.getFullYear()} 年 ${day}`;
 }
 
-/** 列表里另一个登录着同一个抖音号的账号（按 uid 认）：同一个号添加了两次时，删之前要分得清哪个存着旧记录 */
-export function findTwinAccount(accounts: readonly CollectorAccount[], account: CollectorAccount): CollectorAccount | null {
+/** 列表里另一个登录着同一个号的账号（按 uid 认）：同一个号添加了两次时，删之前要分得清哪个存着旧记录 */
+export function findTwinAccount<T extends { id: string; uid: string | null }>(accounts: readonly T[], account: { id: string; uid: string | null }): T | null {
   if (!account.uid) return null;
   return accounts.find((item) => item.id !== account.id && item.uid === account.uid) ?? null;
 }

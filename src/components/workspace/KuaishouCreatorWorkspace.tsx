@@ -12,7 +12,6 @@ type Props = {
   accountId: string;
   onOpenSettings: () => void;
   onManageAccount: () => void;
-  onOpenKuaishou?: () => void;
 };
 
 type DayRange = 7 | 14 | 30;
@@ -85,7 +84,6 @@ export function KuaishouCreatorWorkspace({
   accountId,
   onOpenSettings,
   onManageAccount,
-  onOpenKuaishou,
 }: Props) {
   const [dayType, setDayType] = useState<DayRange>(7);
   const [loading, setLoading] = useState(true);
@@ -152,8 +150,7 @@ export function KuaishouCreatorWorkspace({
           <View style={{ gap: 10 }}>
             <ErrorLine text={error} onRetry={() => void load(dayType)} />
             <View style={kit.row}>
-              {onOpenKuaishou ? <SmallButton label="前往快手同步与登录" onPress={onOpenKuaishou} /> : null}
-              <SmallButton label="连接与采集" onPress={onOpenSettings} />
+              <SmallButton label="账号与采集" onPress={onManageAccount} />
             </View>
           </View>
         ) : null}

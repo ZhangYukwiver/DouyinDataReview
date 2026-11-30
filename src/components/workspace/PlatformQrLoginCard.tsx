@@ -5,25 +5,15 @@ import {
   Modal,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from "react-native";
-import {
-  CircleCheck,
-  ExternalLink,
-  LockKeyhole,
-  MessageSquareText,
-  QrCode,
-  Send,
-  ShieldAlert,
-  ShieldCheck,
-  X,
-} from "lucide-react-native";
+import { CircleCheck, ExternalLink, LockKeyhole, QrCode, X } from "lucide-react-native";
 import type { ExploreConnection } from "../../services/explorer";
 import {
-  bilibiliJobActive,
   cancelBilibiliJob,
   getBilibiliStatus,
   startBilibiliLogin,
@@ -33,24 +23,22 @@ import {
   cancelKuaishouLogin,
   getKuaishouStatus,
   importKuaishouSession,
-  kuaishouJobActive,
   startKuaishouLogin,
   type KuaishouLoginJob,
 } from "../../services/kuaishou";
-import type { CollectorAccountChange, CollectorStatus } from "../../services/localCollector";
-import { BrowserConnectionPanel, type LoginStartProps } from "./BrowserConnectionPanel";
+import { getHeyboxJob, postHeybox, qrDataUrl, type HeyboxJob } from "../../services/heybox";
+import type { CollectPlatform } from "../../services/platformCollect";
+import { BrowserConnectionPanel, type BrowserConnectionPanelProps } from "./BrowserConnectionPanel";
 import { SmallButton } from "./CreatorKit";
 import { ease } from "./motion";
-import { alpha, workspaceColors as color, workspaceFonts as font, workspaceRadii as radius } from "./workspaceTheme";
+import { alpha, solidSurface, workspaceColors as color, workspaceFonts as font, workspaceRadii as radius } from "./workspaceTheme";
 
 const pointer = Platform.OS === "web" ? ({ cursor: "pointer" } as object) : null;
 const noOutline = Platform.OS === "web" ? ({ outlineStyle: "none" } as object) : null;
 type PressState = { pressed: boolean; hovered?: boolean };
 const hovered = (state: unknown) => Boolean((state as PressState).hovered);
 
-export type QrLoginPlatform = "bilibili" | "kuaishou";
-
-const PLATFORM_COPY: Record<QrLoginPlatform, {
+const PLATFORM_COPY: Record<CollectPlatform, {
   title: string;
   appName: string;
   idleDetail: string;
@@ -71,11 +59,18 @@ const PLATFORM_COPY: Record<QrLoginPlatform, {
     scanDetail: "打开快手 App，点左上角扫一扫并在手机上确认。",
     qrLabel: "快手登录二维码",
   },
+  heybox: {
+    title: "扫码登录小黑盒",
+    appName: "小黑盒 App",
+    idleDetail: "用小黑盒 App 扫一扫，登录后接着读取浏览历史和收藏。",
+    scanDetail: "打开小黑盒 App 扫码，并在手机上确认。",
+    qrLabel: "小黑盒登录二维码",
+  },
 };
 
 type UnifiedQrJob = {
   id: string;
-  state: "starting" | "login" | "syncing" | "done" | "failed" | "cancelled";
+  state: BilibiliJob["state"];
   qr: string | null;
   qrHint: string;
   interactive: boolean;
@@ -109,25 +104,35 @@ function normalizeKsJob(job: KuaishouLoginJob | null | undefined): UnifiedQrJob 
   };
 }
 
+// 小黑盒扫完码会在同一个任务里接着读记录：读起来了就算登录好了
+function normalizeHeyboxJob(job: HeyboxJob | null | undefined): UnifiedQrJob | null {
+  if (!job || job.type !== "login") return null;
+  return {
+    id: job.id,
+    state: job.state === "syncing" ? "done" : job.state,
+    qr: job.qr ? qrDataUrl(job.qr) : null,
+    qrHint: "",
+    interactive: false,
+    message: job.message ?? "",
+    error: job.error ?? null,
+  };
+}
+
 const isJobActive = (job: UnifiedQrJob | null) => Boolean(job && (job.state === "starting" || job.state === "login"));
 
 export interface PlatformQrLoginPanelProps {
-  platform: QrLoginPlatform;
+  platform: CollectPlatform;
   connection: ExploreConnection;
   accountId: string;
   loggedIn?: boolean;
   accountName?: string | null;
-  /** 挂载后立即在后台获取二维码（用于账号管理点击「登录账号」打开弹窗时） */
-  autoStart?: boolean;
-  /** modal：和抖音一致的居中白卡浮窗；inline：嵌在页面里 */
-  variant?: "modal" | "inline";
-  onClose?: () => void;
+  onClose: () => void;
   onSuccess?: () => void | Promise<void>;
 }
 
 /**
- * 统一的 B 站 / 快手应用内扫码登录组件：视觉、尺寸、交互与抖音的扫码弹窗保持一致。
- * 默认在后台无头浏览器拉取实时二维码透传到应用内，同时保留「在窗口里登录」兜底与快手 Cookie 导入。
+ * B 站 / 快手 / 小黑盒的扫码登录浮窗：视觉、尺寸、交互与抖音的扫码弹窗一致，打开就出码。
+ * B 站和快手由后台无头浏览器把实时二维码透传到应用内，保留「在窗口里登录」兜底与快手 Cookie 导入；小黑盒直接走接口。
  */
 export function PlatformQrLoginPanel({
   platform,
@@ -135,8 +140,6 @@ export function PlatformQrLoginPanel({
   accountId,
   loggedIn = false,
   accountName = null,
-  autoStart = false,
-  variant = "inline",
   onClose,
   onSuccess,
 }: PlatformQrLoginPanelProps) {
@@ -157,6 +160,8 @@ export function PlatformQrLoginPanel({
   const mountedRef = useRef(true);
   const notifiedSuccessRef = useRef(false);
   const autoStartedRef = useRef(false);
+  // 采集器会留着上一次登录的任务（状态是「完成」）：只认这次打开后在跑的，不然一打开就当成登录成功关掉了
+  const ownJobRef = useRef(false);
   const activeJobRef = useRef<UnifiedQrJob | null>(null);
   activeJobRef.current = job;
 
@@ -164,6 +169,7 @@ export function PlatformQrLoginPanel({
     mountedRef.current = true;
     notifiedSuccessRef.current = false;
     autoStartedRef.current = false;
+    ownJobRef.current = false;
     return () => { mountedRef.current = false; };
   }, [platform, accountId, connection.baseUrl, connection.token]);
 
@@ -175,35 +181,34 @@ export function PlatformQrLoginPanel({
   }, [onSuccess]);
 
   const pollOnce = useCallback(async () => {
+    let nextJob: UnifiedQrJob | null;
+    let isNowLoggedIn: boolean;
+    let name: string | null = null;
     if (platform === "bilibili") {
       const status = await getBilibiliStatus(connection, accountId);
-      if (!mountedRef.current) return null;
-      const nextJob = normalizeBiliJob(status.job);
-      const isNowLoggedIn = status.account?.isLogin === true;
-      setRemoteLoggedIn(isNowLoggedIn);
-      setRemoteName(status.account?.uname ?? null);
-      setJob(nextJob);
-      if (nextJob?.state === "done" && isNowLoggedIn) {
-        notifySuccessOnce();
-      } else if (nextJob?.state === "failed" && nextJob.message) {
-        setError(nextJob.message);
-      }
-      return { nextJob, isNowLoggedIn };
+      nextJob = normalizeBiliJob(status.job);
+      isNowLoggedIn = status.account?.isLogin === true;
+      name = status.account?.uname ?? null;
+    } else if (platform === "kuaishou") {
+      const status = await getKuaishouStatus(connection, accountId);
+      nextJob = normalizeKsJob(status.job);
+      isNowLoggedIn = status.loggedIn === true;
+      name = status.nickname ?? status.uid ?? null;
+    } else {
+      nextJob = normalizeHeyboxJob((await getHeyboxJob(connection)).job);
+      isNowLoggedIn = nextJob?.state === "done" || loggedIn;
+      name = accountName;
     }
-    const status = await getKuaishouStatus(connection, accountId);
     if (!mountedRef.current) return null;
-    const nextJob = normalizeKsJob(status.job);
-    const isNowLoggedIn = status.loggedIn === true;
     setRemoteLoggedIn(isNowLoggedIn);
-    setRemoteName(status.nickname ?? status.uid ?? null);
+    setRemoteName(name);
+    if (isJobActive(nextJob)) ownJobRef.current = true;
+    if (!ownJobRef.current) return null;
     setJob(nextJob);
-    if (nextJob?.state === "done" && isNowLoggedIn) {
-      notifySuccessOnce();
-    } else if (nextJob?.state === "failed" && nextJob.message) {
-      setError(nextJob.message);
-    }
-    return { nextJob, isNowLoggedIn };
-  }, [accountId, connection, notifySuccessOnce, platform]);
+    if (nextJob?.state === "done" && isNowLoggedIn) notifySuccessOnce();
+    else if (nextJob?.state === "failed" && nextJob.message) setError(nextJob.message);
+    return nextJob;
+  }, [accountId, accountName, connection, loggedIn, notifySuccessOnce, platform]);
 
   const startLogin = useCallback(async ({ interactive = false, replace = false } = {}) => {
     setStarting(true);
@@ -214,7 +219,14 @@ export function PlatformQrLoginPanel({
       if (platform === "bilibili") {
         const res = await startBilibiliLogin(connection, accountId, { interactive, replace });
         if (!mountedRef.current) return;
+        ownJobRef.current = true;
         setJob(normalizeBiliJob(res.job));
+      } else if (platform === "heybox") {
+        if (replace) await postHeybox(connection, "cancel");
+        const res = await postHeybox(connection, "login");
+        if (!mountedRef.current) return;
+        ownJobRef.current = true;
+        setJob(normalizeHeyboxJob(res.job));
       } else {
         const res = await startKuaishouLogin(connection, accountId, {
           interactive,
@@ -222,6 +234,7 @@ export function PlatformQrLoginPanel({
           fresh: remoteLoggedIn || replace,
         });
         if (!mountedRef.current) return;
+        ownJobRef.current = true;
         setJob(normalizeKsJob(res.job));
       }
     } catch (reason) {
@@ -237,6 +250,8 @@ export function PlatformQrLoginPanel({
     try {
       if (platform === "bilibili") {
         await cancelBilibiliJob(connection, accountId, current?.id);
+      } else if (platform === "heybox") {
+        await postHeybox(connection, "cancel");
       } else {
         await cancelKuaishouLogin(connection, accountId, current?.id);
       }
@@ -248,24 +263,16 @@ export function PlatformQrLoginPanel({
     setError(null);
   }, [accountId, connection, platform]);
 
-  // 初次加载读取后端任务状态；若配置了 autoStart 且没有进行中的登录任务，则自动出码
+  // 打开就出码；后台已经有登录在跑就接着那一轮
   useEffect(() => {
     let cancelled = false;
-    void pollOnce().then((result) => {
-      if (cancelled || !mountedRef.current) return;
-      const alreadyActive = isJobActive(result?.nextJob ?? null);
-      if (autoStart && !autoStartedRef.current && !alreadyActive) {
-        autoStartedRef.current = true;
-        void startLogin({ interactive: false, replace: false });
-      }
-    }).catch(() => {
-      if (!cancelled && autoStart && !autoStartedRef.current) {
-        autoStartedRef.current = true;
-        void startLogin({ interactive: false, replace: false });
-      }
+    void pollOnce().catch(() => null).then((current) => {
+      if (cancelled || !mountedRef.current || autoStartedRef.current || isJobActive(current)) return;
+      autoStartedRef.current = true;
+      void startLogin();
     });
     return () => { cancelled = true; };
-  }, [autoStart, pollOnce, startLogin]);
+  }, [pollOnce, startLogin]);
 
   // 登录进行中时每 900ms 拉取一次最新二维码与扫码状态
   const active = isJobActive(job) || starting;
@@ -282,7 +289,7 @@ export function PlatformQrLoginPanel({
     if (isJobActive(current) && !current?.interactive) {
       void cancelLogin();
     }
-    onClose?.();
+    onClose();
   };
 
   const handleImportCookie = async () => {
@@ -329,11 +336,7 @@ export function PlatformQrLoginPanel({
         : "点击显示二维码";
 
   const cardBody = (
-    <View
-      style={[styles.card, variant === "modal" ? styles.modalCard : styles.inlineCard]}
-      testID={`${platform}-qr-login-card`}
-    >
-      {variant === "modal" && onClose ? (
+    <View style={[styles.card, styles.modalCard]} testID={`${platform}-qr-login-card`}>
         <Pressable
           accessibilityLabel="关闭登录窗口"
           accessibilityRole="button"
@@ -343,10 +346,9 @@ export function PlatformQrLoginPanel({
         >
           <X color={color.textMuted} size={16} strokeWidth={1.75} />
         </Pressable>
-      ) : null}
 
       <View style={styles.head}>
-        <Text style={[styles.title, variant === "modal" && styles.titleModal]}>{copy.title}</Text>
+        <Text style={[styles.title, styles.titleModal]}>{copy.title}</Text>
         <Text numberOfLines={3} style={styles.meta} accessibilityLiveRegion="polite">{detailText}</Text>
       </View>
 
@@ -408,11 +410,11 @@ export function PlatformQrLoginPanel({
               onPress={() => void startLogin({ interactive: false, replace: true })}
               testID={`${platform}-qr-refresh`}
             />
-            <QrLink
+            {platform === "heybox" ? null : <QrLink
               label="在窗口里登录"
               onPress={() => void startLogin({ interactive: true, replace: true })}
               testID={`${platform}-qr-open-window`}
-            />
+            />}
             <QrLink
               label="取消"
               onPress={() => void cancelLogin()}
@@ -434,11 +436,11 @@ export function PlatformQrLoginPanel({
           </>
         ) : (
           <>
-            <QrLink
+            {platform === "heybox" ? null : <QrLink
               label={done ? "重新扫码" : "在窗口里登录"}
               onPress={() => void startLogin({ interactive: !done, replace: true })}
               testID={`${platform}-qr-open-window`}
-            />
+            />}
           </>
         )}
         {platform === "kuaishou" ? (
@@ -476,50 +478,26 @@ export function PlatformQrLoginPanel({
         </View>
       ) : null}
 
-      <View style={[styles.foot, variant === "modal" ? styles.modalFoot : styles.inlineFoot]}>
+      <View style={[styles.foot, styles.modalFoot]}>
         <LockKeyhole color={color.textMuted} size={13} strokeWidth={1.75} />
         <Text numberOfLines={1} style={styles.fine}>登录凭据只存在这台电脑上，不上传</Text>
       </View>
     </View>
   );
 
-  if (variant === "modal") {
-    return (
-      <Modal animationType="fade" onRequestClose={handleClose} transparent visible>
-        <View style={styles.modalOverlay} testID={`${platform}-login-modal`}>
-          {cardBody}
-        </View>
-      </Modal>
-    );
-  }
-  return cardBody;
+  return (
+    <Modal animationType="fade" onRequestClose={handleClose} transparent visible>
+      <View style={styles.modalOverlay} testID={`${platform}-login-modal`}>{cardBody}</View>
+    </Modal>
+  );
 }
 
-/**
- * 桌面版账号管理里的抖音扫码弹窗：和 MinimalSetupWorkspace 使用同一套白卡外观和 BrowserConnectionPanel 内核，
- * 让抖音、B 站、快手在账号管理页点击「登录账号」时拥有 100% 一致的弹窗扫码体验。
- */
-export function DouyinQrLoginModal({
-  baseUrl,
-  token,
-  status,
-  blocked,
-  onBusyChange,
-  onChange,
-  onClose,
-}: {
-  baseUrl: string;
-  token: string;
-  status: CollectorStatus | null;
-  blocked: boolean;
-  onBusyChange: (busy: boolean) => void;
-  onChange: (change: CollectorAccountChange) => Promise<void>;
-  onClose: () => void;
-}) {
+/** 网页版登录抖音：连本机浏览器或扫码、核对账号、选读取范围，都在这个浮窗里（桌面版是采集器页上的扫码窗口） */
+export function DouyinLoginModal({ onClose, onChange, ...panel }: Omit<BrowserConnectionPanelProps, "visible"> & { onClose: () => void }) {
   return (
     <Modal animationType="fade" onRequestClose={onClose} transparent visible>
       <View style={styles.modalOverlay} testID="douyin-login-modal">
-        <View style={[styles.card, styles.modalCard]}>
+        <ScrollView style={[styles.card, styles.douyinCard]} contentContainerStyle={styles.douyinContent}>
           <Pressable
             accessibilityLabel="关闭登录窗口"
             accessibilityRole="button"
@@ -529,110 +507,10 @@ export function DouyinQrLoginModal({
           >
             <X color={color.textMuted} size={16} strokeWidth={1.75} />
           </Pressable>
-          <BrowserConnectionPanel
-            baseUrl={baseUrl}
-            blocked={blocked}
-            compact
-            onBusyChange={onBusyChange}
-            onChange={async (change) => {
-              await onChange(change);
-              onClose();
-            }}
-            preload={false}
-            renderStart={(start) => <DouyinAutoStart {...start} />}
-            status={status}
-            token={token}
-            visible
-          />
-          <View style={[styles.foot, styles.modalFoot]}>
-            <LockKeyhole color={color.textMuted} size={13} strokeWidth={1.75} />
-            <Text numberOfLines={1} style={styles.fine}>登录凭据只存在这台电脑上，不上传</Text>
-          </View>
-        </View>
+          <BrowserConnectionPanel {...panel} onChange={async (change) => { await onChange(change); onClose(); }} visible />
+        </ScrollView>
       </View>
     </Modal>
-  );
-}
-
-function DouyinAutoStart({ title, detail, label, busy, disabled, done, revealed, image, verify, sms, onSms, onStart, actions }: LoginStartProps) {
-  const [code, setCode] = useState("");
-  const startedRef = useRef(false);
-  useEffect(() => {
-    if (revealed) { startedRef.current = true; return; }
-    if (startedRef.current || disabled || busy || verify) return;
-    startedRef.current = true;
-    onStart();
-  }, [revealed, disabled, busy, verify]);
-
-  return (
-    <View style={styles.douyinWrap}>
-      <View style={styles.head}>
-        <Text style={[styles.title, styles.titleModal]}>{title}</Text>
-        <Text numberOfLines={3} style={styles.meta}>{detail}</Text>
-      </View>
-      {verify && sms ? (
-        <View style={styles.smsBox}>
-          {sms.stage === "choose" ? (
-            <Pressable onPress={() => onSms("choose")} style={[styles.smsPrimary, pointer]}>
-              <MessageSquareText color={color.buttonText} size={15} />
-              <Text style={styles.smsPrimaryText}>用短信验证码验证</Text>
-            </Pressable>
-          ) : (
-            <>
-              <Text style={styles.meta}>验证码会发到{sms.phone ? ` ${sms.phone}` : "你绑定的手机"}</Text>
-              <TextInput
-                accessibilityLabel="短信验证码"
-                keyboardType="number-pad"
-                maxLength={8}
-                onChangeText={(value) => setCode(value.replace(/\D/gu, "").slice(0, 8))}
-                placeholder="收到后填在这里"
-                placeholderTextColor={color.textMuted}
-                style={[styles.smsInput, noOutline]}
-                value={code}
-              />
-              <View style={styles.cookieActions}>
-                <SmallButton disabled={!sms.canSend} label={sms.sendLabel ?? "获取验证码"} onPress={() => onSms("send")}><Send size={13} color={color.text} /></SmallButton>
-                <SmallButton disabled={code.length < 4} label="提交验证码" onPress={() => onSms("submit", code)}><ShieldCheck size={13} color={color.text} /></SmallButton>
-              </View>
-              {sms.error ? <Text style={styles.errorText}>{sms.error}</Text> : null}
-            </>
-          )}
-        </View>
-      ) : (
-        <View style={styles.qrPad}>
-          <Pressable
-            accessibilityLabel={revealed ? "抖音登录二维码" : label}
-            accessibilityRole={revealed ? "image" : "button"}
-            disabled={disabled || revealed}
-            onPress={onStart}
-            style={(state) => [styles.qrBox, !revealed && hovered(state) && styles.qrBoxHover, !revealed && pointer, ease("border-color", 140)]}
-          >
-            {image ? <Image resizeMode="contain" source={{ uri: image }} style={styles.qrImage} testID={revealed ? "browser-login-qrcode" : undefined} /> : null}
-            {revealed ? (image ? null : (
-              <View style={styles.qrStateCenter}>
-                <ActivityIndicator color={color.textMuted} size="small" />
-                <Text style={styles.qrStateHint}>正在获取二维码…</Text>
-              </View>
-            )) : (
-              <View style={styles.qrMask}>
-                {busy ? <ActivityIndicator color={color.textMuted} size="small" />
-                  : verify ? <ShieldAlert color={color.text} size={26} />
-                  : done ? <CircleCheck color={color.green} size={26} />
-                  : <QrCode color={color.text} size={26} />}
-                <Text style={styles.qrMaskText}>{label}</Text>
-              </View>
-            )}
-          </Pressable>
-        </View>
-      )}
-      {actions.length ? (
-        <View style={styles.linksRow}>
-          {actions.filter((action) => action.kind !== "cancel").map((action) => (
-            <QrLink key={action.testID} label={action.label} onPress={action.onPress} testID={action.testID} />
-          ))}
-        </View>
-      ) : null}
-    </View>
   );
 }
 
@@ -650,12 +528,6 @@ function QrLink({ disabled, label, onPress, testID }: { disabled?: boolean; labe
   );
 }
 
-export function isPlatformQrBusy(platform: QrLoginPlatform, job: BilibiliJob | KuaishouLoginJob | null | undefined) {
-  return platform === "bilibili"
-    ? bilibiliJobActive(job as BilibiliJob | null | undefined)
-    : kuaishouJobActive(job as KuaishouLoginJob | null | undefined);
-}
-
 const styles = StyleSheet.create({
   modalOverlay: {
     flex: 1,
@@ -668,7 +540,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: color.border,
     borderRadius: 16,
-    backgroundColor: color.surface,
+    ...solidSurface,
     gap: 14,
   },
   modalCard: {
@@ -678,13 +550,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: 24,
     boxShadow: "0 0 48px rgba(0,0,0,0.08), 0 0 12px rgba(0,0,0,0.06)",
   },
-  inlineCard: {
-    width: "100%",
-    maxWidth: 420,
-    paddingTop: 20,
-    paddingHorizontal: 22,
-  },
-  douyinWrap: { gap: 14 },
+  douyinCard: { flexGrow: 0, width: 560, maxWidth: "100%", maxHeight: "100%" },
+  douyinContent: { paddingHorizontal: 24, paddingVertical: 6 },
   closeBtn: {
     position: "absolute",
     top: 14,
@@ -764,7 +631,6 @@ const styles = StyleSheet.create({
     borderTopColor: color.borderSoft,
   },
   modalFoot: { marginTop: 4, marginHorizontal: -24, paddingHorizontal: 24 },
-  inlineFoot: { marginTop: 2, marginHorizontal: -22, paddingHorizontal: 22 },
   fine: { fontFamily: font.sans, color: color.textMuted, fontSize: 12, lineHeight: 18, flex: 1 },
   cookieBox: {
     gap: 8,
@@ -787,8 +653,4 @@ const styles = StyleSheet.create({
     fontSize: 12,
   },
   cookieActions: { flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" },
-  smsBox: { gap: 10, padding: 14, borderRadius: 10, borderWidth: 1, borderColor: color.border, backgroundColor: color.surfaceMuted },
-  smsPrimary: { height: 36, borderRadius: 999, backgroundColor: color.button, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, paddingHorizontal: 14 },
-  smsPrimaryText: { fontFamily: font.sans, color: color.buttonText, fontSize: 13, fontWeight: "500" },
-  smsInput: { height: 36, paddingHorizontal: 10, borderRadius: 8, borderWidth: 1, borderColor: color.border, backgroundColor: color.surface, color: color.text, fontSize: 13 },
 });

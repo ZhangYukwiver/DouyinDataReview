@@ -4,15 +4,17 @@ import { collectorFetch } from "./localCollector";
 
 export const platformLabels = { douyin: "抖音", xiaohongshu: "小红书", bilibili: "B 站", kuaishou: "快手", heybox: "小黑盒" } as const;
 export type ContentPlatform = keyof typeof platformLabels;
+/** 「登录抖音」「登录 B 站」：平台名是西文开头的前面空一格 */
+export const withPlatform = (verb: string, platform: ContentPlatform, rest = "") => `${verb}${/^[A-Z]/u.test(platformLabels[platform]) ? " " : ""}${platformLabels[platform]}${rest}`;
 // 本地资料可以包含已从工作台入口隐藏的平台。
 export const workspacePlatforms = ["douyin", "bilibili", "kuaishou"] as const;
 export type WorkspacePlatform = typeof workspacePlatforms[number];
 export type PlatformAccount = {
   id: string; uid: string | null; nickname: string | null; avatar: string | null;
-  note: string | null; loggedIn: boolean; lastSyncedAt: string | null;
+  note: string | null; loggedIn: boolean; lastSyncedAt: string | null; createdAt?: string | null;
 };
 export type AccountGroup = { activeId: string | null; accounts: PlatformAccount[] };
-// 小黑盒一次只登录一个号，不进账号管理，登录在它自己的页上
+// 小黑盒一次只登录一个号：登录和采集跟别的平台在同一页，但不能添加、切换
 export type PlatformDirectory = Record<Exclude<ContentPlatform, "heybox">, AccountGroup> & { heybox?: AccountGroup };
 export const accountLabel = (a: PlatformAccount) => a.note || a.nickname || (a.uid ? `用户 ${a.uid}` : a.id === "default" ? "默认账号" : `账号 ${a.id.slice(-4)}`);
 export function accountChoiceLabel(account: PlatformAccount, group: PlatformAccount[]) {
@@ -52,9 +54,10 @@ export async function workspaceRequest<T>(connection: ExploreConnection, path: s
   return value as T;
 }
 
-// 内容库能按平台筛的，比能管理账号的平台多一个小黑盒
+// 内容库能按平台筛、「账号与采集」里能登录的，比能存多个账号的平台多一个小黑盒
 export const libraryPlatforms = [...workspacePlatforms, "heybox"] as const;
-export type LibraryFilter = { platform: typeof libraryPlatforms[number] | ""; accountId: string };
+export type LoginPlatform = typeof libraryPlatforms[number];
+export type LibraryFilter = { platform: LoginPlatform | ""; accountId: string };
 const FILTER_KEY = "content-workspace.library-filter.v1";
 export function loadLibraryFilter(): LibraryFilter {
   try {

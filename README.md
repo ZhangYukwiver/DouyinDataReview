@@ -61,10 +61,10 @@ https://github.com/user-attachments/assets/f4dd2420-121d-49b7-ba37-c632c03f10ec
 </table>
 
 <details>
-<summary>工作台截图：连接与采集、持续报告、内容库、聊天、创作者中心（点击展开）</summary>
+<summary>工作台截图：账号与采集、持续报告、内容库、聊天、创作者中心（点击展开）</summary>
 
 <table>
-  <tr><td><img src="docs/screenshots/setup-trace.jpg" alt="连接与采集" width="400"/></td><td><img src="docs/screenshots/dashboard-trace.jpg" alt="持续报告" width="400"/></td></tr>
+  <tr><td><img src="docs/screenshots/setup-trace.jpg" alt="账号与采集" width="400"/></td><td><img src="docs/screenshots/dashboard-trace.jpg" alt="持续报告" width="400"/></td></tr>
   <tr><td><img src="docs/screenshots/records-trace.jpg" alt="内容库" width="400"/></td><td><img src="docs/screenshots/chat-trace.jpg" alt="聊天" width="400"/></td></tr>
   <tr><td><img src="docs/screenshots/creator-overview-trace.jpg" alt="创作者中心 · 数据总览" width="400"/></td><td><img src="docs/screenshots/creator-works-trace.jpg" alt="创作者中心 · 作品数据与粉丝数据" width="400"/></td></tr>
   <tr><td><img src="docs/screenshots/creator-fans-trace.jpg" alt="创作者中心 · 粉丝画像" width="400"/></td><td></td></tr>
@@ -78,10 +78,10 @@ https://github.com/user-attachments/assets/f4dd2420-121d-49b7-ba37-c632c03f10ec
 
    **macOS 首次打开前需在终端执行一次 `xattr -cr "/Applications/DouyinDataReview.app"`，否则会提示应用已损坏；Windows 出现 SmartScreen 时点「更多信息」，再点「仍要运行」。**
 
-2. 打开应用，进入「账号管理」选择要登录的平台。导入抖音资料时，用抖音 App 扫码，核对昵称，选好读取范围后点「确认导入」。
-3. 工作台默认打开「内容库」。刷视频、探索、内容库、聊天和创作者中心可在页顶切换抖音和 B 站。侧栏底部账号菜单里的「账号管理」添加或切换平台账号，「设置」里调整外观和导出数据。
+2. 打开应用，进入「账号与采集」，抖音、B 站、快手、小黑盒都在这一页登录；选中哪个平台，右边就是哪个平台的记录和采集控制。导入抖音资料时，用抖音 App 扫码，核对昵称，选好读取范围后点「确认导入」。
+3. 工作台默认打开「内容库」。刷视频、探索、内容库、聊天和创作者中心可在页顶切换抖音和 B 站。侧栏底部账号菜单里的「账号与采集」添加或切换平台账号、采集记录，「设置」里调整外观和导出数据。
 
-也可以在「账号管理」从 Chrome / Edge / macOS Comet 导入登录凭据，或直接读本机抖音电脑客户端的登录态。关掉窗口后应用留在托盘，每 3 小时补读一次，完全退出要在托盘菜单里点「退出」。记录存在本机，升级不会覆盖。
+也可以在「账号与采集」从 Chrome / Edge / macOS Comet 导入登录凭据，或直接读本机抖音电脑客户端的登录态。关掉窗口后应用留在托盘，每 3 小时补读一次，完全退出要在托盘菜单里点「退出」。记录存在本机，升级不会覆盖。
 
 ## 常见问题
 

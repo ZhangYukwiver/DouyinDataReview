@@ -265,7 +265,7 @@ function Reading({ autoSyncEnabled, onToggleAutoSync, onToggleOpenAtLogin, openA
     <>
       <View style={styles.row}>
         <RowCopy
-          detail={videosAllowed ? "开着时，回到窗口或刚连上采集器，会补读新的观看、喜欢和收藏记录。导入凭据时勾选读取视频，会自动完整读取一次。" : "当前账号未开启视频读取，自动补读不执行。在账号管理中重新导入凭据并勾选读取视频可开启。"}
+          detail={videosAllowed ? "开着时，回到窗口或刚连上采集器，会补读新的观看、喜欢和收藏记录。导入凭据时勾选读取视频，会自动完整读取一次。" : "当前账号未开启视频读取，自动补读不执行。在「账号与采集」里重新导入凭据并勾选读取视频可开启。"}
           title="自动补读新记录"
         />
         <Toggle disabled={!videosAllowed} label="自动补读新记录" onPress={onToggleAutoSync} testID="settings-auto-sync" value={autoSyncEnabled && videosAllowed} />
@@ -368,7 +368,7 @@ function Privacy({ collector, onTogglePrivacy, privacy }: SettingsDialogProps) {
       </View>
       <View style={styles.row}>
         <RowCopy
-          detail={writesError ?? (writes === null ? "先在「连接与采集」连上采集器，才能改这一项。"
+          detail={writesError ?? (writes === null ? "先在「账号与采集」连上采集器，才能改这一项。"
             : "打开后可以在工作台里点赞、收藏、关注和评论。这些别人都看得到，用的是你自己的抖音号，做得太多太快可能被抖音限制甚至封号，所以默认关着。回私信、分享给朋友和续火花不受这一项限制。")}
           title="允许在抖音上操作"
         />
@@ -401,7 +401,7 @@ function Data({ appStyle, canClear, connected, onClearCache, onExportData }: Set
         <View style={styles.row}>
           <RowCopy
             detail={connected
-              ? "分别选择观看历史、喜欢、收藏和聊天数据，只把勾选的内容存成 JSON 文件，换电脑或重装以后可以在「连接与采集」导入回来。"
+              ? "分别选择观看历史、喜欢、收藏和聊天数据，只把勾选的内容存成 JSON 文件，换电脑或重装以后可以在「账号与采集」导入回来。"
               : "连上采集器以后，可以把读到的记录存成一个文件，换电脑或重装以后再导入回来。"}
             title="导出数据"
           />
@@ -546,7 +546,7 @@ function FeedFilter({ appStyle, collector }: SettingsDialogProps) {
     return () => { live = false; clearInterval(timer); };
   }, [baseUrl, token]);
   if (!baseUrl || !token) {
-    return <View style={styles.row}><RowCopy detail="先在「连接与采集」连上采集器，才能改这一页。" title="推荐流过滤" /></View>;
+    return <View style={styles.row}><RowCopy detail="先在「账号与采集」连上采集器，才能改这一页。" title="推荐流过滤" /></View>;
   }
   const save = (change: Partial<Pick<FeedFilterSettings, "rules" | "mode">>) => {
     setSaving(true);

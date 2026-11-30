@@ -19,8 +19,6 @@ export interface BrowserConnectionPanelProps {
   renderStart?: (props: LoginStartProps) => React.ReactNode;
   /** 凭据没就绪：一挂上就在后台加载登录页、备好二维码，点「显示二维码」时直接亮出来 */
   preload?: boolean;
-  /** 外部点击「登录账号」时递增，触发本面板滚动到视区并立即开始连接登录来源 */
-  loginTrigger?: number;
 }
 
 /** 首屏扫码那块：标题、一句说明，下面一个和二维码一样大的框——没点之前蒙着遮罩，点了遮罩消失、码在原地亮出来 */
@@ -55,9 +53,7 @@ export interface LoginStartAction {
   testID: string;
 }
 
-export function BrowserConnectionPanel({ visible, baseUrl, token, status, blocked, onBusyChange, onChange, compact = false, renderStart, preload = false, loginTrigger = 0 }: BrowserConnectionPanelProps) {
-  const panelRef = useRef<View>(null);
-  const handledTriggerRef = useRef(loginTrigger);
+export function BrowserConnectionPanel({ visible, baseUrl, token, status, blocked, onBusyChange, onChange, compact = false, renderStart, preload = false }: BrowserConnectionPanelProps) {
   const [sources, setSources] = useState<BrowserLoginSource[]>([]);
   const [selected, setSelected] = useState<BrowserLoginSource["id"]>("app");
   const [candidate, setCandidate] = useState<BrowserLoginCandidate | null>(null);
@@ -188,23 +184,6 @@ export function BrowserConnectionPanel({ visible, baseUrl, token, status, blocke
     preloadedRef.current = true;
     void connect();
   }, [preload, visible, blocked, selected, sources, error]);
-  useEffect(() => {
-    if (!loginTrigger || loginTrigger === handledTriggerRef.current || !visible || blocked) return;
-    if (!sources.length) return;
-    handledTriggerRef.current = loginTrigger;
-    const node = panelRef.current as unknown as HTMLElement | null;
-    node?.scrollIntoView?.({ behavior: "smooth", block: "center" });
-    if (runningRef.current || candidateRef.current) return;
-    const current = sources.find(item => item.id === selected && item.available)
-      ?? sources.find(item => item.debugging && item.available)
-      ?? sources.find(item => item.available);
-    if (!current) {
-      setError("未检测到可用的 Chrome、Edge、Comet 浏览器或抖音桌面端，请先打开后点击「刷新检测」。");
-      return;
-    }
-    if (current.id !== selected) setSelected(current.id);
-    void connect(false, current.id);
-  }, [loginTrigger, visible, blocked, sources, selected]);
   const confirm = () => run(async () => {
     if (!candidate || (!readPermissions.videos && !readPermissions.chat)) return;
     let change: CollectorAccountChange;
@@ -279,7 +258,7 @@ export function BrowserConnectionPanel({ visible, baseUrl, token, status, blocke
     );
   }
   return (
-    <View ref={panelRef} style={[styles.panel, compact && styles.panelCompact]} testID="browser-login-panel">
+    <View style={[styles.panel, compact && styles.panelCompact]} testID="browser-login-panel">
       <Text style={styles.title}>{compact ? "扫码登录抖音" : "导入登录凭据"}</Text>
       {compact ? null : <Text style={styles.detail}>登录抖音或连接浏览器后确认账号，分别选择读取视频和读取聊天。导入完成后只读取勾选的类型，并自动断开连接（浏览器里原有的标签页保留）；凭据失效或需要调整权限时，从这里重新导入。</Text>}
       {compact ? (status?.browserSource?.credentials === "ready" || status?.browserSource?.credentials === "exporting"

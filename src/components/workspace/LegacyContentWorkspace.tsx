@@ -129,12 +129,12 @@ type BilibiliView = keyof typeof BILIBILI_SIDES;
 const KUAISHOU_SIDES = { kuaishou: "catalog", kuaishouFeed: "feed", kuaishouExplore: "explore", kuaishouCreator: "creator" } as const;
 type KuaishouView = keyof typeof KUAISHOU_SIDES;
 type PlatformView = BilibiliView | KuaishouView;
-export type WorkspaceViewKey = PersonalRecordType | "live" | "feed_filtered" | "comments" | "summary" | "highlights" | "chat" | "feed" | "allFeed" | "explore" | "creator" | "assistant" | "knowledge" | "sources" | "catalog" | "topics" | "platformAccounts" | "douyinKnowledge" | "heybox" | PlatformView;
+export type WorkspaceViewKey = PersonalRecordType | "live" | "feed_filtered" | "comments" | "summary" | "highlights" | "chat" | "feed" | "allFeed" | "explore" | "creator" | "assistant" | "knowledge" | "sources" | "catalog" | "topics" | "douyinKnowledge" | "heybox" | PlatformView;
 export const isBilibiliSpace = (view: WorkspaceViewKey): view is BilibiliView => Object.hasOwn(BILIBILI_SIDES, view);
 export const isKuaishouSpace = (view: WorkspaceViewKey): view is KuaishouView => Object.hasOwn(KUAISHOU_SIDES, view);
 
 export interface ContentWorkspaceProps {
-  /** 连接与采集：嵌在外壳里的一页，自带顶栏；入口在侧栏底部的账号菜单 */
+  /** 账号与采集：嵌在外壳里的一页，自带顶栏；入口在侧栏底部的账号菜单 */
   sources?: React.ReactNode;
   /** 刷视频：进工作台默认就是这一页 */
   feed?: React.ReactNode;
@@ -154,7 +154,6 @@ export interface ContentWorkspaceProps {
   /** 各平台推荐混在一起刷；没传就不出「全部」 */
   allFeed?: React.ReactNode;
   topics?: React.ReactNode;
-  platformAccounts?: React.ReactNode;
   platformSwitcher?: React.ReactNode;
   douyinKnowledge?: React.ReactNode;
   foldersRevision?: string | null;
@@ -208,7 +207,6 @@ type NavItem<Id extends string = SideKey> = { id: Id; label: string; icon: IconC
 const navItems: NavItem<Exclude<SideKey, "library" | "report">>[] = [
   { id: "catalog", label: "内容库", icon: LibraryBig, accent: color.cyan },
   { id: "topics", label: "专题", icon: Folder, accent: color.amber },
-  { id: "platformAccounts", label: "账号管理", icon: UsersRound, accent: color.cyan },
   { id: "douyinKnowledge", label: "视频解析库", icon: BookOpenText, accent: color.amber },
   { id: "feed", label: "刷视频", icon: TvMinimalPlay, accent: color.accent },
   { id: "explore", label: "探索", icon: Search, accent: color.cyan },
@@ -234,7 +232,7 @@ type SideKey = Exclude<WorkspaceViewKey, PlatformView | "heybox" | "allFeed"> | 
 const libraryItems = navItems.filter((item) => isLibraryView(item.id));
 const reportItems = navItems.filter((item) => isReportView(item.id));
 // 刷视频、探索、创作者中心和 AI 助手是工具页：不显示条数、隐私和重新读取
-const toolView = (view: WorkspaceViewKey | SideKey) => ["catalog", "topics", "platformAccounts", "douyinKnowledge", "feed", "explore", "creator", "assistant", "knowledge"].includes(view);
+const toolView = (view: WorkspaceViewKey | SideKey) => ["catalog", "topics", "douyinKnowledge", "feed", "explore", "creator", "assistant", "knowledge"].includes(view);
 // 「报告」这一项也不挂条数：条数在它的页签上
 const showsCount = (view: SideKey) => !toolView(view) && view !== "report" && view !== "sources";
 const sideItem = (id: SideKey) => navItems.find((item) => item.id === id)!;
@@ -282,7 +280,7 @@ export function ContentWorkspace({
   creator,
   assistant,
   knowledge,
-  bilibiliViews, bilibiliAccount, kuaishouViews, kuaishouAccount, heybox, allFeed, catalog, topics, platformAccounts, platformSwitcher, douyinKnowledge,
+  bilibiliViews, bilibiliAccount, kuaishouViews, kuaishouAccount, heybox, allFeed, catalog, topics, platformSwitcher, douyinKnowledge,
   activeView,
   records,
   liveRecords = null,
@@ -385,7 +383,7 @@ export function ContentWorkspace({
   const feedVideos = useFeedFilteredVideos(commentsConnection, activeView === "feed_filtered");
   const myComments = useMyComments(commentsConnection, status?.account?.id, status?.state, activeView === "comments");
   const counts: Record<SideKey, number> = {
-    catalog: 0, topics: 0, platformAccounts: 0, douyinKnowledge: 0,
+    catalog: 0, topics: 0, douyinKnowledge: 0,
     sources: 0,
     feed: 0,
     explore: 0,
@@ -468,7 +466,7 @@ export function ContentWorkspace({
     </View>
   ) : null;
 
-  // 侧栏最下面一行：当前账号 + 连接状态，点开是全局菜单（读取、连接与采集、切换账号、设置）
+  // 侧栏最下面一行：当前账号 + 连接状态，点开是全局菜单（读取、账号与采集、设置）
   const account = status?.account ?? null;
   const selfUid = chatUid(account?.uid);
   const [commentChat, setCommentChat] = useState<(CommentRecipient & { id: string; selfUid: string }) | null>(null);
@@ -514,10 +512,9 @@ export function ContentWorkspace({
       biliActive ? { id: "bili-library", label: "B 站同步与记录", icon: icon(RefreshCw), onSelect: () => changeView("bilibili") }
         : ksActive ? { id: "ks-library", label: "快手同步与记录", icon: icon(RefreshCw), onSelect: () => changeView("kuaishou") }
           : { id: "sync", label: busy ? "正在读取记录…" : "增量读取记录", icon: icon(RefreshCw), disabled: busy && "正在读取，读完再点", onSelect: onSync },
-      { id: "sources", label: "连接与采集", icon: icon(Plug), onSelect: onOpenSettings },
+      { id: "sources", label: "账号与采集", icon: icon(UsersRound), onSelect: onOpenSettings },
       ...(onOpenPreferences ? [
         { id: "account-sep", separator: true as const },
-        { id: "accounts", label: "账号管理", icon: icon(UsersRound), onSelect: () => changeView("platformAccounts") },
         { id: "preferences", label: "设置", icon: icon(Settings), onSelect: () => onOpenPreferences() },
       ] : []),
     ]);
@@ -602,11 +599,11 @@ export function ContentWorkspace({
               accessibilityRole="button"
               accessibilityState={{ expanded: accountMenu.isOpen }}
               aria-haspopup="menu"
-              // 连接与采集、账号管理归在账号行下面：在这两页时这一行是选中的
-              {...fx({ hover: "tint", ws: activeView === "sources" || activeView === "platformAccounts" ? "w-nav w-replay w-account on" : "w-nav w-replay w-account" })}
+              // 账号与采集归在账号行下面：在那一页时这一行是选中的
+              {...fx({ hover: "tint", ws: activeView === "sources" ? "w-nav w-replay w-account on" : "w-nav w-replay w-account" })}
               onPress={openAccountMenu}
               ref={accountRef}
-              style={({ pressed }) => [styles.navButton, (activeView === "sources" || activeView === "platformAccounts") && styles.navButtonSelected, pressed && styles.buttonPressed, webPointer]}
+              style={({ pressed }) => [styles.navButton, activeView === "sources" && styles.navButtonSelected, pressed && styles.buttonPressed, webPointer]}
               testID="workspace-account"
             >
               <View style={styles.navIconWrap}>
@@ -629,7 +626,7 @@ export function ContentWorkspace({
       ) : null}
 
       <View style={[styles.main, mobile && styles.mainMobile]}>
-        {/* 连接与采集自带顶栏（状态、账号、打开报告），外壳这条让位 */}
+        {/* 账号与采集自带顶栏（状态、账号、打开报告），外壳这条让位 */}
         {activeView === "sources" ? null : <View {...ws("w-top")} testID="workspace-topbar" style={[styles.topbar, mobile && styles.topbarMobile]}>
           <View style={styles.topbarHeading}>
             {/* 极简：平台切换（没有就是内容库、报告的页签）放进顶栏替掉标题；页签让到下面一行 */}
@@ -669,7 +666,7 @@ export function ContentWorkspace({
                 <Text numberOfLines={1} style={styles.replayButtonText}>{replayLabel}</Text>
               </Pressable>
             ) : null}
-            {(!activeTool || platformActive || ["catalog", "heybox", "topics", "knowledge", "platformAccounts"].includes(activeView)) ? <Pressable
+            {(!activeTool || platformActive || ["catalog", "heybox", "topics", "knowledge"].includes(activeView)) ? <Pressable
               accessibilityLabel={privacy ? "关闭隐私模式" : "开启隐私模式"}
               accessibilityRole="switch"
               accessibilityState={{ checked: privacy }}
@@ -692,7 +689,7 @@ export function ContentWorkspace({
             {mobile ? (
               <Pressable
                 {...ws("w-mbtn")}
-                accessibilityLabel="打开连接与采集设置"
+                accessibilityLabel="打开账号与采集设置"
                 accessibilityRole="button"
                 onPress={onOpenSettings}
                 style={({ pressed }) => [styles.toolbarButton, pressed && styles.buttonPressed, webPointer]}
@@ -721,7 +718,7 @@ export function ContentWorkspace({
         ) : null}
 
         <CommentChatContext.Provider value={selfUid && !platformActive ? { selfUid, connection: commentsConnection ?? null, open: openCommentChat } : null}>
-        {activeView === "allFeed" ? allFeed : biliActive ? bilibiliViews?.[activeView] : ksActive ? kuaishouViews?.[activeView] : activeView === "heybox" ? heybox : activeView === "catalog" ? catalog : activeView === "topics" ? topics : activeView === "platformAccounts" ? platformAccounts : activeView === "douyinKnowledge" ? douyinKnowledge : activeView === "sources" ? sources : activeView === "feed" ? feed : activeView === "explore" ? explore : activeView === "creator" ? creator : activeView === "assistant" ? assistant : activeView === "knowledge" ? knowledge : activeView === "chat" ? (
+        {activeView === "allFeed" ? allFeed : biliActive ? bilibiliViews?.[activeView] : ksActive ? kuaishouViews?.[activeView] : activeView === "heybox" ? heybox : activeView === "catalog" ? catalog : activeView === "topics" ? topics : activeView === "douyinKnowledge" ? douyinKnowledge : activeView === "sources" ? sources : activeView === "feed" ? feed : activeView === "explore" ? explore : activeView === "creator" ? creator : activeView === "assistant" ? assistant : activeView === "knowledge" ? knowledge : activeView === "chat" ? (
           <ChatWorkspace
             key={selfUid}
             recipient={commentChat?.selfUid === selfUid ? commentChat : null}
@@ -1712,7 +1709,7 @@ function RecordsGallery({
         <View {...fx({ motion: "rise" })} style={styles.emptyState}>
           <View {...ws("w-emptyicon")} style={styles.emptyIcon}><Play color={color.cyan} fill={color.cyan} size={24} /></View>
           <Text {...ws("w-emptytitle")} style={styles.emptyTitle}>{label}还没有内容</Text>
-          <Text style={styles.emptyDetail}>返回连接与采集页面读取本地记录。</Text>
+          <Text style={styles.emptyDetail}>返回账号与采集页面读取本地记录。</Text>
           <Pressable
             {...ws("btn-solid")}
             accessibilityRole="button"
@@ -1720,7 +1717,7 @@ function RecordsGallery({
             style={({ pressed }) => [styles.emptyButton, pressed && styles.buttonPressed, webPointer]}
           >
             <Plug color={color.black} size={18} />
-            <Text style={styles.emptyButtonText}>连接与采集</Text>
+            <Text style={styles.emptyButtonText}>账号与采集</Text>
           </Pressable>
         </View>
       )}
@@ -2434,7 +2431,7 @@ function formatHighlightDetail(item: AnnualContentRef): string {
   return parts.join(" · ") || "时间与辅助字段不可确定";
 }
 
-// 矮窗口（如 900×612）里导航项 + 活跃环放不下：让这一段自己滚，别压到底部的设置 / 重看 / 连接与采集。
+// 矮窗口（如 900×612）里导航项 + 活跃环放不下：让这一段自己滚，别压到底部的设置 / 重看 / 账号与采集。
 // 横向必须 hidden：收起态文字只是透明、仍占宽度，auto 会让整列图标能被横着滚走。没滚到底时底边渐隐（motionCss 的 data-sidenav）
 const sidebarScroll = (Platform.OS === "web" ? { overflowY: "auto", overflowX: "hidden", scrollbarWidth: "none" } : {}) as ViewStyle;
 const SIDENAV: object = Platform.OS === "web" ? { dataSet: { sidenav: "1" } } : {};
