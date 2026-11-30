@@ -64,10 +64,11 @@ describe("desktop static server", () => {
     // 保持本机图片隔离，仅放行同源年志和 B 站官方播放器的嵌入。
     expect(directives.find(([name]) => name === "img-src")).toEqual(["img-src", "'self'", "data:", "https:"]);
     expect(directives.find(([name]) => name === "frame-src")).toEqual(["frame-src", "'self'", "https://player.bilibili.com"]);
-    // HLS 播放器以 XHR 读取两站的直播清单和分片。
+    // HLS 播放器以 XHR 读取各站的直播清单和分片。
     expect(directives.find(([name]) => name === "connect-src")).toEqual([
       "connect-src", "'self'", "http://127.0.0.1:*", "http://localhost:*", "https://douyincdn.com", "https://*.douyincdn.com", "https://zhangyukwiver.github.io",
       "https://*.bilivideo.com", "https://*.bilivideo.cn",
+      "https://*.kwaicdn.com", "https://*.kwimgs.com", "https://*.gifshow.com", "https://*.yximgs.com", "https://*.kuaishou.com",
     ]);
     expect(directives.find(([name]) => name === "script-src")).not.toContain("blob:");
   });

@@ -164,7 +164,13 @@ export function createBilibiliRoutes({ dataDirectory, accountRegistry = null, co
       const expectedMid = registryAccount?.uid ?? snapshotStatus?.account?.mid ?? null;
 
       if (method === "GET" && route === "/") return { status: 200, body: await service.status(accountId) };
-      if (method === "POST" && route === "/login") return { status: 202, body: { job: service.startLogin(accountId, { expectedMid }) } };
+      if (method === "POST" && route === "/login") {
+        const interactive = body?.interactive === true;
+        if (interactive || body?.replace === true) {
+          await service.cancelActiveLogin(accountId);
+        }
+        return { status: 202, body: { job: service.startLogin(accountId, { expectedMid, interactive }) } };
+      }
       if (method === "POST" && route === "/sync") return { status: 202, body: { job: service.startSync(accountId, { lists: body?.lists, expectedMid }) } };
       if (method === "POST" && route === "/cancel") return { status: 200, body: { ok: service.cancel(body?.jobId, accountId) } };
       if (method === "POST" && route === "/logout") return { status: 200, body: await service.logout(accountId) };

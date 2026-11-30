@@ -40,6 +40,7 @@ import { UsageAutoConnect, discoverUsageBrowser } from "./usageAutoConnect.mjs";
 import { BrowserUsageMonitor, connectBrowserUsage } from "./browserUsage.mjs";
 import { createXiaohongshu, errorCause, XIAOHONGSHU_LISTS, XIAOHONGSHU_READS } from "./xiaohongshu.mjs";
 import { createBilibiliRoutes } from "./bilibiliRoutes.mjs";
+import { createKuaishouRoutes } from "./kuaishouRoutes.mjs";
 import { createHeybox } from "./heybox.mjs";
 import { ContentLibraryStore } from "./contentLibrary.mjs";
 import { createContentLibraryRoutes, isContentLibraryPath } from "./contentLibraryRoutes.mjs";
@@ -305,6 +306,8 @@ export async function startCollectorServer({
   heyboxFetch,
   bilibiliContext,
   bilibiliEnabled = process.env.DY_BILIBILI_ENABLED !== "0",
+  kuaishouOptions = {},
+  kuaishouEnabled = process.env.DY_KUAISHOU_ENABLED !== "0",
   // 抖音桌面端的数据目录和登录态读取可替换，测试里用假的客户端目录
   desktopDirectory = desktopDataDirectory(),
   // 抖音电脑客户端有 Windows 和 Mac 版，别的系统上不列出这一项
@@ -397,6 +400,13 @@ export async function startCollectorServer({
     bilibiliAccountLoad = null;
     throw error;
   });
+  const kuaishouAccountRoot = path.join(dataDirectory, "kuaishou");
+  const kuaishouAccounts = new PlatformAccountRegistry(kuaishouAccountRoot, "kuaishou");
+  let kuaishouAccountLoad;
+  const loadKuaishouAccounts = () => kuaishouAccountLoad ??= kuaishouAccounts.load().catch(error => {
+    kuaishouAccountLoad = null;
+    throw error;
+  });
   const contentLibrary = new ContentLibraryStore(dataDirectory, { analysisRoot: path.join(dataDirectory, "video-analysis") });
   let contentLibraryRefresh = null;
   let contentLibrarySourceSignature = "";
@@ -433,6 +443,38 @@ export async function startCollectorServer({
     }
     return snapshots;
   };
+  const listKuaishouSourceCandidates = async () => {
+    if (!kuaishouEnabled) return [];
+    await loadKuaishouAccounts();
+    return kuaishouAccounts.list().accounts.map(account => {
+      const directory = kuaishouAccounts.directory(account);
+      return { accountId: account.id, directory, file: path.join(directory, "snapshot.json") };
+    });
+  };
+  const readKuaishouSnapshots = async (candidates) => {
+    candidates ??= await listKuaishouSourceCandidates();
+    const snapshots = [];
+    for (const candidate of candidates) {
+      const snapshot = await readFile(candidate.file, "utf8").then(value => JSON.parse(value)).catch(() => null);
+      if (!snapshot || snapshot.platform !== "kuaishou") continue;
+      if (snapshot.account?.accountId && snapshot.account.accountId !== candidate.accountId) continue;
+      const accountId = candidate.accountId;
+      const items = Array.isArray(snapshot.items) ? snapshot.items : [];
+      snapshots.push({
+        platform: "kuaishou", accountId, accountName: snapshot.account?.nickname ?? null,
+        updatedAt: snapshot.fetchedAt ?? null,
+        records: { lists: {
+          likes: items.filter(item => item?.sources?.includes("likes")),
+          favorites: items.filter(item => item?.sources?.includes("favorites")),
+          history: items.filter(item => item?.sources?.includes("history")),
+          saved: items.filter(item => item?.sources?.includes("manual") || item?.savedAt),
+        } },
+        accountDirectory: candidate.directory,
+        sourceFiles: [candidate.file],
+      });
+    }
+    return snapshots;
+  };
   const bilibiliRoutes = createBilibiliRoutes({
     dataDirectory: bilibiliAccountRoot,
     accountRegistry: bilibiliAccounts,
@@ -440,8 +482,20 @@ export async function startCollectorServer({
     enabled: () => bilibiliEnabled,
     openContext: bilibiliContext,
   });
+  const kuaishouRoutes = createKuaishouRoutes({
+    dataDirectory: kuaishouAccountRoot,
+    accountRegistry: kuaishouAccounts,
+    contentLibrary,
+    enabled: () => kuaishouEnabled,
+    kuaishouOptions,
+  });
   const listContentLibrarySources = async () => {
-    const sources = [{ file: path.join(dataDirectory, "accounts.json") }, { file: path.join(dataDirectory, "xiaohongshu", "accounts.json") }, { file: path.join(bilibiliAccountRoot, "accounts.json") }];
+    const sources = [
+      { file: path.join(dataDirectory, "accounts.json") },
+      { file: path.join(dataDirectory, "xiaohongshu", "accounts.json") },
+      { file: path.join(bilibiliAccountRoot, "accounts.json") },
+      { file: path.join(kuaishouAccountRoot, "accounts.json") },
+    ];
     for (const listed of accounts.list().accounts) {
       const account = accounts.get(listed.id);
       if (!account) continue;
@@ -455,6 +509,7 @@ export async function startCollectorServer({
       sources.push({ platform: "xiaohongshu", accountId: account.id, file: path.join(directory, "latest.json"), identityFile: path.join(directory, "account.json") });
     }
     for (const candidate of await listBilibiliSourceCandidates()) sources.push({ platform: "bilibili", accountId: candidate.accountId, file: candidate.file });
+    for (const candidate of await listKuaishouSourceCandidates()) sources.push({ platform: "kuaishou", accountId: candidate.accountId, file: candidate.file });
     sources.push(...await heybox.sourceFiles());
     return sources;
   };
@@ -500,6 +555,7 @@ export async function startCollectorServer({
       snapshots.push({ platform: "xiaohongshu", accountId: account.id, accountName: account.nickname, updatedAt: latest?.exported_at ?? null, records: latest ?? { lists: {} }, accountDirectory: directory, sourceFiles: [path.join(directory, "latest.json"), path.join(directory, "account.json")] });
     }
     snapshots.push(...await readBilibiliSnapshots());
+    snapshots.push(...await readKuaishouSnapshots());
     for (const { account, fetchedAt, history, favorites } of await heybox.snapshots()) {
       snapshots.push({ platform: "heybox", accountId: account.id, accountName: account.name, updatedAt: fetchedAt, records: { lists: { history, favorites } } });
     }
@@ -521,6 +577,7 @@ export async function startCollectorServer({
     async resolveAccount(platform, id) {
       if (platform === "douyin") return accounts.get(id);
       if (platform === "bilibili" && bilibiliEnabled) { await loadBilibiliAccounts(); return bilibiliAccounts.get(id); }
+      if (platform === "kuaishou" && kuaishouEnabled) { await loadKuaishouAccounts(); return kuaishouAccounts.get(id); }
       if (platform === "xiaohongshu") return (await xiaohongshu.accounts()).accounts.find(account => account.id === id);
       return null;
     },
@@ -667,7 +724,7 @@ export async function startCollectorServer({
   };
 
   const platformBusyError = message => Object.assign(new Error(message), { code: "collector_busy", status: 409 });
-  const platformAccountNotFound = platform => Object.assign(new Error(`没有这个${platform === "douyin" ? "抖音" : platform === "xiaohongshu" ? "小红书" : "B 站"}账号。`), { code: "account_not_found", status: 404 });
+  const platformAccountNotFound = platform => Object.assign(new Error(`没有这个${platform === "douyin" ? "抖音" : platform === "xiaohongshu" ? "小红书" : platform === "kuaishou" ? "快手" : "B 站"}账号。`), { code: "account_not_found", status: 404 });
 
   const platformAccountsOf = async platform => {
     if (platform === "douyin") {
@@ -676,6 +733,7 @@ export async function startCollectorServer({
     }
     if (platform === "xiaohongshu") return xiaohongshu.accounts();
     if (platform === "bilibili") return bilibiliAccounts.list();
+    if (platform === "kuaishou") return kuaishouAccounts.list();
     throw Object.assign(new Error("这个平台还没有接入账号管理。"), { code: "platform_not_supported", status: 404 });
   };
 
@@ -704,6 +762,9 @@ export async function startCollectorServer({
     if (platform === "bilibili") {
       return bilibiliRoutes.service.busy(id) ? "这个账号仍在 B 站任务中。" : null;
     }
+    if (platform === "kuaishou") {
+      return kuaishouRoutes.service.busy(id) ? "这个账号仍在快手任务中。" : null;
+    }
     return null;
   };
 
@@ -714,6 +775,7 @@ export async function startCollectorServer({
     }
     if (platform === "xiaohongshu") return xiaohongshu.activateAccount(account.id);
     if (platform === "bilibili") return bilibiliAccounts.setActive(account.id);
+    if (platform === "kuaishou") return kuaishouAccounts.setActive(account.id);
     throw Object.assign(new Error("这个平台还没有接入账号管理。"), { code: "platform_not_supported", status: 404 });
   };
 
@@ -721,6 +783,7 @@ export async function startCollectorServer({
     if (platform === "douyin") return accounts.create();
     if (platform === "xiaohongshu") return xiaohongshu.createAccount();
     if (platform === "bilibili") return bilibiliAccounts.create();
+    if (platform === "kuaishou") return kuaishouAccounts.create();
     throw Object.assign(new Error("这个平台还没有接入账号管理。"), { code: "platform_not_supported", status: 404 });
   };
 
@@ -750,6 +813,7 @@ export async function startCollectorServer({
             if (platform === "douyin") await accounts.remove(replacement.account.id).catch(() => undefined);
             else if (platform === "xiaohongshu") await xiaohongshu.removeAccount(replacement.account.id).catch(() => undefined);
             else if (platform === "bilibili") await bilibiliAccounts.remove(replacement.account.id).catch(() => undefined);
+            else if (platform === "kuaishou") await kuaishouAccounts.remove(replacement.account.id).catch(() => undefined);
           }
           throw error;
         }
@@ -763,6 +827,7 @@ export async function startCollectorServer({
       if (platform === "douyin") await accounts.remove(id);
       else if (platform === "xiaohongshu") await xiaohongshu.removeAccount(id);
       else if (platform === "bilibili") await bilibiliAccounts.remove(id);
+      else if (platform === "kuaishou") { await kuaishouRoutes.service.closeAccount(id); await kuaishouAccounts.remove(id); }
       else throw Object.assign(new Error("这个平台还没有接入账号管理。"), { code: "platform_not_supported", status: 404 });
       if (directory) folderStores.delete(directory);
       return platformAccountsOf(platform);
@@ -966,6 +1031,41 @@ export async function startCollectorServer({
       return;
     }
 
+    if (kuaishouRoutes.matches(url.pathname)) {
+      const controller = new AbortController();
+      const abort = () => controller.abort();
+      response.once("close", abort);
+      try {
+        if (kuaishouEnabled) await loadKuaishouAccounts();
+        const bodyLimit = url.pathname === "/v1/kuaishou/session" ? 64 * 1024 : 32 * 1024;
+        const body = request.method === "POST" ? await readJsonBody(request, bodyLimit) : null;
+        const reply = await kuaishouRoutes.handle({
+          method: request.method,
+          pathname: url.pathname,
+          searchParams: url.searchParams,
+          body,
+          loopback: isLoopbackAddress(request.socket.remoteAddress ?? ""),
+          signal: controller.signal,
+          accountChanging: Boolean(accountWork),
+        });
+        if (controller.signal.aborted) return;
+        if (reply?.file) {
+          await sendVideoFile(response, reply.file.filePath, reply.file.fileName);
+        } else if (reply) {
+          sendJson(response, reply.status, reply.body);
+        } else {
+          sendJson(response, 404, { error: "not_found" });
+        }
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        const malformed = error instanceof SyntaxError || error?.message === "body_too_large";
+        sendJson(response, malformed ? 400 : 500, { error: malformed ? "invalid_request" : "kuaishou_failed", message: malformed ? "请求格式无效。" : "快手操作失败，请稍后重试。" });
+      } finally {
+        response.off("close", abort);
+      }
+      return;
+    }
+
     const platformAccountMatch = url.pathname.match(/^\/v1\/platform-accounts(?:\/([^/]+)(?:\/([^/]+)(\/activate|\/logout|\/impact)?)?)?$/u);
     if (platformAccountMatch) {
       const listing = request.method === "GET" && !platformAccountMatch[2];
@@ -976,6 +1076,7 @@ export async function startCollectorServer({
       try {
         const platform = platformAccountMatch[1];
         if (bilibiliEnabled && (!platform || platform === "bilibili")) await loadBilibiliAccounts();
+        if (kuaishouEnabled && (!platform || platform === "kuaishou")) await loadKuaishouAccounts();
         const id = platformAccountMatch[2];
         const suffix = platformAccountMatch[3];
         if (accountWork && (request.method !== "GET" || suffix === "/impact")) throw platformBusyError("上一个账号操作还没做完，请稍等。");
@@ -990,14 +1091,19 @@ export async function startCollectorServer({
         const bilibiliAccountList = () => bilibiliEnabled
           ? bilibiliAccounts.list()
           : { platform: "bilibili", activeId: null, accounts: [] };
+        const kuaishouAccountList = () => kuaishouEnabled
+          ? kuaishouAccounts.list()
+          : { platform: "kuaishou", activeId: null, accounts: [] };
         if (request.method === "GET" && !platform) {
           sendJson(response, 200, {
             platforms: {
               douyin: douyinAccounts(),
               xiaohongshu: await xiaohongshu.accounts(),
               bilibili: bilibiliAccountList(),
+              kuaishou: kuaishouAccountList(),
             },
             bilibiliEnabled: Boolean(bilibiliEnabled),
+            kuaishouEnabled: Boolean(kuaishouEnabled),
             heyboxEnabled: true,
           });
         } else if (!platform) {
@@ -1080,6 +1186,28 @@ export async function startCollectorServer({
           sendJson(response, 200, await contentLibrary.accountImpact(id, platform));
         } else if (platform === "bilibili" && request.method === "DELETE" && id && !suffix) {
           sendJson(response, 200, await removePlatformAccount("bilibili", id));
+        } else if (platform === "kuaishou" && !kuaishouEnabled) {
+          sendJson(response, 404, { error: "kuaishou_not_released", message: "这台采集器已关闭快手接入。" });
+        } else if (platform === "kuaishou" && request.method === "GET" && !id) {
+          sendJson(response, 200, kuaishouAccountList());
+        } else if (platform === "kuaishou" && request.method === "POST" && !id) {
+          const account = await kuaishouAccounts.create();
+          sendJson(response, 201, { ...kuaishouAccountList(), account });
+        } else if (platform === "kuaishou" && request.method === "POST" && id && suffix === "/activate") {
+          await kuaishouAccounts.setActive(id);
+          sendJson(response, 200, kuaishouAccountList());
+        } else if (platform === "kuaishou" && request.method === "POST" && id && suffix === "/logout") {
+          await kuaishouRoutes.service.logout(id);
+          sendJson(response, 200, kuaishouAccountList());
+        } else if (platform === "kuaishou" && request.method === "PATCH" && id && !suffix) {
+          const body = await readJsonBody(request);
+          await kuaishouAccounts.update(id, { note: body?.note });
+          sendJson(response, 200, kuaishouAccountList());
+        } else if (platform === "kuaishou" && request.method === "GET" && id && suffix === "/impact") {
+          await refreshContentLibrary({ force: true });
+          sendJson(response, 200, await contentLibrary.accountImpact(id, platform));
+        } else if (platform === "kuaishou" && request.method === "DELETE" && id && !suffix) {
+          sendJson(response, 200, await removePlatformAccount("kuaishou", id));
         } else {
           sendJson(response, 404, { error: "platform_not_supported", message: "这个平台还没有接入账号管理。" });
         }
@@ -1975,7 +2103,7 @@ export async function startCollectorServer({
     const background = [...backgroundSyncs.values()];
     backgroundSyncs.clear();
     await Promise.allSettled(background.map(entry => entry.closing ?? entry.runtime.shutdown()));
-    await Promise.allSettled([xiaohongshu.cancel(), heybox.cancel(), bilibiliRoutes.service.close()]);
+    await Promise.allSettled([xiaohongshu.cancel(), heybox.cancel(), bilibiliRoutes.service.close(), kuaishouRoutes.service.close()]);
     browserLoginController?.abort();
     await usageAutoConnect.close();
     await usageBrowser.stop().catch(() => {});

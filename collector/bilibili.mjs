@@ -144,6 +144,16 @@ function defaultAccountDirectory(dataDirectory, accountId) {
   return accountId === "default" ? platformRoot : path.join(platformRoot, "accounts", safeId(accountId));
 }
 
+function defaultBrowserUserAgent() {
+  if (process.platform === "win32") {
+    return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36";
+  }
+  if (process.platform === "linux") {
+    return "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36";
+  }
+  return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36";
+}
+
 async function launchContext(directory, { interactive = false } = {}) {
   await mkdir(directory, { recursive: true, mode: 0o700 });
   for (const channel of ["chrome", "msedge"]) {
@@ -153,12 +163,80 @@ async function launchContext(directory, { interactive = false } = {}) {
         headless: !interactive,
         viewport: { width: 1280, height: 800 },
         locale: "zh-CN",
+        ...(interactive ? {} : {
+          userAgent: defaultBrowserUserAgent(),
+          args: ["--disable-blink-features=AutomationControlled"],
+        }),
       });
     } catch {
       // Try the next locally installed browser channel.
     }
   }
   throw new BrowserConnectionError("bilibili_browser_unavailable", "没有找到可用的 Chrome 或 Edge。B 站读取需要本机浏览器。", 503);
+}
+
+/**
+ * 从 B 站登录页（passport.bilibili.com/login）实时读取二维码 data URL 与扫码状态。
+ * 若二维码已过期则自动点击页面内的刷新遮罩；在测试 stub 页面上安全返回 null。
+ */
+export async function readBilibiliLoginQr(page) {
+  if (!page || typeof page.evaluate !== "function") return null;
+  try {
+    const result = await page.evaluate(() => {
+      if (typeof document === "undefined") return null;
+      const box = document.querySelector(".login-scan__qrcode, .login-scan-box, .qrcode-login, [class*='login-scan']");
+      const scope = box || document;
+      const textContent = String(scope.textContent || "").replace(/\s+/gu, " ").trim();
+      const expired = /失效|过期|点击刷新|重新获取/u.test(textContent);
+      if (expired) {
+        const clickable = [...scope.querySelectorAll("button, a, div, span")].find(el => {
+          const t = String(el.textContent || "").trim();
+          const rect = el.getBoundingClientRect();
+          return rect.width > 12 && rect.height > 12 && /刷新|重试|失效|重新/u.test(t);
+        });
+        if (clickable) clickable.click();
+        return { qr: null, hint: "二维码已过期，正在自动刷新…", expired: true, scanned: false };
+      }
+
+      const scanned = /扫描成功|已扫描|请在手机|手机.*确认/u.test(textContent);
+      let qr = null;
+      const candidates = [
+        ...scope.querySelectorAll("img[alt='Scan me!'], .login-scan__qrcode img, img[src^='data:image/']"),
+      ];
+      for (const img of candidates) {
+        const src = typeof img.src === "string" ? img.src : "";
+        if (!src.startsWith("data:image/")) continue;
+        const rect = img.getBoundingClientRect();
+        const w = rect.width || img.naturalWidth || 0;
+        const h = rect.height || img.naturalHeight || 0;
+        if (w >= 90 && h >= 90 && Math.abs(w - h) <= 20) {
+          qr = src;
+          break;
+        }
+      }
+      if (!qr) {
+        const canvas = scope.querySelector(".login-scan__qrcode canvas, canvas");
+        if (canvas && canvas.width >= 90 && canvas.height >= 90 && Math.abs(canvas.width - canvas.height) <= 20) {
+          try {
+            const url = canvas.toDataURL("image/png");
+            if (url.startsWith("data:image/")) qr = url;
+          } catch { /* ignore tainted canvas */ }
+        }
+      }
+      if (!qr && !scanned) return null;
+      return {
+        qr,
+        hint: scanned ? "已扫码，请在哔哩哔哩 App 中确认登录。" : "打开哔哩哔哩 App，点扫一扫并在手机上确认。",
+        expired: false,
+        scanned,
+      };
+    });
+    if (!result || typeof result !== "object") return null;
+    if (result.qr && (typeof result.qr !== "string" || !result.qr.startsWith("data:image/"))) return null;
+    return result;
+  } catch {
+    return null;
+  }
 }
 
 async function readJson(file) {
@@ -377,21 +455,40 @@ export function createBilibili({ dataDirectory, resolveAccountDirectory = (id) =
   async function status(accountId = "default") {
     const snapshot = await readSnapshot(accountId);
     const job = [...jobs.values()].filter(value => value.accountId === safeId(accountId)).sort((left, right) => right.startedAt.localeCompare(left.startedAt))[0] ?? null;
-    return { account: snapshot?.account ?? null, snapshot, job };
+    return { account: snapshot?.account ?? null, snapshot, job: job ? { ...job } : null };
   }
 
-  function start(accountId, type, task) {
+  function start(accountId, type, task, initial = {}) {
     const id = randomUUID();
     const key = safeId(accountId || "default");
     const current = activeJob(key);
     if (current) throw new BilibiliError("bilibili_busy", "B 站上一个操作还没结束，请稍等。", 409);
     const controller = new AbortController();
-    const job = { id, accountId: key, type, state: type === "login" ? "login" : "starting", message: type === "login" ? "请在打开的 B 站窗口中登录。" : "正在读取 B 站…", error: null, startedAt: new Date().toISOString(), finishedAt: null };
+    const job = {
+      id,
+      accountId: key,
+      type,
+      state: type === "login" ? "starting" : "starting",
+      message: type === "login"
+        ? (initial.interactive ? "请在打开的 B 站窗口中完成登录。" : "正在获取 B 站登录二维码…")
+        : "正在读取 B 站…",
+      qr: null,
+      qrHint: "",
+      interactive: Boolean(initial.interactive),
+      error: null,
+      startedAt: new Date().toISOString(),
+      finishedAt: null,
+    };
     jobs.set(id, job);
     Object.defineProperty(job, "controller", { value: controller, enumerable: false });
-    const completion = Promise.resolve().then(() => task(controller.signal)).then(() => {
-      job.state = "done"; job.message = type === "login" ? "B 站登录成功。" : "B 站同步完成。";
+    const completion = Promise.resolve().then(() => task(controller.signal, job)).then(() => {
+      job.qr = null;
+      job.qrHint = "";
+      job.state = "done";
+      job.message = type === "login" ? "B 站登录成功。" : "B 站同步完成。";
     }, error => {
+      job.qr = null;
+      job.qrHint = "";
       job.state = controller.signal.aborted ? "cancelled" : "failed";
       job.message = error instanceof Error ? error.message : "B 站操作失败。";
       job.error = error?.code ?? "bilibili_failed";
@@ -401,17 +498,58 @@ export function createBilibili({ dataDirectory, resolveAccountDirectory = (id) =
     return { ...job };
   }
 
-  function startLogin(accountId = "default", { expectedMid = null } = {}) {
-    return start(accountId, "login", signal => queued(accountId, async () => {
+  function startLogin(accountId = "default", { expectedMid = null, interactive = false, pollIntervalMs = 900 } = {}) {
+    return start(accountId, "login", (signal, job) => queued(accountId, async () => {
       signal.throwIfAborted();
       const directory = directoryFor(accountId);
-      const context = await openContext(profileDirectory(directory), { interactive: true });
+      const context = await openContext(profileDirectory(directory), { interactive: Boolean(interactive) });
+      let closing;
+      const close = () => { closing ??= context.close().catch(() => undefined); return closing; };
+      signal.addEventListener("abort", close, { once: true });
       try {
-        const page = await ensurePage(context, "https://passport.bilibili.com/login");
+        const page = await ensurePage(context, "https://passport.bilibili.com/login").catch(async (err) => {
+          signal.throwIfAborted();
+          const existing = context.pages?.()?.[0];
+          if (existing && !(typeof existing.isClosed === "function" && existing.isClosed())) return existing;
+          throw err;
+        });
+        job.state = "login";
+        if (interactive) {
+          job.message = "已在窗口中打开 B 站登录页，完成登录后这里会自动更新。";
+        }
+        const readLoginNav = async () => {
+          if (typeof context.request?.fetch === "function") {
+            try {
+              const res = await context.request.fetch(`${API_ORIGIN}/x/web-interface/nav`, {
+                method: "GET",
+                headers: { Accept: "application/json", Referer: `${BILIBILI_ORIGIN}/` },
+                maxRedirects: 0,
+                maxRetries: 0,
+              });
+              const body = await res.json().catch(() => null);
+              await res.dispose?.().catch(() => undefined);
+              if (body && typeof body === "object") return body;
+            } catch {
+              // 导航或短暂网络波动时继续回退或等待下一轮轮询
+            }
+          }
+          try {
+            return await page.evaluate(async target => {
+              const res = await fetch(target, { credentials: "include" });
+              return res.json().catch(() => null);
+            }, `${API_ORIGIN}/x/web-interface/nav`);
+          } catch {
+            // 页面在跳转（例如扫码确认后从 passport 跳回主站）时执行上下文会重建，忽略并等待下一轮检查
+            return null;
+          }
+        };
         const deadline = Date.now() + 5 * 60_000;
         while (Date.now() < deadline) {
           signal.throwIfAborted();
-          const response = await page.evaluate(async target => { const res = await fetch(target, { credentials: "include" }); return res.json().catch(() => null); }, `${API_ORIGIN}/x/web-interface/nav`);
+          if (typeof page.isClosed === "function" && page.isClosed()) {
+            throw new BilibiliError("bilibili_login_cancelled", "B 站登录窗口已关闭，未完成登录。", 409);
+          }
+          const response = await readLoginNav();
           const account = normalizeAccount(response, safeId(accountId));
           if (account?.isLogin === true) {
             const previous = await readSnapshot(accountId);
@@ -424,13 +562,29 @@ export function createBilibili({ dataDirectory, resolveAccountDirectory = (id) =
             await notify(onAccountIdentity, { accountId: safeId(accountId), account });
             return account;
           }
-          await new Promise(resolve => setTimeout(resolve, 1500));
+          if (!interactive) {
+            const qrState = await readBilibiliLoginQr(page);
+            if (qrState) {
+              if (qrState.qr) job.qr = qrState.qr;
+              else if (qrState.expired) job.qr = null;
+              if (qrState.hint) {
+                job.qrHint = qrState.hint;
+                job.message = qrState.hint;
+              }
+            }
+          }
+          await new Promise(resolve => {
+            const timer = setTimeout(resolve, pollIntervalMs);
+            const onAbort = () => { clearTimeout(timer); resolve(); };
+            signal.addEventListener("abort", onAbort, { once: true });
+          });
         }
         throw new BilibiliError("bilibili_login_timeout", "B 站登录等待超时，请完成扫码后重试。", 408);
       } finally {
-        await context.close().catch(() => undefined);
+        signal.removeEventListener("abort", close);
+        await close();
       }
-    }));
+    }), { interactive });
   }
 
   function startSync(accountId = "default", { lists = ["favorites", "history"], expectedMid = null } = {}) {
@@ -563,12 +717,21 @@ export function createBilibili({ dataDirectory, resolveAccountDirectory = (id) =
     await Promise.allSettled([...operations.values()]);
   }
 
+  async function cancelActiveLogin(accountId = "default") {
+    const current = activeJob(accountId);
+    if (!current || current.type !== "login") return false;
+    current.controller?.abort?.();
+    await (current.promise ?? Promise.resolve()).catch(() => undefined);
+    return true;
+  }
+
   return {
     status,
     startLogin,
     startSync,
+    cancelActiveLogin,
     cancel(jobId, accountId = null) {
-      const job = jobs.get(jobId);
+      const job = jobId ? jobs.get(jobId) : activeJob(accountId || "default");
       if (!job) return false;
       if (accountId !== null && job.accountId !== safeId(accountId || "default")) throw new BilibiliError("bilibili_account_mismatch", "不能取消其他 B 站账号的任务。", 409);
       job.controller?.abort?.();

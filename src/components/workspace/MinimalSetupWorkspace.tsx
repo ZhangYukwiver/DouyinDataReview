@@ -42,9 +42,11 @@ import {
 } from "lucide-react-native";
 
 import type { CollectorStatus } from "../../services/localCollector";
+import { accountLabel as platformAccountLabel, type PlatformAccount } from "../../services/contentWorkspace";
 import type { SetupWorkspaceProps } from "./SourceWorkspace";
 import { ReadTypePicker } from "./ReadTypePicker";
 import { FirstScreenLogin, type LoginStartProps } from "./BrowserConnectionPanel";
+import { PlatformQrLoginPanel, type QrLoginPlatform } from "./PlatformQrLoginCard";
 import { ease, fx, useCountUp } from "./motion";
 import {
   activeAccountLabel,
@@ -138,6 +140,13 @@ export function MinimalSetupWorkspace({
   switchingAccount,
   desktopLogin,
   embedded,
+  platformDirectory = null,
+  platformConnection = null,
+  biliEnabled = false,
+  kuaishouEnabled = false,
+  onRefreshPlatforms,
+  platformSyncState,
+  onSyncPlatform,
 }: SetupWorkspaceProps) {
   const windowSize = useWindowDimensions();
   // 嵌在工作台里时旁边还有侧栏：档位按这一页自己量到的大小算
@@ -166,14 +175,136 @@ export function MinimalSetupWorkspace({
   const loggedIn = connected && (credentials === "ready" || credentials === "exporting");
   const [loginOpen, setLoginOpen] = useState(false);
   const [skipLogin, setSkipLogin] = useState(false);
+  const [platformLoginModal, setPlatformLoginModal] = useState<{
+    platform: QrLoginPlatform;
+    accountId: string;
+    loggedIn: boolean;
+    accountName: string | null;
+  } | null>(null);
   const showLogin = Boolean(desktopLogin) && !setup.fromArchive && (loginOpen || (loginNeeded && !skipLogin));
+  const accountName = activeAccountLabel(connected, status, accounts);
+
+  const activePlatformAccount = (key: "bilibili" | "kuaishou"): PlatformAccount | null => {
+    const group = platformDirectory?.[key];
+    if (!group?.accounts.length) return null;
+    return group.accounts.find((item) => item.id === group.activeId) ?? group.accounts[0] ?? null;
+  };
+  const biliAccount = biliEnabled ? activePlatformAccount("bilibili") : null;
+  const ksAccount = kuaishouEnabled ? activePlatformAccount("kuaishou") : null;
+  const douyinAvatar = status?.account?.avatar ?? platformDirectory?.douyin?.accounts.find((item) => item.id === (status?.account?.id ?? platformDirectory.douyin.activeId))?.avatar ?? null;
+
+  const platformRows = useMemo(() => {
+    const rows: Array<{
+      key: "douyin" | "bilibili" | "kuaishou";
+      tag: string;
+      name: string;
+      avatar: string | null;
+      loggedIn: boolean;
+      statusText: string;
+      actionLabel: string;
+      disabled: boolean;
+      syncing?: boolean;
+      onSync?: () => void;
+      testID: string;
+      onPress: () => void;
+    }> = [
+      {
+        key: "douyin",
+        tag: "抖音",
+        name: loggedIn ? accountName : "未登录",
+        avatar: douyinAvatar,
+        loggedIn,
+        statusText: loggedIn ? "已登录，可以读取" : "扫码后才能读新记录",
+        actionLabel: loggedIn ? "重新扫码" : "扫码登录",
+        disabled: switchingAccount,
+        testID: "account-login",
+        onPress: () => {
+          if (desktopLogin) setLoginOpen(true);
+          else onOpenPreferences("account");
+        },
+      },
+    ];
+    if (biliEnabled) {
+      const biliOn = Boolean(biliAccount?.loggedIn);
+      const biliName = biliOn && biliAccount ? platformAccountLabel(biliAccount) : "未登录";
+      const biliSync = platformSyncState?.bilibili;
+      rows.push({
+        key: "bilibili",
+        tag: "B 站",
+        name: biliName,
+        avatar: biliAccount?.avatar ?? null,
+        loggedIn: biliOn,
+        statusText: biliSync?.busy
+          ? "正在采集 B 站记录…"
+          : biliSync?.note
+            ? biliSync.note
+            : biliOn
+              ? (biliAccount?.lastSyncedAt ? `已同步 · ${formatDate(biliAccount.lastSyncedAt)}` : "已登录，点击同步采集")
+              : "扫码登录后可同步收藏和历史",
+        actionLabel: biliOn ? "重新扫码" : "扫码登录",
+        disabled: !platformConnection,
+        syncing: Boolean(biliSync?.busy),
+        onSync: biliOn && onSyncPlatform ? () => onSyncPlatform("bilibili") : undefined,
+        testID: "bilibili-account-login",
+        onPress: () => {
+          if (platformConnection) {
+            setPlatformLoginModal({
+              platform: "bilibili",
+              accountId: biliAccount?.id ?? platformDirectory?.bilibili?.activeId ?? "default",
+              loggedIn: biliOn,
+              accountName: biliOn ? biliName : null,
+            });
+          } else {
+            onOpenPreferences("account");
+          }
+        },
+      });
+    }
+    if (kuaishouEnabled) {
+      const ksOn = Boolean(ksAccount?.loggedIn);
+      const ksName = ksOn && ksAccount ? platformAccountLabel(ksAccount) : "未登录";
+      const ksSync = platformSyncState?.kuaishou;
+      rows.push({
+        key: "kuaishou",
+        tag: "快手",
+        name: ksName,
+        avatar: ksAccount?.avatar ?? null,
+        loggedIn: ksOn,
+        statusText: ksSync?.busy
+          ? "正在采集快手点赞与收藏…"
+          : ksSync?.note
+            ? ksSync.note
+            : ksOn
+              ? (ksAccount?.lastSyncedAt ? `已同步 · ${formatDate(ksAccount.lastSyncedAt)}` : "已登录，点击同步采集")
+              : "扫码登录后可同步个人记录",
+        actionLabel: ksOn ? "重新扫码" : "扫码登录",
+        disabled: !platformConnection,
+        syncing: Boolean(ksSync?.busy),
+        onSync: ksOn && onSyncPlatform ? () => onSyncPlatform("kuaishou") : undefined,
+        testID: "kuaishou-account-login",
+        onPress: () => {
+          if (platformConnection) {
+            setPlatformLoginModal({
+              platform: "kuaishou",
+              accountId: ksAccount?.id ?? platformDirectory?.kuaishou?.activeId ?? "default",
+              loggedIn: ksOn,
+              accountName: ksOn ? ksName : null,
+            });
+          } else {
+            onOpenPreferences("account");
+          }
+        },
+      });
+    }
+    return rows;
+  }, [accountName, biliAccount, biliEnabled, desktopLogin, douyinAvatar, ksAccount, kuaishouEnabled, loggedIn, onOpenPreferences, onSyncPlatform, platformConnection, platformDirectory, platformSyncState, switchingAccount]);
+  const loggedInPlatformCount = platformRows.filter((row) => row.loggedIn).length;
   // 登录（或换号）导入完就回到工作台
   const login = desktopLogin ? { ...desktopLogin, onChange: async (change: Parameters<typeof desktopLogin.onChange>[0]) => { await desktopLogin.onChange(change); setLoginOpen(false); } } : null;
   // 用着导入文件时，下面档案卡的说明已经讲清楚怎么换回采集器，状态提示就不再重复这句；
   // 桌面版没登录时账号卡自己写着「还没登录」，「扫码以后」这句也不要
   const tips = tipNotes({ fromArchive: setup.fromArchive, connected, loginNeeded: setup.loginNeeded || loginNeeded, syncing: setup.syncing, ready: setup.ready, autoSyncEnabled: autoSyncEnabled && setup.videosAllowed, desktop: Boolean(desktopLogin) }, "minimal")
     .filter((tip) => !(tip.key === "tip" && ((archive && setup.fromArchive) || (desktopLogin && (loginNeeded || setup.loginNeeded)))));
-  const accountName = activeAccountLabel(connected, status, accounts);
   const statusMessage = switchingAccount ? (desktopLogin?.loggingIn ? null : "正在切换抖音账号，等旧账号的浏览器关好就换过去。") : status?.message?.trim() || null;
   const [rightSize, onRightLayout] = useSize();
   // 五个按钮一排要 5 × 120；放不下就排两行：读取三个一行、聊天两个一行
@@ -192,9 +323,11 @@ export function MinimalSetupWorkspace({
             <View style={[styles.dot, connected && styles.dotOn]} />
             <Text numberOfLines={1} style={styles.statusText}>{setup.statusLine}</Text>
             {connected ? (
-              <Pressable accessibilityLabel={`抖音账号：${accountName}，在账号管理里切换或添加`} accessibilityRole="button" onPress={() => onOpenPreferences("account")} style={(state) => [styles.account, hovered(state) && styles.accountHover, pointer, ease("background-color", 140)]} testID="account-button">
+              <Pressable accessibilityLabel={`平台账号：已登录 ${loggedInPlatformCount}/${platformRows.length} 个平台，在账号管理里切换或添加`} accessibilityRole="button" onPress={() => onOpenPreferences("account")} style={(state) => [styles.account, hovered(state) && styles.accountHover, pointer, ease("background-color", 140)]} testID="account-button">
                 {switchingAccount ? <View style={[styles.glyph, { width: 14, height: 14 }]}><ActivityIndicator color={color.textMuted} size={14} /></View> : <Glyph icon={UserRound} size={14} tint={color.textMuted} />}
-                <Text numberOfLines={1} style={[styles.accountText, { maxWidth: narrow ? 96 : 160 }]}>{accountName}</Text>
+                <Text numberOfLines={1} style={[styles.accountText, { maxWidth: narrow ? 120 : 210 }]}>
+                  {platformRows.length > 1 ? `已登录 ${loggedInPlatformCount}/${platformRows.length} 平台` : accountName}
+                </Text>
               </Pressable>
             ) : null}
             {hasAppUpdate(appUpdate) ? (
@@ -219,29 +352,99 @@ export function MinimalSetupWorkspace({
           {/* 四张卡排成两行两列：上一行吃掉剩下的高度，下一行两张一样高、上沿对齐 */}
           <View style={[styles.grid, { gap }]}>
             <View style={[styles.gridRow, styles.grow, { gap }]}>
-              {/* 数据从哪来：桌面版是账号卡（扫码在登录页），浏览器版是采集器地址和配对码 */}
+              {/* 数据从哪来：桌面版展示各平台账号（抖音、B 站、快手），浏览器版是采集器地址和配对码 + 已连接后的各平台账号 */}
               <View style={[styles.panel, pad, { width: leftW }]}>
                 {desktopLogin ? <>
-                <PanelHead title="抖音账号" />
-                <View style={styles.accountCard}>
-                  <View style={styles.avatar}><Glyph icon={UserRound} size={18} tint={color.textSecondary} /></View>
-                  <View style={styles.flex}>
-                    <Text numberOfLines={1} style={styles.strong}>{accountName}</Text>
-                    <View style={styles.accountState}>
-                      <View style={[styles.dot, loggedIn && styles.dotOn]} />
-                      <Text numberOfLines={1} style={[styles.meta, styles.flex]}>{!connected ? (busy ? "正在连接本机采集器…" : "本机采集器还没连上") : loggedIn ? "已登录，可以读取" : "还没登录，扫码后才能读新记录"}</Text>
-                    </View>
-                  </View>
+                <View style={styles.panelHeadRow}>
+                  <Text numberOfLines={1} style={styles.panelTitle}>平台账号</Text>
+                  {connected ? <TextLink label="管理账号" onPress={() => onOpenPreferences("account")} testID="setup-manage-accounts" /> : null}
                 </View>
-                {connected
-                  ? <Button disabled={switchingAccount} full icon={QrCode} kind={loggedIn ? "secondary" : "primary"} label={loggedIn ? "重新扫码登录" : "扫码登录"} onPress={() => setLoginOpen(true)} testID="account-login" />
-                  : <Button busy={busy} disabled={busy} full icon={Link2} kind="primary" label="重新连接采集器" onPress={() => void onConnect()} />}
+                {connected ? (
+                  <View style={styles.platformList} testID="setup-platform-accounts">
+                    {platformRows.map((row, index) => (
+                      <View key={row.key} style={[styles.platformRow, index > 0 && styles.platformRowBorder]}>
+                        {row.avatar ? (
+                          <Image source={{ uri: row.avatar }} style={styles.platformAvatarImg} />
+                        ) : (
+                          <View style={styles.platformAvatar}>
+                            <Glyph icon={UserRound} size={15} tint={color.textSecondary} />
+                          </View>
+                        )}
+                        <View style={styles.flex}>
+                          <View style={styles.platformTitleRow}>
+                            <Text style={styles.platformTag}>{row.tag}</Text>
+                            <Text numberOfLines={1} style={[styles.strong, styles.flex]}>{row.name}</Text>
+                          </View>
+                          <View style={styles.accountState}>
+                            <View style={[styles.dot, row.loggedIn && styles.dotOn]} />
+                            <Text numberOfLines={1} style={[styles.meta, styles.flex]}>{row.statusText}</Text>
+                          </View>
+                        </View>
+                        <View style={styles.platformRowActions}>
+                          {row.onSync ? (
+                            <Button
+                              busy={row.syncing}
+                              compact
+                              disabled={row.disabled || row.syncing}
+                              icon={RefreshCw}
+                              kind="secondary"
+                              label={row.syncing ? "采集中" : "采集"}
+                              onPress={row.onSync}
+                              size="small"
+                              testID={`${row.key}-account-sync`}
+                            />
+                          ) : null}
+                          <Button
+                            compact
+                            disabled={row.disabled || row.syncing}
+                            icon={QrCode}
+                            kind={row.loggedIn ? "secondary" : "primary"}
+                            label={row.actionLabel}
+                            onPress={row.onPress}
+                            size="small"
+                            testID={row.testID}
+                          />
+                        </View>
+                      </View>
+                    ))}
+                  </View>
+                ) : (
+                  <>
+                    <View style={styles.accountCard}>
+                      <View style={styles.avatar}><Glyph icon={UserRound} size={18} tint={color.textSecondary} /></View>
+                      <View style={styles.flex}>
+                        <Text numberOfLines={1} style={styles.strong}>本机采集器</Text>
+                        <View style={styles.accountState}>
+                          <View style={styles.dot} />
+                          <Text numberOfLines={1} style={[styles.meta, styles.flex]}>{busy ? "正在连接本机采集器…" : "本机采集器还没连上"}</Text>
+                        </View>
+                      </View>
+                    </View>
+                    <Button busy={busy} disabled={busy} full icon={Link2} kind="primary" label="重新连接采集器" onPress={() => void onConnect()} />
+                  </>
+                )}
                 </> : <>
                 <PanelHead detail={short ? undefined : "本机采集器读取，不经过云端"} title="数据来源" />
                 <Field accessibilityLabel="采集服务地址" autoCapitalize="none" autoCorrect={false} dim={connected} editable={!connected && !busy} inline={short} label="服务地址" onChangeText={onChangeCollectorUrl} placeholder="http://127.0.0.1:4765" value={collectorUrl} />
                 {/* 配对码先挑出数字再截 8 位：粘贴带空格或前缀的也认得出来 */}
                 {!connected ? <Field accessibilityLabel="8 位配对码" editable={!busy} icon={LockKeyhole} inline={short} keyboardType="number-pad" label="配对码" onChangeText={(value) => onChangePairingCode(value.replace(/\D/gu, "").slice(0, 8))} placeholder="连接时自动获取" value={pairingCode} /> : null}
                 <Button busy={busy} disabled={busy} full icon={connected ? Unplug : Link2} kind={connected ? "secondary" : "primary"} label={connected ? "断开连接" : "连接采集器"} onPress={() => void (connected ? onDisconnect() : onConnect())} />
+                {connected ? (
+                  <View style={[styles.platformList, styles.webPlatformList]} testID="setup-platform-accounts">
+                    <View style={styles.webPlatformHead}>
+                      <Text style={styles.label}>平台账号</Text>
+                      <TextLink label="管理账号" onPress={() => onOpenPreferences("account")} testID="setup-manage-accounts" />
+                    </View>
+                    {platformRows.map((row, index) => (
+                      <View key={row.key} style={[styles.platformRow, styles.platformRowCompact, index > 0 && styles.platformRowBorder]}>
+                        <View style={[styles.dot, row.loggedIn && styles.dotOn]} />
+                        <Text style={styles.platformTag}>{row.tag}</Text>
+                        <Text numberOfLines={1} style={[styles.strong, styles.flex]}>{row.name}</Text>
+                        <TextLink disabled={row.disabled} label={row.actionLabel} onPress={row.onPress} testID={row.testID} />
+                      </View>
+                    ))}
+                  </View>
+                ) : null}
                 </>}
                 {/* 状态、报错和提示共用按钮下面这块地方：报错先排，然后是采集器的原话（至少一行），剩下的再放提示 */}
                 <FitSlot style={styles.slotMessages}>{(size) => <Messages error={error} size={size} status={statusMessage} tips={tips} />}</FitSlot>
@@ -315,6 +518,28 @@ export function MinimalSetupWorkspace({
             </View>
           </View>
         </View>
+      ) : null}
+
+      {platformLoginModal && platformConnection ? (
+        <PlatformQrLoginPanel
+          accountId={platformLoginModal.accountId}
+          accountName={platformLoginModal.accountName}
+          autoStart
+          connection={platformConnection}
+          loggedIn={platformLoginModal.loggedIn}
+          onClose={() => {
+            setPlatformLoginModal(null);
+            onRefreshPlatforms?.();
+          }}
+          onSuccess={() => {
+            const target = platformLoginModal.platform;
+            setPlatformLoginModal(null);
+            onRefreshPlatforms?.();
+            onSyncPlatform?.(target);
+          }}
+          platform={platformLoginModal.platform}
+          variant="modal"
+        />
       ) : null}
     </View>
   );
@@ -893,7 +1118,19 @@ const styles = StyleSheet.create({
   panelTight: { padding: 16 },
   panelRoomy: { padding: 24 },
   right: { flex: 1, minWidth: 0 },
-  // 桌面版左上的账号卡
+  // 桌面版左上的平台账号卡
+  panelHeadRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 10 },
+  platformList: { gap: 0 },
+  platformRow: { flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 10 },
+  platformRowActions: { flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 },
+  platformRowCompact: { paddingVertical: 7 },
+  platformRowBorder: { borderTopWidth: 1, borderTopColor: color.borderSoft },
+  platformAvatar: { width: 32, height: 32, borderRadius: 16, alignItems: "center", justifyContent: "center", backgroundColor: color.surfaceMuted, flexShrink: 0 },
+  platformAvatarImg: { width: 32, height: 32, borderRadius: 16, backgroundColor: color.surfaceMuted, flexShrink: 0 },
+  platformTitleRow: { flexDirection: "row", alignItems: "center", gap: 6 },
+  platformTag: { paddingHorizontal: 6, paddingVertical: 1, borderRadius: 4, backgroundColor: color.surfaceMuted, color: color.textSecondary, fontSize: 11, lineHeight: 16, fontWeight: "500", flexShrink: 0 },
+  webPlatformList: { marginTop: 14, paddingTop: 12, borderTopWidth: 1, borderTopColor: color.borderSoft },
+  webPlatformHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 4 },
   accountCard: { flexDirection: "row", alignItems: "center", gap: 12, marginBottom: 14 },
   avatar: { width: 40, height: 40, borderRadius: 20, alignItems: "center", justifyContent: "center", backgroundColor: color.surfaceMuted },
   accountState: { flexDirection: "row", alignItems: "center", gap: 6, marginTop: 2 },

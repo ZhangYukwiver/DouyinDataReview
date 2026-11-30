@@ -192,5 +192,72 @@ describe("bilibili sync safety", () => {
       expect((await service.status("default")).snapshot.items.map(item => item.key)).toEqual(cachedKeys);
     } finally { await rm(directory, { recursive: true, force: true }); }
   });
+
+  it("streams in-app login QR codes headlessly by default and completes when logged in", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "bilibili-qr-login-"));
+    let loggedIn = false;
+    let interactiveSeen = null;
+    const qrDataUrl = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC";
+    const page = {
+      isClosed: () => false,
+      goto: async () => {},
+      evaluate: async (_callback, target) => {
+        if (typeof target === "string" && target.includes("/x/web-interface/nav")) {
+          return { code: 0, data: loggedIn ? { isLogin: true, mid: 777, uname: "扫码B站用户" } : { isLogin: false } };
+        }
+        return { qr: qrDataUrl, hint: "打开哔哩哔哩 App，点扫一扫并在手机上确认。", expired: false, scanned: false };
+      },
+    };
+    const context = { pages: () => [page], newPage: async () => page, close: async () => {} };
+    try {
+      const service = createBilibili({
+        dataDirectory: directory,
+        openContext: async (_profile, opts) => { interactiveSeen = opts?.interactive; return context; },
+      });
+      const started = service.startLogin("default", { pollIntervalMs: 25 });
+      expect(started.interactive).toBe(false);
+      let seenQr = null;
+      for (let i = 0; i < 40; i += 1) {
+        const current = await service.status("default");
+        if (current.job?.qr) { seenQr = current.job.qr; break; }
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      expect(interactiveSeen).toBe(false);
+      expect(seenQr).toBe(qrDataUrl);
+      loggedIn = true;
+      const done = await waitForJob(service, "default", started.id);
+      expect(done.job.state).toBe("done");
+      expect(done.job.qr).toBeNull();
+      expect(done.account).toMatchObject({ mid: "777", uname: "扫码B站用户", isLogin: true });
+    } finally { await rm(directory, { recursive: true, force: true }); }
+  });
+
+  it("survives Execution context destroyed errors during Bilibili login navigation redirects", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "bilibili-qr-nav-"));
+    let attempts = 0;
+    const page = {
+      isClosed: () => false,
+      goto: async () => {},
+      evaluate: async (_callback, target) => {
+        if (typeof target === "string" && target.includes("/x/web-interface/nav")) {
+          attempts += 1;
+          if (attempts <= 2) {
+            throw new Error("page.evaluate: Execution context was destroyed, most likely because of a navigation");
+          }
+          return { code: 0, data: { isLogin: true, mid: 888, uname: "跳转后用户" } };
+        }
+        return null;
+      },
+    };
+    const context = { pages: () => [page], newPage: async () => page, close: async () => {} };
+    try {
+      const service = createBilibili({ dataDirectory: directory, openContext: async () => context });
+      const started = service.startLogin("default", { pollIntervalMs: 15 });
+      const done = await waitForJob(service, "default", started.id);
+      expect(done.job.state).toBe("done");
+      expect(done.account).toMatchObject({ mid: "888", uname: "跳转后用户", isLogin: true });
+      expect(attempts).toBeGreaterThanOrEqual(3);
+    } finally { await rm(directory, { recursive: true, force: true }); }
+  });
 });
 

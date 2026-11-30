@@ -11,12 +11,12 @@ import { workspaceColors as color } from "./workspaceTheme";
 
 type Page = "catalog" | "topics" | "knowledge";
 type Props = { page: Page; connection: ExploreConnection | null; accounts?: PlatformDirectory; onConnect: () => void;
-  onOpen: (url: string) => Promise<void>; onAiSettings: () => void; biliEnabled: boolean; heyboxEnabled: boolean; revision: number; askRequest: number };
+  onOpen: (url: string) => Promise<void>; onAiSettings: () => void; biliEnabled: boolean; kuaishouEnabled?: boolean; heyboxEnabled: boolean; revision: number; askRequest: number };
 const api = "/v1/library";
 const pageSize = 40;
 const allSignals = [{ label: "全部记录", value: "" }, ...Object.entries(signalLabels).map(([value, label]) => ({ value, label }))];
 
-export function CatalogWorkspace({ page, connection, accounts, onConnect, onOpen, onAiSettings, biliEnabled, heyboxEnabled, revision, askRequest }: Props) {
+export function CatalogWorkspace({ page, connection, accounts, onConnect, onOpen, onAiSettings, biliEnabled, kuaishouEnabled = true, heyboxEnabled, revision, askRequest }: Props) {
   const [filter, setFilter] = useState<LibraryFilter>(loadLibraryFilter);
   const [signal, setSignal] = useState("");
   const [text, setText] = useState("");
@@ -73,7 +73,11 @@ export function CatalogWorkspace({ page, connection, accounts, onConnect, onOpen
     finally { setBusy(false); }
   };
   if (!connection) return <ConnectLibrary onConnect={onConnect} />;
-  const platformOptions = libraryPlatforms.filter(p => p === "heybox" ? heyboxEnabled : p !== "bilibili" || biliEnabled || accounts?.bilibili?.accounts.some(a => a.lastSyncedAt));
+  const platformOptions = libraryPlatforms.filter(p =>
+    (p !== "bilibili" || biliEnabled || accounts?.bilibili?.accounts.some(a => a.lastSyncedAt))
+    && (p !== "kuaishou" || kuaishouEnabled || accounts?.kuaishou?.accounts.some(a => a.lastSyncedAt))
+    && (p !== "heybox" || heyboxEnabled),
+  );
   const filteredAccounts = filter.platform && accounts?.[filter.platform]?.accounts;
   const toggleMember = (topic: LibraryTopic, key: string) => mutate(async () => {
     const path = api + "/topics/" + encodeURIComponent(topic.id) + "/items";
