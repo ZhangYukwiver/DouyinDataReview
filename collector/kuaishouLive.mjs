@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import WebSocket from "ws";
 import {
@@ -74,9 +74,8 @@ export function kuaishouLiveRoomIdFrom(value) {
 }
 
 export function generateKuaishouPageId(now = Date.now()) {
-  const bytes = randomBytes(16);
   let prefix = "";
-  for (const byte of bytes) prefix += PAGE_ID_ALPHABET[byte % PAGE_ID_ALPHABET.length];
+  for (let i = 0; i < 16; i += 1) prefix += PAGE_ID_ALPHABET[randomInt(PAGE_ID_ALPHABET.length)];
   return `${prefix}_${now}`;
 }
 
