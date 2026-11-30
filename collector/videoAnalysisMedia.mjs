@@ -86,6 +86,12 @@ function ensurePath(value, name) {
   return resolve(value);
 }
 
+export async function muxVideoTracks(video, audio, output, signal) {
+  const ffmpeg = await resolveTool("ffmpeg");
+  await runTool(ffmpeg, ["-nostdin", "-y", "-loglevel", "error", "-i", video, ...(audio ? ["-i", audio] : []),
+    "-map", "0:v:0", ...(audio ? ["-map", "1:a:0"] : []), "-c", "copy", "-movflags", "+faststart", output], { signal });
+}
+
 export async function inspectVideo(filePath, signal) {
   const inputPath = ensurePath(filePath, "filePath");
   const probe = await resolveTool("ffprobe");

@@ -6,6 +6,9 @@ const LIVE = "https://api.live.bilibili.com";
 const MESSAGE = "https://api.vc.bilibili.com";
 const MEMBER = "https://member.bilibili.com";
 const NAV = "/x/web-interface/nav";
+const BILIBILI_MEDIA_HOSTS = ["bilivideo.com", "bilivideo.cn", "hdslb.com", "mountaintoys.cn"];
+const MEDIA_REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const MAX_MEDIA_REDIRECTS = 8;
 
 export class BilibiliError extends Error {
   constructor(code, message, status = 409) {
@@ -65,6 +68,74 @@ function bvid(value) {
 
 function pageOf(input) {
   return { pn: count(input.page, "页码", 1, 1000), ps: count(input.pageSize, "每页数量", 20, 50) };
+}
+
+function markValue(value) {
+  if (typeof value === "boolean") return value;
+  if (value === 1 || value === "1") return true;
+  if (value === 0 || value === "0") return false;
+  return null;
+}
+
+function hostInList(hostname, suffixes) {
+  const host = String(hostname ?? "").toLocaleLowerCase();
+  return suffixes.some(suffix => host === suffix || host.endsWith(`.${suffix}`));
+}
+
+/** B 站播放接口返回的签名 CDN 地址；edge.mountaintoys.cn 是当前实测的一个边缘域名。 */
+export function isBilibiliMediaUrl(value) {
+  if (typeof value !== "string" || value.length > 8_192) return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && hostInList(url.hostname, BILIBILI_MEDIA_HOSTS)
+      && (!url.port || url.port === "443" || url.port === "4483")
+      && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
+/** Fetch one signed B 站 media response, preserving referer and range semantics without forwarding login cookies. */
+export async function fetchBilibiliMediaStream({ url, bvid, range, signal } = {}) {
+  if (!isBilibiliMediaUrl(url)) throw new BilibiliError("bilibili_invalid_media_url", "B 站播放地址不在允许范围内。", 502);
+  let current = url;
+  for (let hop = 0; ; hop += 1) {
+    signal?.throwIfAborted();
+    let response;
+    try {
+      response = await fetch(current, {
+        redirect: "manual", signal,
+        headers: {
+          Accept: "video/mp4,video/*;q=0.9,*/*;q=0.8",
+          "Accept-Encoding": "identity",
+          Referer: `https://www.bilibili.com/video/${bvid}`,
+          ...(range ? { Range: range } : {}),
+        },
+      });
+    } catch (error) {
+      signal?.throwIfAborted();
+      throw new BilibiliError("bilibili_media_unavailable", "B 站视频流暂时不可用。", 502);
+    }
+    if (MEDIA_REDIRECT_STATUSES.has(response.status)) {
+      const location = response.headers.get("location");
+      await response.body?.cancel().catch(() => undefined);
+      let next = null;
+      if (location) {
+        try { next = new URL(location, current).toString(); } catch { next = null; }
+      }
+      if (!next || !isBilibiliMediaUrl(next) || hop >= MAX_MEDIA_REDIRECTS) {
+        throw new BilibiliError("bilibili_media_redirect_blocked", "B 站视频流重定向到了不受支持的地址。", 502);
+      }
+      current = next;
+      continue;
+    }
+    const resolved = response.url || current;
+    if (!isBilibiliMediaUrl(resolved) || !response.ok || !response.body) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new BilibiliError("bilibili_media_http_error", `B 站视频流返回 HTTP ${response.status}。`, 502);
+    }
+    return response;
+  }
 }
 
 function queryOf(params) {
@@ -204,6 +275,13 @@ function prepareInteraction(input) {
       const like = enabled(input.enabled) ? "1" : "2";
       return ({ post }) => post("/x/web-interface/archive/like", { bvid: video, like });
     }
+    case "collect": {
+      const video = bvid(input.bvid);
+      const add_media = enabled(input.enabled) ? "1" : "0";
+      return async ({ post, videoId }) => post("/x/v3/fav/resource/deal", {
+        rid: await videoId(video), type: "2", add_media, platform: "web",
+      });
+    }
     case "follow": {
       const fid = id(input.mid, "UP 主 UID");
       const act = enabled(input.enabled) ? "1" : "2";
@@ -233,7 +311,7 @@ function prepareInteraction(input) {
       };
     }
     default:
-      throw invalid("action 须为 like、follow、comment 或 message。");
+      throw invalid("action 须为 like、collect、follow、comment 或 message。");
   }
 }
 
@@ -317,11 +395,28 @@ const operations = {
     const page = pageOf(input);
     return async ({ get, videoId }) => get("/x/v2/reply/reply", { type: 1, oid: await videoId(video), root, ...page });
   },
+  "/marks": input => {
+    const video = bvid(input.bvid);
+    return async ({ get, videoId }) => {
+      try {
+        const aid = await videoId(video);
+        const relation = await get("/x/web-interface/archive/relation", { aid, bvid: video });
+        return { like: markValue(relation?.like), collect: markValue(relation?.favorite) };
+      } catch {
+        // A failed read must remain unknown; the player must not infer an
+        // unliked/uncollected state from a missing account response.
+        return { like: null, collect: null };
+      }
+    };
+  },
   "/playback": input => {
     const video = bvid(input.bvid);
     const cid = id(input.cid, "分 P 的 CID");
     const qn = count(input.quality, "清晰度", 80, 127);
-    return ({ get }) => get("/x/player/wbi/playurl", { bvid: video, cid, qn, fnval: 4048, fnver: 0, fourk: 1 }, webSign);
+    const format = choice(input.format ?? "dash", "播放格式", ["progressive", "dash"]);
+    return ({ get }) => get("/x/player/wbi/playurl", {
+      bvid: video, cid, qn, fnval: format === "progressive" ? 0 : 4048, fnver: 0, fourk: 1,
+    }, webSign);
   },
   "/subtitles": input => {
     const video = bvid(input.bvid);

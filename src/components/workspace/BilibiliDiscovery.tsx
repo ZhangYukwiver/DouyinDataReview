@@ -8,10 +8,14 @@ import { contentStyles, SearchField } from "./ContentWorkspaceControls";
 import { Empty, ErrorLine, kit, Loading, Panel, SmallButton, Tabs } from "./CreatorKit";
 import { workspaceColors as color, workspaceRadii as radius } from "./workspaceTheme";
 
+import { LibraryMediaGallery, type GalleryItem } from "./LibraryMediaGallery";
+import { useGalleryPages } from "./useGalleryPages";
+import type { LibraryLayout } from "./LibraryMediaTile";
+
 type Session = { connection: ExploreConnection; accountId: string };
 type Protocol = keyof BilibiliProtocolInputs;
 type BiliRecord = Record<string, unknown>;
-type Video = { bvid: string; title: string; author?: string; cover?: string };
+type Video = { bvid: string; title: string; author?: string; cover?: string; durationSeconds?: number; occurredAt?: string; playCount?: number; progress?: number };
 type Selection = { kind: "video" | "author" | "live"; id: string };
 
 const object = (value: unknown): BiliRecord => typeof value === "object" && value !== null && !Array.isArray(value) ? value as BiliRecord : {};
@@ -26,7 +30,7 @@ const plain = (value: unknown) => typeof value === "string"
 const coverUrl = (value: unknown) => {
   const raw = plain(value);
   if (/^\/\//u.test(raw)) return `https:${raw}`;
-  return /^https:\/\//u.test(raw) ? raw : undefined;
+  return /^https?:\/\//iu.test(raw) ? raw.replace(/^http:/iu, "https:") : undefined;
 };
 
 export function bilibiliVideos(value: unknown): Video[] {
@@ -39,10 +43,25 @@ export function bilibiliVideos(value: unknown): Video[] {
     result.push({
       bvid, title: plain(item.title) || bvid,
       author: plain(object(item.owner).name ?? item.author ?? item.uname) || undefined,
-      cover: coverUrl(item.pic ?? item.cover),
+      cover: coverUrl(item.pic) ?? coverUrl(item.cover),
+      durationSeconds: typeof item.duration === "number" && item.duration > 0 ? item.duration : undefined,
+      occurredAt: timestamp(item.view_at ?? item.pubdate),
+      playCount: typeof object(item.stat).view === "number" ? Number(object(item.stat).view) : undefined,
+      progress: typeof item.progress === "number" ? item.progress : undefined,
     });
   }
   return result;
+}
+
+function timestamp(seconds: unknown) {
+  return typeof seconds === "number" && seconds > 0 && seconds < 4_102_444_800 ? new Date(seconds * 1000).toISOString() : undefined;
+}
+
+function onlineCard(video: Video): GalleryItem {
+  return { id: video.bvid, title: video.title, author: video.author ?? null, url: null, coverUrl: video.cover,
+    occurredAt: video.occurredAt ?? null, mediaType: "video", durationSeconds: video.durationSeconds, stats: { playCount: video.playCount },
+    watchProgress: video.progress != null && video.durationSeconds ? { percent: video.progress < 0 ? 100 : video.progress * 100 / video.durationSeconds } : null,
+    accessibilityLabel: "查看 B 站视频：" + video.title };
 }
 
 export function useBilibiliRead<K extends Protocol>(session: Session, operation: K, input: BilibiliProtocolInputs[K] | null) {
@@ -129,30 +148,6 @@ function SelectedContent({ session, selected, onOpen, onBack, navigation }: { se
       : selected.kind === "author" ? <AuthorProfile key={selected.id} session={session} id={selected.id} onVideo={id => onOpen({ kind: "video", id })} />
         : <BilibiliLivePlayer key={selected.id} session={session} roomId={selected.id} />}
   </View>;
-}
-
-export function BilibiliFeedWorkspace(session: Session) {
-  const [cursor, setCursor] = useState(1);
-  const [selection, setSelection] = useState<Selection[]>([]);
-  const selected = selection.at(-1);
-  const feed = useBilibiliRead(session, "feed", { cursor, pageSize: 20 });
-  const videos = bilibiliVideos(object(feed.result?.value).item);
-  const open = (item: Selection) => setSelection(current => [...current, item]);
-  const openVideo = (id: string) => open({ kind: "video", id });
-  const selectedIndex = selected?.kind === "video" ? videos.findIndex(video => video.bvid === selected.id) : -1;
-  const switchVideo = (video: Video | undefined) => {
-    if (video) setSelection(current => [...current.slice(0, -1), { kind: "video", id: video.bvid }]);
-  };
-  if (selected) return <SelectedContent session={session} selected={selected} onOpen={open} onBack={() => setSelection(current => current.slice(0, -1))}
-    navigation={selectedIndex >= 0 ? <>
-      <SmallButton label="上一条" disabled={selectedIndex === 0} onPress={() => switchVideo(videos[selectedIndex - 1])} />
-      <SmallButton label="下一条" disabled={selectedIndex + 1 >= videos.length} onPress={() => switchVideo(videos[selectedIndex + 1])} />
-    </> : undefined} />;
-  return <ScrollView testID="bilibili-feed-workspace" contentContainerStyle={contentStyles.page}>
-    <Panel title="推荐" extra={<SmallButton label="换一批" disabled={!feed.result || cursor >= 1000} onPress={() => setCursor(value => value + 1)} />}>
-      <ReadResult state={feed} label="正在读取 B 站推荐">{() => <BilibiliVideoList videos={videos} onOpen={openVideo} />}</ReadResult>
-    </Panel>
-  </ScrollView>;
 }
 
 type SearchKind = "video" | "bili_user" | "live_room";
@@ -274,46 +269,58 @@ export function BilibiliLivePlayer({ session, roomId }: { session: Session; room
 }
 
 type OnlineKind = "history" | "likes" | "following" | "liveHistory";
-type Cursor = { max?: string; viewAt?: string };
+export type BilibiliRecordsCursor = { max?: string; viewAt?: string; page?: number };
 
-export function BilibiliOnlineRecords({ session, kind, onVideo, onRoom }: { session: Session; kind: OnlineKind;
-  onVideo: (bvid: string) => void; onRoom: (roomId: string) => void }) {
-  const [historyStack, setHistoryStack] = useState<Cursor[]>([{}]);
-  const [followingPage, setFollowingPage] = useState(1);
-  const cursor = historyStack.at(-1);
-  const isVideoHistory = kind === "history";
-  const isLiveHistory = kind === "liveHistory";
-  const history = useBilibiliRead(session, "history/read", isVideoHistory || isLiveHistory ? { kind: isVideoHistory ? "archive" : "live", ...cursor } : null);
-  const favorites = useBilibiliRead(session, "likes/recent", kind === "likes" ? {} : null);
-  const following = useBilibiliRead(session, "live/following", kind === "following" ? { page: followingPage } : null);
-  const state = kind === "likes" ? favorites : kind === "following" ? following : history;
-  return <ReadResult state={state} label="正在读取 B 站记录">{value => {
-    const item = object(value);
-    if (kind === "likes") return <BilibiliVideoList videos={bilibiliVideos(Array.isArray(value) ? value : item.list)} onOpen={onVideo} empty="近期没有可读取的点赞记录。" />;
-    const list = rows(kind === "following" ? item.rooms ?? item.list : item.list);
-    const nextCursor = object(item.cursor);
-    const next = { max: stringId(nextCursor.max) || undefined, viewAt: stringId(nextCursor.view_at) || undefined };
-    const hasNext = list.length > 0 && Boolean(next.max || next.viewAt) && (next.max !== cursor?.max || next.viewAt !== cursor?.viewAt);
-    const videos = isVideoHistory ? bilibiliVideos(list.map(entry => ({
-      ...entry, bvid: object(entry.history).bvid || entry.bvid, author: entry.author_name || entry.author,
-    }))) : [];
-    const rooms = isVideoHistory ? [] : list.flatMap(entry => {
-      if (kind === "following" && entry.live_status != null && Number(entry.live_status) !== 1) return [];
-      const id = stringId(entry.room_id ?? entry.roomid ?? object(entry.history).oid);
-      return id ? [{ id, title: plain(entry.title ?? entry.uname) || `直播间 ${id}`,
-        subtitle: plain(entry.uname ?? entry.author_name), cover: coverUrl(entry.cover ?? entry.face) }] : [];
-    });
-    return <>
-      {isVideoHistory ? <BilibiliVideoList videos={videos} onOpen={onVideo} empty="没有更多视频记录。" />
-        : rooms.length ? rooms.map((room, index) => <ResultRow key={`${room.id}-${index}`} title={room.title} subtitle={room.subtitle}
-          cover={room.cover} label={`打开 B 站直播间：${room.title}`} onPress={() => onRoom(room.id)} />)
-          : <Empty text={kind === "following" ? "暂时没有正在直播的关注账号。" : "没有更多直播记录。"} />}
-      {kind === "following" ? (list.length || followingPage > 1 ? <PageButtons page={followingPage}
-        next={item.totalPage == null ? list.length >= 9 : followingPage < Number(item.totalPage)} onChange={setFollowingPage} /> : null)
-        : hasNext || historyStack.length > 1 ? <PageButtons page={historyStack.length} next={hasNext}
-          onChange={page => setHistoryStack(current => page > current.length ? [...current, next] : current.slice(0, -1))} /> : null}
-    </>;
-  }}</ReadResult>;
+export async function readBilibiliRecordsPage(session: Session, kind: OnlineKind, cursor: BilibiliRecordsCursor, signal: AbortSignal) {
+  const { connection, accountId } = session;
+  if (kind === "likes") {
+    const { data } = await callBilibiliProtocol(connection, accountId, "likes/recent", {}, signal);
+    return { items: bilibiliVideos(Array.isArray(data) ? data : object(data).list).map(onlineCard), next: null };
+  }
+  const following = kind === "following";
+  const page = cursor.page ?? 1;
+  const { data } = following
+    ? await callBilibiliProtocol(connection, accountId, "live/following", { page }, signal)
+    : await callBilibiliProtocol(connection, accountId, "history/read", {
+        kind: kind === "history" ? "archive" : "live", max: cursor.max, viewAt: cursor.viewAt,
+      }, signal);
+  const result = object(data);
+  const list = rows(following ? result.rooms ?? result.list : result.list);
+  const items = list.flatMap((entry): GalleryItem[] => {
+    const history = object(entry.history);
+    if (kind === "history") {
+      const [video] = bilibiliVideos([{ ...entry, bvid: history.bvid || entry.bvid, author: entry.author_name || entry.author }]);
+      return video ? [{ ...onlineCard(video), occurrenceKey: JSON.stringify([video.bvid, entry.view_at, history.cid, history.page]) }] : [];
+    }
+    if (following && entry.live_status != null && Number(entry.live_status) !== 1) return [];
+    const id = stringId(entry.room_id ?? entry.roomid ?? history.oid);
+    return id ? [{ id, occurrenceKey: following ? id : JSON.stringify([id, entry.view_at]), title: plain(entry.title ?? entry.uname) || `直播间 ${id}`,
+      author: plain(entry.uname ?? entry.author_name), coverUrl: coverUrl(entry.cover) ?? coverUrl(entry.face), mediaType: "live",
+      url: null, occurredAt: timestamp(entry.view_at ?? entry.live_time) ?? null, accessibilityLabel: "打开 B 站直播间：" + (plain(entry.title ?? entry.uname) || id) }] : [];
+  });
+  if (!list.length) return { items, next: null };
+  if (following) {
+    const more = result.totalPage == null ? list.length >= 9 : page < Number(result.totalPage);
+    return { items, next: more && page < 1000 ? { page: page + 1 } : null };
+  }
+  const returned = object(result.cursor);
+  const next = { max: stringId(returned.max) || undefined, viewAt: stringId(returned.view_at) || undefined };
+  return { items, next: next.max || next.viewAt ? next : null };
+}
+
+export function BilibiliOnlineRecords({ session, kind, layout, header, revision, onVideo, onRoom }: {
+  session: Session; kind: OnlineKind; layout: LibraryLayout; header: React.ReactElement; revision: number;
+  onVideo: (bvid: string) => void; onRoom: (roomId: string) => void;
+}) {
+  const scope = JSON.stringify([session.connection.baseUrl, session.connection.token, session.accountId, kind, revision]);
+  const { feed, loadMore, retry } = useGalleryPages<GalleryItem, BilibiliRecordsCursor>(scope, {},
+    (cursor, signal) => readBilibiliRecordsPage(session, kind, cursor, signal), item => item.occurrenceKey ?? item.id);
+  const emptyText = kind === "likes" ? "近期没有可读取的点赞记录。" : kind === "history" ? "没有更多视频记录。"
+    : kind === "following" ? "暂时没有正在直播的关注账号。" : "没有更多直播记录。";
+  return <LibraryMediaGallery testID="bilibili-workspace" header={header} layout={layout} items={feed?.items ?? []}
+    resetKey={scope} onSelect={kind === "likes" || kind === "history" ? onVideo : onRoom} onLoadMore={loadMore}
+    empty={feed && !feed.loading && !feed.error ? <Empty text={emptyText} /> : undefined}
+    footer={feed?.error ? <ErrorLine text={feed.error} onRetry={retry} /> : !feed || feed.loading ? <Loading label="正在读取 B 站记录" /> : undefined} />;
 }
 
 const styles = StyleSheet.create({

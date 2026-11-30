@@ -29,6 +29,17 @@ function protocolContext(upstream) {
 
 const request = (routes, route, body, options) => routes.handle({ method: "POST", pathname: `/v1/bilibili${route}`, body, ...options });
 
+function streamMocks() {
+  const request = { headers: {}, aborted: false, once() {}, off() {} };
+  const response = {
+    headersSent: false,
+    once() {}, off() {}, destroy() {},
+    writeHead(status, headers) { this.status = status; this.headers = headers; this.headersSent = true; },
+    end(body) { this.body = body; },
+  };
+  return { request, response };
+}
+
 describe("bilibili route adapter", () => {
   it("keeps the normal entry closed until explicitly enabled", async () => {
     const directory = await root();
@@ -91,10 +102,14 @@ describe("bilibili route adapter", () => {
 
   it("validates before opening a profile and reads through signed, fixed platform routes", async () => {
     const directory = await root();
+    let marksAvailable = true;
     const context = protocolContext(target => {
       if (target.pathname === "/x/web-interface/nav") return { data: nav };
       if (target.pathname === "/x/web-interface/wbi/search/type") return { data: { result: [] } };
       if (target.pathname === "/x/web-interface/wbi/search/square") return { data: { trending: { list: [] } } };
+      if (target.pathname === "/x/web-interface/view") return { data: { aid: 987 } };
+      if (target.pathname === "/x/web-interface/archive/relation") return marksAvailable ? { data: { like: true, favorite: false } } : (() => { throw new Error("mark read failed"); })();
+      if (target.pathname === "/x/player/wbi/playurl") return { data: { durl: [{ url: "https://xy.bilivideo.com/video.mp4" }] } };
       throw new Error(`unexpected ${target.pathname}`);
     });
     const openContext = vi.fn(async () => context);
@@ -118,6 +133,17 @@ describe("bilibili route adapter", () => {
       });
       expect(options).toMatchObject({ method: "GET", maxRedirects: 0, maxRetries: 0 });
       expect(await request(routes, "/hot", {})).toMatchObject({ status: 200, body: { data: { trending: { list: [] } } } });
+      const session = await request(routes, "/playback-session", { bvid: BVID, cid: "678" });
+      expect(session).toMatchObject({ status: 200, body: { accountId: "default", key: expect.stringMatching(/^[A-Za-z0-9_-]{40,}$/u) } });
+      expect(session.body.expiresAt).toBeGreaterThan(Date.now());
+      expect(await request(routes, "/playback", { bvid: BVID, cid: "678", format: "progressive" })).toMatchObject({
+        status: 200, body: { data: { durl: [{ url: "https://xy.bilivideo.com/video.mp4" }] } },
+      });
+      const [playbackUrl] = context.request.fetch.mock.lastCall;
+      expect(new URL(playbackUrl).searchParams.get("fnval")).toBe("0");
+      expect(await request(routes, "/marks", { bvid: BVID })).toEqual({ status: 200, body: { accountId: "default", data: { like: true, collect: false } } });
+      marksAvailable = false;
+      expect(await request(routes, "/marks", { bvid: BVID })).toEqual({ status: 200, body: { accountId: "default", data: { like: null, collect: null } } });
     } finally { await routes.service.close(); await rm(directory, { recursive: true, force: true }); }
   });
 
@@ -129,6 +155,7 @@ describe("bilibili route adapter", () => {
       if (target.pathname === "/x/web-interface/nav") return { data: { ...nav, mid } };
       if (target.pathname === "/x/web-interface/view") return { data: { aid: 987 } };
       if (target.pathname === "/x/v2/reply/add") return { body: '{"code":0,"data":{"rpid":90071992547409931}}' };
+      if (target.pathname === "/x/v3/fav/resource/deal") return { data: { success: true } };
       throw new Error(`unexpected ${target.pathname}`);
     });
     const routes = createBilibiliRoutes({ dataDirectory: directory, enabled: true, accountRegistry: registry, openContext: async () => context });
@@ -142,6 +169,40 @@ describe("bilibili route adapter", () => {
         "https://api.bilibili.com/x/v2/reply/add",
         { method: "POST", form: { oid: "987", type: "1", root: "111", parent: "111", message: "测试评论", csrf: "test-only-csrf" } },
       ]);
+      expect(await request(routes, "/interact", { accountId: "default", action: "collect", bvid: BVID, enabled: true })).toEqual({
+        status: 200, body: { accountId: "default", data: { success: true } },
+      });
+      expect(context.request.fetch.mock.lastCall).toMatchObject([
+        "https://api.bilibili.com/x/v3/fav/resource/deal",
+        { method: "POST", form: { rid: "987", type: "2", add_media: "1", platform: "web", csrf: "test-only-csrf" } },
+      ]);
+    } finally { await routes.service.close(); await rm(directory, { recursive: true, force: true }); }
+  });
+
+  it("does not keep a playback stream alive after the account is switched or deleted", async () => {
+    const directory = await root();
+    let activeId = "default";
+    let present = true;
+    const registry = {
+      get: id => present && ({ id, uid: "123", platform: "bilibili" }),
+      get activeId() { return activeId; },
+      directory: () => directory,
+    };
+    const routes = createBilibiliRoutes({ dataDirectory: directory, accountRegistry: registry, enabled: true });
+    try {
+      const first = await request(routes, "/playback-session", { accountId: "default", bvid: BVID, cid: "678" });
+      expect(first.status).toBe(200);
+      activeId = "other";
+      const switched = streamMocks();
+      await routes.stream({ method: "GET", pathname: "/v1/bilibili/stream", searchParams: new URLSearchParams(`account=default&key=${first.body.key}`), loopback: true, ...switched });
+      expect(switched.response.status).toBe(409);
+      activeId = "default";
+      const second = await request(routes, "/playback-session", { accountId: "default", bvid: BVID, cid: "678" });
+      expect(second.status).toBe(200);
+      present = false;
+      const deleted = streamMocks();
+      await routes.stream({ method: "GET", pathname: "/v1/bilibili/stream", searchParams: new URLSearchParams(`account=default&key=${second.body.key}`), loopback: true, ...deleted });
+      expect(deleted.response.status).toBe(404);
     } finally { await routes.service.close(); await rm(directory, { recursive: true, force: true }); }
   });
 

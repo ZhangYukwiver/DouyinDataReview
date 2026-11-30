@@ -21,10 +21,11 @@ describe("bilibili normalization", () => {
   });
 
   it("keeps one item per BVID while retaining all folders and sources", () => {
-    const first = normalizeItem({ bvid: "BV1ABCDEFGHI", title: "标题", pic: "//cover", author: { name: "作者", mid: 7 } }, { accountId: "default", source: "favorite", folderId: "10" });
+    const first = normalizeItem({ bvid: "BV1ABCDEFGHI", title: "标题", pic: "//cover", author: { name: "作者", mid: 7 }, fav_time: 1_690_000_000 }, { accountId: "default", source: "favorite", folderId: "10" });
     const second = normalizeItem({ bvid: "BV1ABCDEFGHI", title: "更新标题", view_at: 1_700_000_000 }, { accountId: "default", source: "history", folderId: "11" });
     expect(mergeItems([first, second])).toEqual([expect.objectContaining({
       key: "bilibili:BV1ABCDEFGHI", bvid: "BV1ABCDEFGHI", title: "更新标题", sources: ["favorite", "history"], folderIds: ["10", "11"],
+      favoritedAt: new Date(1_690_000_000_000).toISOString(), watchedAt: new Date(1_700_000_000_000).toISOString(), savedAt: null,
     })]);
   });
 });
@@ -45,7 +46,8 @@ function fakeContext({ fail = false, mid = 123, loggedIn = true, favoritePageOne
       }
       if (target.includes("/x/v2/history")) {
         const pageNumber = new URL(target).searchParams.get("pn");
-        return ok({ code: 0, data: pageNumber === "1" ? Array.from({ length: historyRows }, (_, index) => ({ history: { bvid: `BV2${String(index).padStart(9, "0")}`, title: `历史 ${index}`, view_at: 1_700_000_000 } })) : [] });
+        return ok({ code: 0, data: pageNumber === "1" ? Array.from({ length: historyRows }, (_, index) => ({ history: { bvid: `BV2${String(index).padStart(9, "0")}` }, title: `历史 ${index}`,
+          cover: "https://i0.hdslb.com/cover.jpg", author_name: "记录作者", duration: 167, stat: { view: 200 }, view_at: 1_700_000_000 })) : [] });
       }
       throw new Error(`unexpected ${target}`);
     },
@@ -73,6 +75,9 @@ describe("bilibili sync safety", () => {
       expect(done.job.state).toBe("done");
       expect(done.snapshot.items).toHaveLength(66);
       expect(done.snapshot.folders).toHaveLength(1);
+      expect(done.snapshot.items.find(item => item.sources.includes("history"))).toMatchObject({
+        title: "历史 0", cover: "https://i0.hdslb.com/cover.jpg", author: "记录作者", durationSeconds: 167, stats: { playCount: 200 },
+      });
 
       const cachedKeys = done.snapshot.items.map(item => item.key);
       context = fakeContext({ fail: true });

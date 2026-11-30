@@ -35,7 +35,7 @@ const stickyBar = Platform.OS === "web" ? ({ position: "sticky", top: 8, zIndex:
 const downloadLabel = (state: RecordDownloadState) => state === "queued" || state === "running" ? "下载中" : state === "complete" ? "已下载" : state === "failed" ? "重试" : "下载";
 
 // 探索和推荐共用观看记录上报；失败不打断播放。
-function recordExploreWatch(connection: ExploreConnection, item: PersonalVideoRecord | null, previous: WatchedItem | null) {
+export function recordExploreWatch(connection: ExploreConnection, item: PersonalVideoRecord | null, previous: WatchedItem | null) {
   const current = item?.videoId && /^\d+$/u.test(item.authorId ?? "") ? { awemeId: item.videoId, authorId: item.authorId! } : null;
   if (current || previous)
     void waitForCollector(() => markExploreSeen(connection, { ...current, ...(previous ? { previous } : {}) }), AbortSignal.timeout(60_000)).catch(() => {});

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
-import { CirclePlay, Video } from "lucide-react-native";
+import { StyleSheet, Text, TextInput, View } from "react-native";
+import { Bookmark, Heart, History, Radio, Video, type LucideIcon } from "lucide-react-native";
 import type { ExploreConnection } from "../../services/explorer";
 import {
   BILIBILI_LIST_LABEL, bilibiliJobActive, cancelBilibiliJob, filterBilibiliItems,
@@ -9,16 +9,19 @@ import {
 } from "../../services/bilibili";
 import { BilibiliLivePlayer, BilibiliOnlineRecords } from "./BilibiliDiscovery";
 import { BilibiliVideoDetail } from "./BilibiliVideoDetail";
-import { Empty, ErrorLine, kit, Panel, SmallButton, Tabs } from "./CreatorKit";
+import { Empty, ErrorLine, kit, SmallButton, Tabs } from "./CreatorKit";
 import { PlatformQrLoginPanel } from "./PlatformQrLoginCard";
-import { alpha, workspaceColors as color, workspaceRadii as radius } from "./workspaceTheme";
+import { workspaceColors as color, workspaceRadii as radius } from "./workspaceTheme";
 import { ws } from "./motion";
+import { GalleryWithDetail, LibraryMediaGallery, type GalleryItem } from "./LibraryMediaGallery";
+import { LibraryLayoutSwitch, type LibraryLayout } from "./LibraryMediaTile";
+import { GallerySearch, GalleryTabs } from "./ContentWorkspaceControls";
 
 type Props = { connection: ExploreConnection | null; accountId?: string; onOpenSettings: () => void; enabled?: boolean;
   onAccountChanged?: () => void; onOpenAuthor?: (mid: string) => void };
 type Tab = "favorites" | "history" | "likes" | "live";
-const tabs: Array<{ label: string; value: Tab }> = [
-  { label: "观看历史", value: "history" }, { label: "直播", value: "live" }, { label: "喜欢", value: "likes" }, { label: "收藏夹", value: "favorites" },
+const tabs: Array<{ label: string; value: Tab; icon: LucideIcon }> = [
+  { label: "观看历史", value: "history", icon: History }, { label: "直播", value: "live", icon: Radio }, { label: "喜欢", value: "likes", icon: Heart }, { label: "收藏夹", value: "favorites", icon: Bookmark },
 ];
 
 const message = (error: unknown, fallback: string) => error instanceof Error && error.message ? error.message : fallback;
@@ -30,9 +33,13 @@ export function BilibiliWorkspace({ connection: given, accountId = "default", on
   const token = given?.token;
   const connection = useMemo(() => baseUrl && token ? { baseUrl, token } : null, [baseUrl, token]);
   const [status, setStatus] = useState<BilibiliStatus | null>(null);
-  const [tab, setTab] = useState<Tab>("favorites");
-  const [historyView, setHistoryView] = useState<"local" | "online">("local");
+  const [tab, setTab] = useState<Tab>("history");
+  const [historyView, setHistoryView] = useState<"local" | "online">("online");
+  const [onlineRevision, setOnlineRevision] = useState(0);
   const [liveView, setLiveView] = useState<"following" | "liveHistory">("following");
+  const [layout, setLayout] = useState<LibraryLayout>("grid");
+  const [showTools, setShowTools] = useState(false);
+  const [query, setQuery] = useState("");
   const [folderId, setFolderId] = useState("all");
   const [selected, setSelected] = useState<string | null>(null);
   const [room, setRoom] = useState<string | null>(null);
@@ -86,14 +93,15 @@ export function BilibiliWorkspace({ connection: given, accountId = "default", on
   const folderNames = new Map(folders.map(folder => [folder.id, folder.title]));
   const tabItems = filterBilibiliItems(status?.snapshot?.items ?? [], "", tab === "favorites" ? "favorites" : "history");
   const items = tabItems.filter(item => tab !== "favorites" || folderId === "all" || item.folderIds.includes(folderId));
+  const matching = filterBilibiliItems(items, query);
   const active = bilibiliJobActive(status?.job);
   const syncActive = active && status?.job?.type === "sync";
   const loginActive = active && status?.job?.type === "login";
 
-  const run = (operation: () => Promise<unknown>) => {
+  const run = (operation?: () => Promise<unknown>) => {
     const generation = viewGeneration.current;
     setBusy(true); setError("");
-    void operation().then(() => reload(generation).then(() => undefined).catch(() => undefined), cause => {
+    void (operation?.() ?? Promise.resolve()).then(() => reload(generation).then(() => undefined).catch(() => undefined), cause => {
       if (generation === viewGeneration.current) setError(message(cause, "B 站操作失败，请重试。"));
     }).finally(() => { if (generation === viewGeneration.current) setBusy(false); });
   };
@@ -107,27 +115,35 @@ export function BilibiliWorkspace({ connection: given, accountId = "default", on
   };
 
   const session = { connection, accountId };
-  if (selected) return <BilibiliVideoDetail key={selected} {...session} bvid={selected} onBack={() => setSelected(null)} onOpenAuthor={onOpenAuthor} />;
-  if (room) return <View style={styles.root}>
+  let detail = null;
+  if (selected) detail = <BilibiliVideoDetail key={selected} {...session} bvid={selected} onBack={() => setSelected(null)} onOpenAuthor={onOpenAuthor} />;
+  else if (room) detail = <View style={styles.root}>
     <View style={styles.back}><SmallButton label="返回记录" onPress={() => setRoom(null)} /></View>
     <BilibiliLivePlayer session={session} roomId={room} />
   </View>;
 
-  const online = tab === "likes" ? "likes" : tab === "live" ? liveView : tab === "history" && historyView === "online" ? "history" : null;
+  const cachedHistory = tab === "history" && historyView === "online" && Boolean(status && !account && tabItems.length);
+  const online = tab === "likes" ? "likes" : tab === "live" ? liveView : tab === "history" && historyView === "online" && !cachedHistory ? "history" : null;
 
-  return <ScrollView testID="bilibili-workspace" style={styles.root} contentContainerStyle={styles.content}>
+  const header = <>
+    <GalleryTabs options={tabs} value={tab} onChange={value => { setTab(value); setQuery(""); }} />
+    {tab === "history" ? <Tabs value={historyView} options={[{ value: "online", label: "在线历史" }, { value: "local", label: "本地记录" }]} onChange={setHistoryView} /> : null}
+    {cachedHistory && <Text style={kit.muted}>当前未登录 B 站，显示已同步的观看历史。</Text>}
+    {tab === "live" ? <Tabs value={liveView} options={[{ value: "following", label: "关注开播" }, { value: "liveHistory", label: "直播历史" }]} onChange={setLiveView} /> : null}
+    {folders.length > 0 && tab === "favorites" ? <Tabs value={folderId} options={[{ value: "all", label: `全部收藏（${tabItems.length}）` }, ...folders.map((folder: BilibiliFolder) => ({ value: folder.id, label: `${folder.title}（${folder.mediaCount}）` }))]} onChange={setFolderId} /> : null}
     <View style={kit.between}>
-      <View style={{ gap: 4 }}>
-        <Text accessibilityRole="header" style={styles.title}>B 站</Text>
-        <Text style={kit.muted}>收藏夹和观看历史按账号独立保存，可加入跨平台内容库和专题。</Text>
+      <View style={kit.row}><Text style={kit.subhead}>{online ? tabs.find(option => option.value === tab)?.label : "全部"}</Text>
+        {!online && <Text style={kit.muted}>{matching.length.toLocaleString("zh-CN")} 条</Text>}
+        {account ? <Text style={kit.muted}>{account.uname}</Text> : null}
       </View>
-      <View style={kit.row}>
-        {account?.avatar ? <Image source={{ uri: account.avatar }} style={styles.avatar} /> : null}
-        {account ? <Text style={styles.account}>{account.uname}</Text> : null}
-        <SmallButton label="刷新" disabled={busy || syncActive} onPress={() => run(reload)} />
+      <View style={[kit.row, { maxWidth: "100%" }]}>
+        {!online && <GallerySearch label="搜索 B 站内容" placeholder="搜索标题、作者或 BVID" value={query} onChange={setQuery} />}
+        <SmallButton label="刷新" disabled={busy || active} onPress={() => { setOnlineRevision(value => value + 1); run(); }} />
+        <SmallButton label={account ? "同步与保存" : "登录与保存"} done={showTools} onPress={() => setShowTools(!showTools)} />
+        <LibraryLayoutSwitch layout={layout} onChange={setLayout} />
       </View>
     </View>
-
+    {showTools && <>
     <View style={styles.toolbar}>
       {account ? (
         <>
@@ -144,46 +160,6 @@ export function BilibiliWorkspace({ connection: given, accountId = "default", on
       )}
       {syncActive ? <SmallButton label="取消" onPress={() => run(() => cancelBilibiliJob(connection, accountId, status!.job!.id))} /> : null}
     </View>
-
-    {!account && !loginModalOpen ? (
-      <PlatformQrLoginPanel
-        accountId={accountId}
-        autoStart={false}
-        connection={connection}
-        loggedIn={false}
-        onSuccess={() => {
-          void reload();
-          onAccountChanged?.();
-        }}
-        platform="bilibili"
-        variant="inline"
-      />
-    ) : null}
-
-    {loginModalOpen ? (
-      <PlatformQrLoginPanel
-        accountId={accountId}
-        accountName={account?.uname ?? null}
-        autoStart
-        connection={connection}
-        loggedIn={Boolean(account)}
-        onClose={() => {
-          setLoginModalOpen(false);
-          void reload().catch(() => undefined);
-        }}
-        onSuccess={() => {
-          setLoginModalOpen(false);
-          void reload();
-          onAccountChanged?.();
-        }}
-        platform="bilibili"
-        variant="modal"
-      />
-    ) : null}
-
-    {syncActive && status?.job ? <Text style={kit.muted} accessibilityLiveRegion="polite">{status.job.message}</Text> : null}
-    {error ? <ErrorLine text={error} onRetry={() => void reload().catch(() => undefined)} /> : null}
-
     <View style={styles.saveBox}>
       <Text style={kit.subhead}>手动保存视频</Text>
       <View style={styles.saveRow}>
@@ -191,44 +167,48 @@ export function BilibiliWorkspace({ connection: given, accountId = "default", on
         <SmallButton label="保存到内容库" disabled={!bvid.trim() || busy} onPress={save} />
       </View>
     </View>
-
-    <Tabs options={tabs} value={tab} onChange={setTab} />
-    {tab === "history" ? <Tabs value={historyView} options={[{ value: "local", label: "本地记录" }, { value: "online", label: "在线历史" }]} onChange={setHistoryView} /> : null}
-    {tab === "live" ? <Tabs value={liveView} options={[{ value: "following", label: "关注开播" }, { value: "liveHistory", label: "直播历史" }]} onChange={setLiveView} /> : null}
-    {folders.length && tab === "favorites" ? <Tabs value={folderId} options={[{ value: "all", label: `全部收藏（${tabItems.length}）` }, ...folders.map((folder: BilibiliFolder) => ({ value: folder.id, label: `${folder.title}（${folder.mediaCount}）` }))]} onChange={setFolderId} /> : null}
-
-    {online ? <Panel title={tab === "likes" ? "近期喜欢" : undefined}>
-      {account ? <BilibiliOnlineRecords key={online} session={session} kind={online} onVideo={setSelected} onRoom={setRoom} /> : <Empty text="登录 B 站后可读取在线记录。" />}
-    </Panel> : items.length ? <View style={styles.list}>{items.map(item => <BiliRow key={item.key} item={item} folderNames={folderNames} onPress={() => setSelected(item.bvid)} />)}</View>
-      : <Empty text={`还没有${BILIBILI_LIST_LABEL[tab === "favorites" ? "favorites" : "history"]}记录${account ? "，可以先同步。" : "，登录后可同步。"}`} />}
-  </ScrollView>;
+    </>}
+    {status && !account && !loginModalOpen && (showTools || !status.snapshot) ? (
+      <PlatformQrLoginPanel accountId={accountId} autoStart={false} connection={connection} loggedIn={false} platform="bilibili" variant="inline"
+        onSuccess={() => { void reload(); onAccountChanged?.(); }} />
+    ) : null}
+    {loginModalOpen ? (
+      <PlatformQrLoginPanel accountId={accountId} accountName={account?.uname ?? null} autoStart connection={connection} loggedIn={Boolean(account)} platform="bilibili" variant="modal"
+        onClose={() => { setLoginModalOpen(false); void reload().catch(() => undefined); }}
+        onSuccess={() => { setLoginModalOpen(false); void reload(); onAccountChanged?.(); }} />
+    ) : null}
+    {syncActive && status?.job ? <Text style={kit.muted} accessibilityLiveRegion="polite">{status.job.message}</Text> : null}
+    {error ? <ErrorLine text={error} onRetry={() => void reload().catch(() => undefined)} /> : null}
+  </>;
+  const empty = online ? "登录 B 站后可读取在线记录。" : query.trim() ? "没有匹配的 B 站内容。"
+    : `还没有${BILIBILI_LIST_LABEL[tab === "favorites" ? "favorites" : "history"]}记录${account ? "，可以先同步。" : "，登录后可同步。"}`;
+  return <GalleryWithDetail detail={detail}>{online && account
+    ? <BilibiliOnlineRecords session={session} kind={online} layout={layout}
+        header={header} revision={onlineRevision} onVideo={setSelected} onRoom={setRoom} />
+    : <LibraryMediaGallery testID="bilibili-workspace" header={header} layout={layout} onSelect={setSelected}
+    resetKey={JSON.stringify([accountId, tab, historyView, folderId, query])}
+    items={online ? [] : matching.map(item => biliCard(item, folderNames, tab))}
+    empty={status ? <Empty text={empty} /> : undefined} />}</GalleryWithDetail>;
 }
 
-function BiliRow({ item, onPress, folderNames }: { item: BilibiliItem; onPress: () => void; folderNames: Map<string, string> }) {
-  const folders = item.folderIds.map(id => folderNames.get(id)).filter((name): name is string => Boolean(name));
-  return <Pressable accessibilityRole="button" accessibilityLabel={`查看 B 站视频：${item.title}`} onPress={onPress} style={({ pressed }) => [styles.row, pressed && { backgroundColor: color.surfaceMuted }, Platform.OS === "web" ? ({ cursor: "pointer" } as object) : null]}>
-    {item.cover ? <Image source={{ uri: item.cover }} style={styles.cover} /> : <View style={[styles.cover, styles.coverFallback]}><CirclePlay size={20} color={color.textMuted} /></View>}
-    <View style={{ flex: 1, gap: 4 }}><Text style={kit.body} numberOfLines={2}>{item.title}</Text><Text style={kit.muted} numberOfLines={1}>{[item.author, item.sources.includes("favorite") ? "收藏" : "", item.sources.includes("history") ? "看过" : "", ...folders].filter(Boolean).join(" · ")}</Text></View>
-    {folders.length ? <Text style={styles.badge} numberOfLines={1}>{folders.join("、")}</Text> : null}
-  </Pressable>;
+function biliCard(item: BilibiliItem, folderNames: Map<string, string>, tab: Tab): GalleryItem {
+  return {
+    id: item.bvid, title: item.title, url: item.url, author: item.author, coverUrl: item.cover, mediaType: "video",
+    occurredAt: tab === "history" ? item.watchedAt : item.favoritedAt ?? null,
+    durationSeconds: item.durationSeconds, stats: item.stats,
+    watchProgress: item.progress != null && item.durationSeconds ? { percent: item.progress * 100 / item.durationSeconds } : null,
+    accessibilityLabel: "查看 B 站视频：" + item.title,
+    info: [item.sources.includes("favorite") && "收藏", item.sources.includes("history") && "看过", ...item.folderIds.map(id => folderNames.get(id))].filter(Boolean).join(" · "),
+  };
 }
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: color.canvas },
-  content: { maxWidth: 1100, width: "100%", alignSelf: "center", padding: 28, gap: 18 },
   gate: { flex: 1, alignItems: "center", justifyContent: "center", gap: 12, padding: 32 },
   gateTitle: { color: color.text, fontSize: 18, fontWeight: "700" },
-  title: { color: color.text, fontSize: 24, fontWeight: "700" },
-  avatar: { width: 28, height: 28, borderRadius: 14, backgroundColor: color.surfaceMuted },
-  account: { color: color.text, fontWeight: "600" },
   toolbar: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 10, padding: 12, borderWidth: 1, borderColor: color.border, borderRadius: radius.medium, backgroundColor: color.surface },
   saveBox: { gap: 10, padding: 14, borderWidth: 1, borderColor: color.border, borderRadius: radius.medium, backgroundColor: color.surface },
   saveRow: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 10 },
   input: { flex: 1, minWidth: 220, minHeight: 38, paddingHorizontal: 11, borderWidth: 1, borderColor: color.border, borderRadius: radius.small, color: color.text, backgroundColor: color.canvas },
-  list: { gap: 4 },
-  row: { minHeight: 74, flexDirection: "row", alignItems: "center", gap: 12, padding: 10, borderRadius: radius.small, borderBottomWidth: 1, borderBottomColor: color.borderSoft },
-  cover: { width: 110, height: 62, borderRadius: radius.small, backgroundColor: color.surfaceMuted },
-  coverFallback: { alignItems: "center", justifyContent: "center" },
-  badge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: radius.pill, overflow: "hidden", color: color.accent, backgroundColor: alpha(color.accent, 0.1), fontSize: 12 },
   back: { alignItems: "flex-start", paddingHorizontal: 20, paddingTop: 12 },
 });

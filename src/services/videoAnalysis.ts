@@ -76,11 +76,26 @@ export interface VideoAnalysisBatch {
   items: VideoAnalysisBatchItem[];
 }
 
-function route(videoId: string, accountId?: string | null): string {
+function route(videoId: string, accountId?: string | null, source = false): string {
   const value = videoId.trim();
   if (!value) throw new LocalCollectorError("invalid_video", "缺少视频编号，暂时不能解析。");
   const account = accountId?.trim();
-  return `/v1/video-analysis/${encodeURIComponent(value)}${account ? `?account=${encodeURIComponent(account)}` : ""}`;
+  const external = /^(bilibili|kuaishou):([\w-]+)$/u.exec(value);
+  const path = external ? `/v1/platform-video-analysis/${external[1]}/${external[2]}${source ? "/source" : ""}` : `/v1/video-analysis/${encodeURIComponent(value)}`;
+  return path + (account ? `?account=${encodeURIComponent(account)}` : "");
+}
+
+export async function preparePlatformAnalysis(connection: ExploreConnection, videoId: string, accountId: string | null | undefined, src: string | null, signal: AbortSignal) {
+  const path = route(videoId, accountId, true);
+  const status = await collectorFetch(connection, path, { signal });
+  const value = await status.json();
+  if (!status.ok) throw new Error(value.message || "无法读取原片缓存。");
+  if (value.present) return;
+  if (!src) throw new Error("请等视频加载完成后再解析。");
+  const media = await fetch(src, { signal, referrerPolicy: "no-referrer" });
+  if (!media.ok) throw new Error("无法读取正在播放的原片。");
+  const result = await collectorFetch(connection, path, { method: "POST", body: await media.blob(), signal });
+  if (!result.ok) throw new Error((await result.json()).message || "无法保存解析原片。");
 }
 
 function readAnalysis(value: Partial<VideoAnalysisResponse> | null): VideoAnalysisResponse {

@@ -328,9 +328,11 @@ function libraryDemo(method: string, path: string, query: URLSearchParams, body:
     demoIndex = new Map();
     for (const [list, records] of Object.entries(demoSnapshot().records)) for (const record of records) {
       const key = "douyin:" + record.videoId;
-      const entry = demoIndex.get(key) ?? { key, platform: "douyin", contentId: record.videoId, title: record.title, author: record.author, url: record.url,
+      const entry: LibraryItem = demoIndex.get(key) ?? { key, platform: "douyin", contentId: record.videoId, title: record.title, author: record.author, url: record.url,
+        coverUrl: record.coverUrl, mediaType: record.mediaType, durationSeconds: record.durationSeconds, lastSeenAt: record.occurredAt, stats: record.stats,
         sourceAccounts: [{ accountId: "default", accountName: "示例账号", signals: [] as string[] }] };
       const signal = list === "watch_history" ? "watched" : list === "liked_videos" ? "liked" : "favorited";
+      if (signal === "watched" && record.occurredAt && record.occurredAt > (entry.watchedAt ?? "")) entry.watchedAt = record.occurredAt;
       if (!entry.sourceAccounts[0]!.signals.includes(signal)) entry.sourceAccounts[0]!.signals.push(signal);
       demoIndex.set(key, entry);
     }
@@ -354,6 +356,7 @@ function libraryDemo(method: string, path: string, query: URLSearchParams, body:
     (!query.get("platform") || query.get("platform") === "douyin") && (!query.get("accountId") || query.get("accountId") === "default") &&
     (!query.get("signal") || item.sourceAccounts[0]!.signals.includes(query.get("signal")!)) &&
     [item.title, item.author].some(field => field?.toLowerCase().includes(keyword)));
+  if (query.get("signal") === "watched") items.sort((a, b) => (b.watchedAt ?? "").localeCompare(a.watchedAt ?? "") || a.key.localeCompare(b.key));
   const offset = Number(query.get("offset") || 0);
   return { total: items.length, items: items.slice(offset, offset + Number(query.get("limit") || 40)) };
 }

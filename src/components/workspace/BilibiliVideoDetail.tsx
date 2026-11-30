@@ -64,8 +64,10 @@ function streamUrl(data: PlaybackData | null): string | null {
   return candidates.find(isBilibiliCdnUrl) ?? null;
 }
 
-function officialPlayerUrl(bvid: string, page: number) {
-  return `https://player.bilibili.com/player.html?bvid=${encodeURIComponent(bvid)}&page=${page + 1}&high_quality=1&autoplay=0`;
+export function BilibiliOfficialPlayer({ bvid, part = 0 }: { bvid: string; part?: number }) {
+  if (Platform.OS !== "web" || !/^BV[0-9A-Za-z]{10}$/u.test(bvid)) return null;
+  const url = `https://player.bilibili.com/player.html?bvid=${encodeURIComponent(bvid)}&page=${part + 1}&high_quality=1&autoplay=0`;
+  return <iframe title="B 站官方播放器" src={url} allowFullScreen style={frameStyle} />;
 }
 
 function isBilibiliCdnUrl(value: string): value is string {
@@ -137,18 +139,19 @@ function DetailHeader({ title, meta, sourceUrl, authorId, onBack, onOpenAuthor }
   </View>;
 }
 
-function PlaybackPanel({ title, cover, pages, selectedPart, page, playback, loading, error, directStream, directPlaybackFailed, playerUrl, onSelectPart, onReload, onDirectError }: {
+function PlaybackPanel({ title, cover, pages, selectedPart, page, playback, loading, error, directStream, directPlaybackFailed, bvid, onSelectPart, onReload, onDirectError }: {
   title: string; cover: string | null; pages: BilibiliPage[]; selectedPart: number; page: BilibiliPage | null;
   playback: PlaybackData | null; loading: boolean; error: string; directStream: string | null; directPlaybackFailed: boolean;
-  playerUrl: string; onSelectPart: (value: number) => void; onReload: () => void; onDirectError: () => void;
+  bvid: string; onSelectPart: (value: number) => void; onReload: () => void; onDirectError: () => void;
 }) {
   const stream = directPlaybackFailed ? null : directStream;
   return <Panel title="播放" subtitle={page ? `当前 ${page.part || `P${selectedPart + 1}`}` : "没有可播放的分 P"}
     extra={<SmallButton label="重新读取播放地址" disabled={loading || !page} onPress={onReload}><RefreshCw size={14} color={color.text} /></SmallButton>}>
     {pages.length > 1 ? <Tabs value={String(selectedPart)} options={pages.map((part, index) => ({ value: String(index), label: part.part || `P${index + 1}` }))} onChange={value => onSelectPart(Number(value))} /> : null}
-    {loading ? <Loading label="正在读取当前分 P 的播放地址" /> : error ? <ErrorLine text={error} onRetry={onReload} /> : stream
+    {error && <ErrorLine text={error} onRetry={onReload} />}
+    {loading ? <Loading label="正在读取当前分 P 的播放地址" /> : stream
       ? <video aria-label={`${title}，视频播放`} controls playsInline poster={cover ?? undefined} src={stream} style={videoStyle} onError={onDirectError} />
-      : Platform.OS === "web" ? <iframe title="B 站官方播放器" src={playerUrl} allowFullScreen style={frameStyle} />
+      : Platform.OS === "web" ? <BilibiliOfficialPlayer bvid={bvid} part={selectedPart} />
       : <View style={styles.playerFallback}><Play size={22} color={color.accent} /><Text style={kit.body}>当前播放地址需要 B 站官方播放器，请点击“打开 B 站”。</Text></View>}
     {playback && (!directStream || directPlaybackFailed) ? <Text style={kit.muted}>{directPlaybackFailed ? "直链播放失败，已切换到 B 站官方播放器。" : "使用 B 站官方播放器。"}</Text> : null}
   </Panel>;
@@ -257,7 +260,6 @@ export function BilibiliVideoDetail({ connection, accountId, bvid, onOpenAuthor,
   const page = pages[selectedPart] ?? null;
   const sourceUrl = detail?.url || `https://www.bilibili.com/video/${encodeURIComponent(bvid)}`;
   const directStream = streamUrl(playback);
-  const playerUrl = officialPlayerUrl(detail?.bvid || bvid, selectedPart);
   const currentPartKey = `${detail?.bvid || bvid}:${page?.cid ?? "none"}`;
 
   const runWithController = useCallback(async <T,>(controller: AbortController, task: (signal: AbortSignal) => Promise<T>) => {
@@ -420,7 +422,8 @@ export function BilibiliVideoDetail({ connection, accountId, bvid, onOpenAuthor,
   };
 
   if (detailLoading) return <View style={[styles.root, styles.stateRoot]}>{header}<Loading label="正在读取 B 站视频详情" /></View>;
-  if (detailError || !detail) return <View style={[styles.root, styles.stateRoot]}>{header}<ErrorLine text={detailError || "没有找到这个视频。"} onRetry={retryDetail} /></View>;
+  if (detailError || !detail) return <ScrollView style={styles.root} contentContainerStyle={styles.content}>{header}
+    <ErrorLine text={detailError || "没有找到这个视频。"} onRetry={retryDetail} /><BilibiliOfficialPlayer bvid={bvid} /></ScrollView>;
 
   return <ScrollView testID="bilibili-video-detail" style={styles.root} contentContainerStyle={styles.content}>
     {header}
@@ -431,7 +434,7 @@ export function BilibiliVideoDetail({ connection, accountId, bvid, onOpenAuthor,
     </View>
 
     <PlaybackPanel title={detail.title} cover={detail.cover} pages={pages} selectedPart={selectedPart} page={page} playback={playback}
-      loading={playbackLoading} error={playbackError} directStream={directStream} directPlaybackFailed={directPlaybackFailed} playerUrl={playerUrl}
+      loading={playbackLoading} error={playbackError} directStream={directStream} directPlaybackFailed={directPlaybackFailed} bvid={detail.bvid || bvid}
       onSelectPart={setSelectedPart} onReload={loadPlayback} onDirectError={() => setDirectPlaybackFailed(true)} />
     <SubtitlePanel tracks={tracks} selectedLanguage={selectedLanguage} cues={cues} loading={subtitleLoading} error={subtitleError} hasPage={Boolean(page)} onLoad={loadSubtitles} onSelect={loadSubtitles} />
     <CommentsPanel comments={comments} commentsPage={commentsPage} commentsTotal={commentsTotal} sort={commentsSort} loading={commentsLoading} error={commentsError}

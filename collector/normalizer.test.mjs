@@ -295,6 +295,16 @@ describe("normalizeDouyinResponse", () => {
   });
 });
 
+it("uses album photos as covers and keeps videos with an empty photo list as videos", () => {
+  const endpoint = matchDouyinEndpoint("https://www.douyin.com/aweme/v1/web/aweme/listcollection/");
+  const photo = "https://p3.douyinpic.com/first-photo";
+  const result = normalizeDouyinResponse(endpoint, { status_code: 0, aweme_list: [
+    { aweme_id: "album", images: [{ url_list: [photo] }], video: { cover: {} } },
+    { aweme_id: "video", images: [], video: { origin_cover: { url_list: [photo] } } },
+  ] });
+  expect(result.records).toMatchObject([{ mediaType: "image", coverUrl: photo }, { mediaType: "video", coverUrl: photo }]);
+});
+
 describe("RecordAccumulator", () => {
   it("keeps every record past 50,000 in the order Douyin returned them", () => {
     const endpoint = matchDouyinEndpoint("https://www.douyin.com/aweme/v1/web/aweme/listcollection/");

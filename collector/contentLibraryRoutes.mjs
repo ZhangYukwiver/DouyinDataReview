@@ -50,6 +50,7 @@ function verifyCitations(answer, sources) {
 
 export function isContentLibraryPath(pathname) {
   return pathname === "/v1/library"
+    || pathname === "/v1/library/seen"
     || pathname === "/v1/library/save"
     || pathname === "/v1/library/ask"
     || pathname === "/v1/library/topics"
@@ -62,7 +63,7 @@ export function isContentLibraryPath(pathname) {
  * makes the on-disk library usable by tests and by a future mobile collector
  * without copying the platform-independent CRUD rules into the server.
  */
-export function createContentLibraryRoutes({ library, refresh = async () => undefined, localAi, resolveAccount = async () => null }) {
+export function createContentLibraryRoutes({ library, refresh = async () => undefined, localAi, resolveAccount = async () => null, readItemMedia = async () => null }) {
   if (!library) throw new TypeError("library is required");
   return async function handleContentLibraryRequest({ request, response, url, readJsonBody, sendJson }) {
     if (!isContentLibraryPath(url.pathname)) return false;
@@ -91,7 +92,14 @@ export function createContentLibraryRoutes({ library, refresh = async () => unde
         if (!key) throw routeError("invalid_request", "内容标识无效。", 400);
         const item = await library.get(key, { includeText: true, accountId: url.searchParams.get("accountId") || null });
         if (!item) { sendJson(response, 404, { error: "content_not_found", message: "没有这条内容。" }); return true; }
-        sendJson(response, 200, { item });
+        const reloadMedia = url.searchParams.get("refreshMedia") === "1";
+        const controller = new AbortController();
+        const stop = () => controller.abort();
+        response.once("close", stop);
+        let media;
+        try { media = await readItemMedia(item, reloadMedia, controller.signal); }
+        finally { response.off("close", stop); }
+        sendJson(response, 200, { item: media ? { ...item, media } : item });
         return true;
       }
       if (request.method === "GET" && url.pathname === "/v1/library/topics") {
@@ -123,6 +131,23 @@ export function createContentLibraryRoutes({ library, refresh = async () => unde
         const { platform, contentId, title, author, url: originalUrl, body: contentBody, coverUrl, mediaType } = body;
         const item = await library.manualSave({ platform, contentId, title, author, url: originalUrl, body: contentBody, coverUrl, mediaType,
           accountId: account.id, accountName: account.nickname });
+        sendJson(response, 200, { item });
+        return true;
+      }
+      if (request.method === "POST" && url.pathname === "/v1/library/seen") {
+        const body = await readJsonBody(request, MAX_LIBRARY_BODY_BYTES);
+        if (!body || !["bilibili", "kuaishou"].includes(body.platform)) throw routeError("invalid_request", "记录观看时需要指定 B 站或快手平台。", 400);
+        if (typeof body.accountId !== "string" || !body.accountId.trim()) throw routeError("invalid_request", "记录观看时需要指定来源账号。", 400);
+        if (typeof body.contentId !== "string" || !body.contentId.trim()) throw routeError("invalid_request", "记录观看时需要指定作品标识。", 400);
+        const account = await resolveAccount(body.platform, body.accountId);
+        if (!account) throw routeError("account_not_found", "没有这个平台账号。", 404);
+        const item = await library.recordSeen({
+          platform: body.platform, contentId: body.contentId, title: body.title, author: body.author, authorId: body.authorId,
+          url: body.url, coverUrl: body.coverUrl, mediaType: body.mediaType, stats: body.stats,
+          publishedAt: body.publishedAt, durationSeconds: body.durationSeconds, positionSeconds: body.positionSeconds,
+          accountId: account.id,
+          accountName: account.nickname ?? account.note ?? null,
+        });
         sendJson(response, 200, { item });
         return true;
       }

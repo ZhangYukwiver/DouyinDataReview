@@ -331,7 +331,8 @@ function normalizeProgress(item, durationSeconds) {
 
 function normalizeMediaType(item) {
   if (item.is_live === true || item.media_type === "live" || item.mediaType === "live") return "live";
-  if (Array.isArray(item.images) || Array.isArray(item.image_list) || Array.isArray(item.imageList)) return "image";
+  if ([item.images, item.image_list, item.imageList].some(images => Array.isArray(images) && images.length)
+    || item.media_type === "image" || item.mediaType === "image") return "image";
   if (isObject(item.video) || item.aweme_type === 0 || item.aweme_type === 4 || item.media_type === "video" || item.mediaType === "video") return "video";
   if (item.aweme_type !== undefined) {
     const value = cleanString(item.aweme_type)?.toLocaleLowerCase();
@@ -376,10 +377,8 @@ export function normalizeAweme(item, recordType, historyDates) {
     [],
   );
   const publishedAt = normalizeTimestamp(item.create_time ?? item.createTime ?? item.publish_time ?? item.published_at);
-  const coverUrl = firstUrlFromObject(
-    video?.cover ?? video?.origin_cover ?? video?.dynamic_cover ?? item.cover,
-    [],
-  );
+  const coverUrl = firstUrlFromObject([video?.cover, video?.origin_cover, video?.dynamic_cover, item.cover,
+    item.images, item.image_list, item.imageList]);
   const mediaType = normalizeMediaType(item);
   const music = normalizeMusic(item);
   const topics = normalizeTopics(item, title);

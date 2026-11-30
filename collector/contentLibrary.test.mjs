@@ -30,6 +30,25 @@ describe("contentKey and snapshot normalization", () => {
 });
 
 describe("ContentLibraryStore", () => {
+  it("pages watched works by the watch event even when favorites arrived later or progress was absent", async () => {
+    const root = await directory();
+    try {
+      const store = new ContentLibraryStore(root);
+      const item = { ...douyin, signals: ["favorited"], lastSeenAt: "2026-11-29" };
+      await store.upsert(item);
+      await store.upsert({ ...item, contentId: "favorite-only" });
+      await store.upsert({ ...item, signals: ["watched"], watchedAt: "2026-09-02" });
+      await store.upsert({ ...item, contentId: "newer", signals: ["watched"], watchedAt: "2026-10-05" });
+      const first = await store.read({ signal: "watched", limit: 1 });
+      expect(first.total).toBe(2);
+      expect(first.items[0].contentId).toBe("newer");
+      expect((await store.read({ signal: "watched", offset: 1 })).items[0]).toMatchObject({
+        contentId: item.contentId, watchedAt: "2026-09-02T00:00:00.000Z",
+      });
+      expect((await store.read({ signal: "favorited" })).items.map(entry => entry.contentId)).toContain("favorite-only");
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it("merges the same platform item while keeping account relationships", async () => {
     const root = await directory();
     try {
@@ -50,6 +69,55 @@ describe("ContentLibraryStore", () => {
     } finally {
       await rm(root, { recursive: true, force: true });
     }
+  });
+
+  it("retains card metadata and keeps watch progress with the account that watched", async () => {
+    const root = await directory();
+    try {
+      const store = new ContentLibraryStore(root);
+      const record = { videoId: "100", title: "图文作品", mediaType: "image", coverUrl: "https://example.com/photo.jpg",
+        durationSeconds: 167, occurredAt: "2026-01-02", watchProgress: { percent: 75 } };
+      await store.rebuildFromSnapshots([
+        { platform: "douyin", accountId: "a", records: { watch_history: [record], favorite_videos: [{ videoId: "100" }] } },
+        { platform: "douyin", accountId: "b", records: { liked_videos: [record] } },
+      ]);
+      const reopened = new ContentLibraryStore(root);
+      const [a] = (await reopened.read({ accountId: "a" })).items;
+      expect(a).toMatchObject({ coverUrl: record.coverUrl, durationSeconds: 167, mediaType: "image", sourceAccounts: [{ watchPercent: 75 }] });
+      expect((await reopened.read({ accountId: "b" })).items[0].sourceAccounts[0].watchPercent).toBeNull();
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it("records Bilibili and Kuaishou watch timelines per account, survives rebuild, and recovers", async () => {
+    const root = await directory();
+    try {
+      const store = new ContentLibraryStore(root);
+      await store.recordSeen({ platform: "bilibili", accountId: "bili-a", contentId: "BV1WATCHAAA", title: "B站视频", url: "https://www.bilibili.com/video/BV1WATCHAAA", positionSeconds: 6, durationSeconds: 60 }, { now: "2026-11-29T10:00:00Z" });
+      await store.upsert({ platform: "bilibili", accountId: "bili-a", contentId: "BVofficial", signals: ["watched"],
+        watchedAt: "2026-11-20T10:00:00Z" });
+      await store.recordSeen({ platform: "bilibili", accountId: "bili-a", contentId: "BV1WATCHAAA", positionSeconds: 45, durationSeconds: 60 }, { now: "2026-11-29T10:03:00Z" });
+      await store.recordSeen({ platform: "bilibili", accountId: "bili-b", contentId: "BV1WATCHAAA", positionSeconds: 12, durationSeconds: 60 }, { now: "2026-11-29T10:02:00Z" });
+      await store.recordSeen({ platform: "kuaishou", accountId: "ks-a", contentId: "3xwatch-local", title: "快手视频", url: "https://www.kuaishou.com/short-video/3xwatch-local", positionSeconds: 12, durationSeconds: 48 }, { now: "2026-11-29T10:01:00Z" });
+
+      const biliA = await store.get("bilibili:BV1WATCHAAA", { accountId: "bili-a" });
+      const biliB = await store.get("bilibili:BV1WATCHAAA", { accountId: "bili-b" });
+      expect(biliA.sourceAccounts[0]).toMatchObject({ accountId: "bili-a", signals: ["watched"], watchPercent: 75, watchedAt: "2026-11-29T10:03:00.000Z" });
+      expect(biliB.sourceAccounts[0]).toMatchObject({ accountId: "bili-b", signals: ["watched"], watchPercent: 20, watchedAt: "2026-11-29T10:02:00.000Z" });
+      expect((await store.read({ signal: "watched", accountId: "bili-a" })).items[0].watchedAt).toBe("2026-11-29T10:03:00.000Z");
+
+      await store.rebuildFromSnapshots([
+        { platform: "bilibili", accountId: "bili-a", records: { history: [], favorites: [] } },
+        { platform: "kuaishou", accountId: "ks-a", records: { history: [], favorites: [] } },
+      ]);
+      expect((await store.get("bilibili:BV1WATCHAAA", { accountId: "bili-a" })).sourceAccounts[0].watchPercent).toBe(75);
+      expect((await store.read({ platform: "bilibili", accountId: "bili-a", signal: "watched" })).items.map(x => x.contentId)).not.toContain("BVofficial");
+      expect((await store.get("kuaishou:3xwatch-local", { accountId: "ks-a" })).sourceAccounts[0].watchPercent).toBe(25);
+
+      await rm(path.join(root, "content-library.json"));
+      const recovered = new ContentLibraryStore(root);
+      expect((await recovered.get("bilibili:BV1WATCHAAA", { accountId: "bili-a" })).sourceAccounts[0].watchedAt).toBe("2026-11-29T10:03:00.000Z");
+      expect((await recovered.get("kuaishou:3xwatch-local", { accountId: "ks-a" })).sourceAccounts[0].watchPercent).toBe(25);
+    } finally { await rm(root, { recursive: true, force: true }); }
   });
 
   it("supports mixed-platform topics and removes only a detached account", async () => {
@@ -215,6 +283,28 @@ describe("ContentLibraryStore", () => {
     } finally {
       await rm(root, { recursive: true, force: true });
     }
+  });
+
+  it("repairs Bilibili refresh dates and orders mixed platforms by actual activity", async () => {
+    const root = await directory();
+    try {
+      const store = new ContentLibraryStore(root);
+      const accountId = "default";
+      const unknown = { bvid: "BV1ABCDEFGHI", publishedAt: "2026-11-29T02:00:00Z" };
+      const both = { bvid: "BV2ABCDEFGHI", favoritedAt: "2026-11-22T01:00:00Z", watchedAt: "2026-11-26T01:00:00Z" };
+      await store.upsert({ platform: "bilibili", accountId, contentId: unknown.bvid, signals: ["favorited"], lastSeenAt: "2026-11-29T03:00:00Z" });
+      const snapshots = [
+        { platform: "bilibili", accountId, updatedAt: "2026-11-30T00:00:00Z", records: { favorites: [unknown, both], history: [both] } },
+        { platform: "douyin", accountId, records: { watch_history: [{ videoId: "100", occurredAt: "2026-11-25T01:00:00Z" }] } },
+      ];
+      for (const revision of ["2026-11-30", "2026-12-01"]) {
+        await store.rebuildFromSnapshots([{ ...snapshots[0], updatedAt: revision }, snapshots[1]]);
+        const { items } = await store.read();
+        expect(items.map(item => item.contentId)).toEqual([both.bvid, "100", unknown.bvid]);
+        expect(items[0].lastSeenAt).toBe("2026-11-26T01:00:00.000Z");
+        expect(items[2].lastSeenAt).toBe("1970-01-01T00:00:00.000Z");
+      }
+    } finally { await rm(root, { recursive: true, force: true }); }
   });
 
   it("keeps rebuild ordering stable and treats saved/manual as the same filter", async () => {
