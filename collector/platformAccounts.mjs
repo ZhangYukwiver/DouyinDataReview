@@ -138,7 +138,9 @@ export class PlatformAccountRegistry {
   }
 
   async hasProfile(directory) {
-    return stat(path.join(directory, "browser-profile")).then(() => true, () => false);
+    const browserProfile = await stat(path.join(directory, "browser-profile")).then(() => true, () => false);
+    if (browserProfile) return true;
+    return stat(path.join(directory, "session.json")).then(() => true, () => false);
   }
 
   async commit(next) {

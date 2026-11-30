@@ -54,6 +54,8 @@ import {
 
 import type { PersonalRecordCollection, PersonalRecordType } from "../../domain/personalRecords";
 import type { DesktopUpdateState } from "../../desktopRuntime";
+import type { ExploreConnection } from "../../services/explorer";
+import { accountLabel as platformAccountLabel, type PlatformDirectory } from "../../services/contentWorkspace";
 import { collectorAccountName, findTwinAccount, formatAccountAddedDay, type CollectorAccount, type CollectorAccounts, type CollectorStatus } from "../../services/localCollector";
 import type { AppStyle } from "../../services/appStyle";
 import type { SettingsSection } from "./SettingsDialog";
@@ -160,6 +162,15 @@ export interface SetupWorkspaceProps {
   desktopLogin: DesktopLogin | null;
   /** 嵌在工作台外壳里当一页：品牌名换成页名，「设置」「进入工作台」由侧栏管，档位按自己量到的大小算而不是窗口 */
   embedded?: boolean;
+  /** 各平台账号目录（抖音、B 站、快手），用于在连接与采集页统一展示各平台账号状态与扫码入口 */
+  platformDirectory?: PlatformDirectory | null;
+  platformConnection?: ExploreConnection | null;
+  biliEnabled?: boolean;
+  kuaishouEnabled?: boolean;
+  onRefreshPlatforms?: () => void;
+  /** 各平台（B 站 / 快手）实时采集状态与单平台同步触发器 */
+  platformSyncState?: Partial<Record<"bilibili" | "kuaishou", { busy: boolean; note?: string | null }>>;
+  onSyncPlatform?: (platform: "bilibili" | "kuaishou") => void;
 }
 
 const web = Platform.OS === "web";
@@ -291,6 +302,9 @@ function SketchSetupWorkspace({
   onInstallAppUpdate,
   desktopLogin,
   embedded,
+  platformDirectory,
+  biliEnabled = false,
+  kuaishouEnabled = false,
 }: SetupWorkspaceProps) {
   useSetupDecor();
   const windowSize = useWindowDimensions();
@@ -372,6 +386,23 @@ function SketchSetupWorkspace({
               </> : null}
               <SketchButton seed="connect" busy={busy} disabled={busy} full icon={connected ? Unplug : Link2} kind={connected ? "outline" : "ink"} label={connected ? "断开连接" : "连接采集器"} onPress={() => void (connected ? onDisconnect() : onConnect())} tall={!short} />
               </>}
+              {connected && platformDirectory && (biliEnabled || kuaishouEnabled) ? (
+                <Pressable accessibilityRole="button" onPress={() => onOpenPreferences("account")} style={[styles.row8, { flexWrap: "wrap", marginTop: 10 }, pointer]}>
+                  {(["douyin", ...(biliEnabled ? ["bilibili"] as const : []), ...(kuaishouEnabled ? ["kuaishou"] as const : [])] as const).map((plat) => {
+                    const grp = platformDirectory[plat];
+                    const active = grp?.accounts.find((a) => a.id === grp.activeId) ?? grp?.accounts[0];
+                    const on = plat === "douyin" ? status?.browserSource?.credentials === "ready" : Boolean(active?.loggedIn);
+                    const title = plat === "douyin" ? "抖音" : plat === "bilibili" ? "B 站" : "快手";
+                    const name = on ? (plat === "douyin" ? accountLabel : active ? platformAccountLabel(active) : "已登录") : "未登录";
+                    return (
+                      <View key={plat} style={{ flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, borderWidth: 1, borderColor: C.pencil, backgroundColor: C.card }}>
+                        <View style={[styles.dot, on && styles.dotOn]} />
+                        <Text style={{ fontSize: 11, color: C.text }}>{title} · {name}</Text>
+                      </View>
+                    );
+                  })}
+                </Pressable>
+              ) : null}
               {/* 报错和便签共用按钮下面这块地方：报错先写，能写几行写几行，剩下的再贴便签 */}
               <FitSlot style={styles.slotTop}>{(size) => <NoteStack error={error} notes={notes} size={size} roomy={roomy} />}</FitSlot>
             </SketchBox>

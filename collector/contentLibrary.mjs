@@ -11,7 +11,7 @@ import { documentOf } from "./knowledgeBase.mjs";
  * dimension while one canonical item represents the same platform object.
  */
 export const CONTENT_LIBRARY_SCHEMA_VERSION = 1;
-export const CONTENT_PLATFORMS = ["douyin", "xiaohongshu", "bilibili", "heybox"];
+export const CONTENT_PLATFORMS = ["douyin", "xiaohongshu", "bilibili", "kuaishou", "heybox"];
 export const CONTENT_SIGNALS = ["watched", "liked", "favorited", "saved", "manual"];
 const MAX_ENTRIES = 200_000;
 const MAX_TOPICS = 10_000;
@@ -362,14 +362,16 @@ async function mapConcurrent(values, limit, mapper) {
 function recordId(record) {
   return validId(record?.videoId)
     ?? validId(record?.contentId)
+    ?? validId(record?.photoId ?? record?.photo_id)
     ?? validId(record?.noteId ?? record?.note_id)
     ?? validId(record?.bvid)
     ?? validId(record?.aid)
-    ?? (typeof record?.url === "string" ? /\/(?:video|note|item)\/([A-Za-z0-9_-]+)/u.exec(record.url)?.[1] : null)
+    ?? (typeof record?.url === "string" ? /\/(?:video|short-video|note|item)\/([A-Za-z0-9_-]+)/u.exec(record.url)?.[1] : null)
     ?? (typeof record?.id === "string" ? record.id.replace(/^(?:watch_history|liked_videos|favorite_videos):/u, "") : null);
 }
 
 function mediaTypeOf(record, platform) {
+  if (record?.is_atlas === true || record?.isAtlas === true) return "image";
   const value = String(record?.mediaType ?? record?.type ?? "").trim().toLowerCase();
   if (value === "video") return "video";
   if (value === "image" || value === "normal" || value === "note" || value === "图文") return "image";
@@ -384,7 +386,16 @@ function recordToContent(record, platform, accountId, accountName, signal, sourc
   // Platform snapshots are periodically rebuilt. If a record has no event
   // timestamp, use the snapshot's own time (or a stable epoch fallback), never
   // Date.now(), so a refresh cannot reshuffle otherwise unchanged rows.
-  const observedAt = optionalDate(record.occurredAt ?? record.watchedAt ?? record.updatedAt ?? record.exportedAt ?? record.fetchedAt ?? record.publishedAt ?? sourceTimestamp) ?? STABLE_PLATFORM_TIMESTAMP;
+  const observedAt = optionalDate(record.occurredAt ?? record.watchedAt ?? record.savedAt ?? record.updatedAt ?? record.exportedAt ?? record.fetchedAt ?? record.publishedAt ?? record.published_at ?? sourceTimestamp) ?? STABLE_PLATFORM_TIMESTAMP;
+  const derivedStats = record.stats ?? (
+    record.like_count != null || record.view_count != null || record.comment_count != null
+      ? {
+        likeCount: record.like_count ?? null,
+        viewCount: record.view_count ?? null,
+        commentCount: record.comment_count ?? null,
+      }
+      : null
+  );
   return {
     platform,
     contentId,
@@ -392,12 +403,12 @@ function recordToContent(record, platform, accountId, accountName, signal, sourc
     title: record.title ?? record.desc ?? record.display_title ?? "",
     body: record.body ?? record.description ?? record.descText ?? null,
     author: record.author ?? record.user?.nickname ?? record.owner?.name ?? null,
-    authorId: record.authorId ?? record.user?.user_id ?? record.owner?.mid ?? null,
+    authorId: record.authorId ?? record.author_id ?? record.user?.user_id ?? record.owner?.mid ?? null,
     url: record.url ?? null,
-    coverUrl: record.coverUrl ?? record.cover ?? null,
+    coverUrl: record.coverUrl ?? record.cover_url ?? record.cover ?? null,
     mediaType,
-    publishedAt: record.publishedAt ?? null,
-    stats: record.stats ?? null,
+    publishedAt: record.publishedAt ?? record.published_at ?? null,
+    stats: derivedStats,
     accountId,
     accountName,
     signals: [signal],

@@ -1,10 +1,10 @@
 import type { ExploreConnection } from "./explorer";
 import { collectorFetch } from "./localCollector";
 
-export const platformLabels = { douyin: "抖音", xiaohongshu: "小红书", bilibili: "B 站", heybox: "小黑盒" } as const;
+export const platformLabels = { douyin: "抖音", xiaohongshu: "小红书", bilibili: "B 站", kuaishou: "快手", heybox: "小黑盒" } as const;
 export type ContentPlatform = keyof typeof platformLabels;
 // 本地资料可以包含已从工作台入口隐藏的平台。
-export const workspacePlatforms = ["douyin", "bilibili"] as const;
+export const workspacePlatforms = ["douyin", "bilibili", "kuaishou"] as const;
 export type WorkspacePlatform = typeof workspacePlatforms[number];
 export type PlatformAccount = {
   id: string; uid: string | null; nickname: string | null; avatar: string | null;

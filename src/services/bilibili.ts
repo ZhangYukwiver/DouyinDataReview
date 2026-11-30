@@ -56,6 +56,9 @@ export interface BilibiliJob {
   type: "login" | "sync";
   state: "starting" | "login" | "syncing" | "done" | "failed" | "cancelled";
   message: string;
+  qr?: string | null;
+  qrHint?: string;
+  interactive?: boolean;
   error: string | null;
   startedAt: string;
   finishedAt: string | null;
@@ -90,14 +93,14 @@ const accountQuery = (accountId: string) => `?account=${encodeURIComponent(accou
 export const getBilibiliStatus = (connection: ExploreConnection, accountId: string, signal?: AbortSignal) =>
   request<BilibiliStatus>(connection, accountQuery(accountId), { signal });
 
-export const startBilibiliLogin = (connection: ExploreConnection, accountId: string) =>
-  request<{ job: BilibiliJob }>(connection, "/login", { method: "POST", body: JSON.stringify({ account: accountId }) });
+export const startBilibiliLogin = (connection: ExploreConnection, accountId: string, options: { interactive?: boolean; replace?: boolean } = {}) =>
+  request<{ job: BilibiliJob }>(connection, "/login", { method: "POST", body: JSON.stringify({ account: accountId, ...options }) });
 
 export const startBilibiliSync = (connection: ExploreConnection, accountId: string, lists: BilibiliListKey[] = ["favorites", "history"]) =>
   request<{ job: BilibiliJob }>(connection, "/sync", { method: "POST", body: JSON.stringify({ account: accountId, lists }) });
 
-export const cancelBilibiliJob = (connection: ExploreConnection, accountId: string, jobId: string) =>
-  request<{ ok: true }>(connection, "/cancel", { method: "POST", body: JSON.stringify({ account: accountId, jobId }) });
+export const cancelBilibiliJob = (connection: ExploreConnection, accountId: string, jobId?: string) =>
+  request<{ ok: boolean }>(connection, "/cancel", { method: "POST", body: JSON.stringify({ account: accountId, ...(jobId ? { jobId } : {}) }) });
 
 export const logoutBilibili = (connection: ExploreConnection, accountId: string) =>
   request<{ ok: true }>(connection, "/logout", { method: "POST", body: JSON.stringify({ account: accountId }) });

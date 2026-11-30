@@ -129,13 +129,18 @@ import { KnowledgeWorkspace } from "./src/components/workspace/KnowledgeWorkspac
 import { BilibiliWorkspace } from "./src/components/workspace/BilibiliWorkspace";
 import { BilibiliExploreWorkspace, BilibiliFeedWorkspace } from "./src/components/workspace/BilibiliDiscovery";
 import { BilibiliChatWorkspace, BilibiliCreatorWorkspace } from "./src/components/workspace/BilibiliAccountWorkspace";
-import { startBilibiliLogin } from "./src/services/bilibili";
+import { bilibiliJobActive, getBilibiliStatus, startBilibiliSync } from "./src/services/bilibili";
+import { syncKuaishou } from "./src/services/kuaishou";
+import { KuaishouWorkspace } from "./src/components/workspace/KuaishouWorkspace";
+import { KuaishouExploreWorkspace, KuaishouFeedWorkspace } from "./src/components/workspace/KuaishouDiscovery";
+import { KuaishouCreatorWorkspace } from "./src/components/workspace/KuaishouCreatorWorkspace";
 import { CatalogWorkspace } from "./src/components/workspace/CatalogWorkspace";
 import { PlatformAccountsWorkspace, PlatformSwitcher, accountPath } from "./src/components/workspace/PlatformAccountsWorkspace";
+import { PlatformQrLoginPanel } from "./src/components/workspace/PlatformQrLoginCard";
 import { useWorkspaceRead } from "./src/components/workspace/ContentWorkspaceControls";
 import { HeyboxWorkspace } from "./src/components/workspace/HeyboxWorkspace";
-import { isBilibiliSpace, isDouyinSpace } from "./src/components/workspace/LegacyContentWorkspace";
-import { type AccountGroup, type PlatformDirectory, type WorkspacePlatform, workspaceRequest } from "./src/services/contentWorkspace";
+import { isBilibiliSpace, isDouyinSpace, isKuaishouSpace } from "./src/components/workspace/LegacyContentWorkspace";
+import { platformLabels, type AccountGroup, type PlatformDirectory, type WorkspacePlatform, workspaceRequest } from "./src/services/contentWorkspace";
 import { clearCreatorCache, Empty, ErrorLine, Loading, SmallButton } from "./src/components/workspace/CreatorKit";
 // @ts-expect-error react-native-web 没给内部模块出类型
 import VirtualizedList from "react-native-web/dist/vendor/react-native/VirtualizedList";
@@ -338,16 +343,26 @@ function AppContent() {
   const workspaceConnection = useMemo(() => collectorToken ? { baseUrl: collectorUrl, token: collectorToken } : null, [collectorUrl, collectorToken]);
   const [directoryRevision, setDirectoryRevision] = useState(0);
   const [platformSwitching, setPlatformSwitching] = useState(false);
-  const [biliSelection, setBiliSelection] = useState<{ connection: typeof workspaceConnection; previousId: string | null; group: AccountGroup }>();
+  const [platformSyncState, setPlatformSyncState] = useState<Partial<Record<"bilibili" | "kuaishou", { busy: boolean; note?: string | null }>>>({});
+  const platformSyncInFlightRef = useRef<{ bilibili: boolean; kuaishou: boolean }>({ bilibili: false, kuaishou: false });
+  const platformAutoSyncedRef = useRef<Set<string>>(new Set());
+  const syncOnePlatformRef = useRef<(platform: "bilibili" | "kuaishou") => Promise<void>>(async () => {});
+  const syncOtherLoggedInPlatformsRef = useRef<() => Promise<void>>(async () => {});
+  const [platformSelection, setPlatformSelection] = useState<{ platform: "bilibili" | "kuaishou"; connection: typeof workspaceConnection; previousId: string | null; group: AccountGroup }>();
   const [biliAuthorTarget, setBiliAuthorTarget] = useState<string | null>(null);
+  const [ksAuthorTarget, setKsAuthorTarget] = useState<string | null>(null);
+  const [douyinLoginTrigger, setDouyinLoginTrigger] = useState(0);
   const refreshDirectory = () => setDirectoryRevision(v => v + 1);
-  const directoryResult = useWorkspaceRead<{ platforms: PlatformDirectory; bilibiliEnabled?: boolean; heyboxEnabled?: boolean }>(workspaceConnection, "/v1/platform-accounts", directoryRevision);
+  const directoryResult = useWorkspaceRead<{ platforms: PlatformDirectory; bilibiliEnabled?: boolean; kuaishouEnabled?: boolean; heyboxEnabled?: boolean }>(workspaceConnection, "/v1/platform-accounts", directoryRevision);
   const loadedDirectory = directoryResult?.value?.platforms;
-  const awaitingDirectory = biliSelection && biliSelection.connection === workspaceConnection && loadedDirectory?.bilibili.activeId === biliSelection.previousId;
-  const directory = awaitingDirectory && loadedDirectory ? { ...loadedDirectory, bilibili: biliSelection.group } : loadedDirectory;
-  useEffect(() => { if (biliSelection && !awaitingDirectory) setBiliSelection(undefined); }, [biliSelection, awaitingDirectory]);
+  const awaitingDirectory = platformSelection && platformSelection.connection === workspaceConnection
+    && loadedDirectory?.[platformSelection.platform]?.activeId === platformSelection.previousId;
+  const directory = awaitingDirectory && loadedDirectory && platformSelection
+    ? { ...loadedDirectory, [platformSelection.platform]: platformSelection.group } : loadedDirectory;
+  useEffect(() => { if (platformSelection && !awaitingDirectory) setPlatformSelection(undefined); }, [platformSelection, awaitingDirectory]);
   const biliEnabled = directoryResult?.value?.bilibiliEnabled === true;
   const heyboxEnabled = directoryResult?.value?.heyboxEnabled === true;
+  const kuaishouEnabled = directoryResult?.value?.kuaishouEnabled === true;
   // 每换一次账号加一，让「自动补读」像刚连上时那样对新账号再跑一次
   const [accountEpoch, setAccountEpoch] = useState(0);
   const sparkRenewing = useSyncExternalStore(sparkRenewJob.subscribe, sparkRenewJob.snapshot)?.running === true;
@@ -1264,6 +1279,7 @@ function AppContent() {
         if (!confirmed) return;
         leaveArchiveView();
         void beginSync(collectorUrl, collectorToken);
+        void syncOtherLoggedInPlatformsRef.current();
       },
     );
   }
@@ -1282,6 +1298,7 @@ function AppContent() {
         if (!confirmed) return;
         leaveArchiveView();
         void beginSync(collectorUrl, collectorToken, true);
+        void syncOtherLoggedInPlatformsRef.current();
       },
     );
   }
@@ -2079,6 +2096,13 @@ function AppContent() {
       onDownloadAppUpdate={downloadAppUpdate}
       onInstallAppUpdate={installAppUpdate}
       embedded={storyMode}
+      platformDirectory={directory}
+      platformConnection={workspaceConnection}
+      biliEnabled={biliEnabled}
+      kuaishouEnabled={kuaishouEnabled}
+      onRefreshPlatforms={refreshDirectory}
+      platformSyncState={platformSyncState}
+      onSyncPlatform={(p) => { void syncOnePlatformRef.current(p); }}
     />
   ) : null;
   // 侧栏切页：从「连接与采集」点过去就是进工作台
@@ -2089,11 +2113,91 @@ function AppContent() {
     if (activeView === "sources") setActiveView("summary");
   };
   const space: WorkspacePlatform | null = activeView === "sources" ? null : isDouyinSpace(dashboardView) ? "douyin" :
-    isBilibiliSpace(dashboardView) ? "bilibili" : null;
+    isBilibiliSpace(dashboardView) ? "bilibili" : isKuaishouSpace(dashboardView) ? "kuaishou" : null;
   // 网页版用浏览器导入登录的面板：设置里的「账号」页签搬走后放在账号管理的抖音那栏
   const browserConnection = collectorToken && !isDesktopApp() ? { baseUrl: collectorUrl, token: collectorToken, status: collectorStatus,
     onBusyChange: setSwitchingAccount, onChange: adoptBrowserLogin } : undefined;
-  useEffect(refreshDirectory, [collectorAccounts, space, dashboardView === "platformAccounts"]);
+  const syncOnePlatform = useCallback(async (platform: "bilibili" | "kuaishou") => {
+    if (!workspaceConnection) return;
+    if (platformSyncInFlightRef.current[platform]) return;
+    const group = directory?.[platform];
+    const targetId = group?.activeId ?? group?.accounts.find((a) => a.loggedIn)?.id ?? "default";
+    platformSyncInFlightRef.current[platform] = true;
+    setPlatformSyncState((prev) => ({ ...prev, [platform]: { busy: true, note: null } }));
+    try {
+      if (platform === "bilibili") {
+        await startBilibiliSync(workspaceConnection, targetId);
+        for (let i = 0; i < 80; i += 1) {
+          await delay(1_200);
+          const st = await getBilibiliStatus(workspaceConnection, targetId);
+          if (!bilibiliJobActive(st.job)) {
+            const count = st.snapshot?.items?.length ?? 0;
+            setPlatformSyncState((prev) => ({
+              ...prev,
+              bilibili: {
+                busy: false,
+                note: st.job?.state === "failed" ? st.job.message : `已采集 ${count} 条记录`,
+              },
+            }));
+            break;
+          }
+        }
+      } else {
+        const res = await syncKuaishou(workspaceConnection, targetId, { lists: ["likes", "favorites", "history"] });
+        const liked = res.lists.likes?.count ?? 0;
+        const fav = res.lists.favorites?.count ?? 0;
+        const total = res.snapshot?.items?.length ?? (liked + fav);
+        setPlatformSyncState((prev) => ({
+          ...prev,
+          kuaishou: {
+            busy: false,
+            note: `已采集 ${total} 条（喜欢 ${liked} · 收藏 ${fav}）`,
+          },
+        }));
+      }
+      refreshDirectory();
+    } catch (err) {
+      setPlatformSyncState((prev) => ({
+        ...prev,
+        [platform]: {
+          busy: false,
+          note: err instanceof Error ? err.message : "采集失败，请重试",
+        },
+      }));
+    } finally {
+      platformSyncInFlightRef.current[platform] = false;
+    }
+  }, [directory, refreshDirectory, workspaceConnection]);
+
+  syncOnePlatformRef.current = syncOnePlatform;
+  syncOtherLoggedInPlatformsRef.current = async () => {
+    if (!workspaceConnection || !directory) return;
+    const tasks: Promise<void>[] = [];
+    if (biliEnabled && directory.bilibili?.accounts.some((a) => a.id === directory.bilibili.activeId && a.loggedIn)) {
+      tasks.push(syncOnePlatform("bilibili"));
+    }
+    if (kuaishouEnabled && directory.kuaishou?.accounts.some((a) => a.id === directory.kuaishou.activeId && a.loggedIn)) {
+      tasks.push(syncOnePlatform("kuaishou"));
+    }
+    await Promise.allSettled(tasks);
+  };
+
+  // 已登录但从未采集过的 B 站 / 快手账号，连上采集器后自动补采一次，无需手动再点
+  useEffect(() => {
+    if (!workspaceConnection || !directory || !autoSyncEnabled) return;
+    for (const plat of ["bilibili", "kuaishou"] as const) {
+      if ((plat === "bilibili" && !biliEnabled) || (plat === "kuaishou" && !kuaishouEnabled)) continue;
+      const group = directory[plat];
+      const active = group?.accounts.find((a) => a.id === group.activeId);
+      if (!active?.loggedIn || active.lastSyncedAt) continue;
+      const key = `${plat}:${active.id}`;
+      if (platformAutoSyncedRef.current.has(key)) continue;
+      platformAutoSyncedRef.current.add(key);
+      void syncOnePlatform(plat);
+    }
+  }, [autoSyncEnabled, biliEnabled, directory, kuaishouEnabled, syncOnePlatform, workspaceConnection]);
+
+  useEffect(refreshDirectory, [collectorAccounts, space, dashboardView === "platformAccounts", activeView === "sources"]);
   const chooseAccount = async (p: WorkspacePlatform, id: string) => {
     if (!workspaceConnection || platformSwitching || switchingAccount) throw new Error("正在切换账号，请稍后重试。");
     if (p === "douyin") {
@@ -2106,15 +2210,15 @@ function AppContent() {
       setPlatformSwitching(true);
       try {
         const group = await workspaceRequest<AccountGroup>(workspaceConnection, accountPath(p, id) + "/activate", { method: "POST" });
-        if (group.activeId !== id) throw new Error("B 站账号切换未完成。");
-        setBiliSelection({ connection: workspaceConnection, previousId: loadedDirectory?.bilibili.activeId ?? null, group });
+        if (group.activeId !== id) throw new Error(`${platformLabels[p]}账号切换未完成。`);
+        setPlatformSelection({ platform: p, connection: workspaceConnection, previousId: loadedDirectory?.[p]?.activeId ?? null, group });
       }
       finally { setPlatformSwitching(false); }
     }
     refreshDirectory();
   };
   const catalogProps = { connection: workspaceConnection, accounts: directory, onConnect: openSettings, onOpen: openRecord,
-    onAiSettings: () => openPreferences("ai"), biliEnabled, heyboxEnabled, revision: directoryRevision, askRequest: libraryAskRequest };
+    onAiSettings: () => openPreferences("ai"), biliEnabled, kuaishouEnabled, heyboxEnabled, revision: directoryRevision, askRequest: libraryAskRequest };
   const scopedCatalog = (page: "catalog" | "topics" | "knowledge") => privacy
     ? <View style={{ padding: 24 }}><Text>隐私模式已开启</Text></View>
     : <CatalogWorkspace key={page} page={page} {...catalogProps} />;
@@ -2133,9 +2237,16 @@ function AppContent() {
     if (!workspaceConnection || !biliAccountId) return unavailable(waitingForDirectory);
     const session = { connection: workspaceConnection, accountId: biliAccountId };
     const manageBiliAccounts = () => changeDashboardView("platformAccounts");
-    const join = <View style={{ gap: 12, padding: 24, alignItems: "flex-start" }}>
-      <Empty text="登录 B 站后可使用此功能。" />
-      <SmallButton label="前往 B 站登录" onPress={openBiliLibrary} />
+    const join = <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 28 }}>
+      <PlatformQrLoginPanel
+        accountId={biliAccountId}
+        autoStart={false}
+        connection={workspaceConnection}
+        loggedIn={false}
+        onSuccess={refreshDirectory}
+        platform="bilibili"
+        variant="inline"
+      />
     </View>;
     const onOpenAuthor = (mid: string) => { setBiliAuthorTarget(mid); changeDashboardView("bilibiliExplore"); };
     return {
@@ -2145,6 +2256,39 @@ function AppContent() {
         onUseInitialAuthor={() => setBiliAuthorTarget(null)} /> : join,
       bilibiliChat: biliAccount?.loggedIn ? <BilibiliChatWorkspace key={biliAccountId} {...session} onOpenSettings={openSettings} onManageAccount={manageBiliAccounts} /> : join,
       bilibiliCreator: biliAccount?.loggedIn ? <BilibiliCreatorWorkspace key={biliAccountId} {...session} onOpenSettings={openSettings} onManageAccount={manageBiliAccounts} /> : join,
+    };
+  })();
+  const ksAccountId = directory?.kuaishou?.activeId;
+  const ksAccount = directory?.kuaishou?.accounts.find(account => account.id === ksAccountId);
+  const openKsLibrary = () => changeDashboardView("kuaishou");
+  const ksViews = (() => {
+    const unavailable = (view: React.ReactNode) => ({
+      kuaishou: view, kuaishouFeed: view, kuaishouExplore: view, kuaishouCreator: view,
+    });
+    if (!kuaishouEnabled) return isKuaishouSpace(dashboardView) ? unavailable(<Empty text="请连接支持快手的本机采集器。" />) : undefined;
+    if (privacy) return unavailable(<Empty text="隐私模式已开启。" />);
+    if (platformSwitching) return unavailable(<Loading label="正在切换快手账号" />);
+    if (!workspaceConnection || !ksAccountId) return unavailable(waitingForDirectory);
+    const session = { connection: workspaceConnection, accountId: ksAccountId };
+    const manageKsAccounts = () => changeDashboardView("platformAccounts");
+    const join = <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 28 }}>
+      <PlatformQrLoginPanel
+        accountId={ksAccountId}
+        autoStart={false}
+        connection={workspaceConnection}
+        loggedIn={false}
+        onSuccess={refreshDirectory}
+        platform="kuaishou"
+        variant="inline"
+      />
+    </View>;
+    const onOpenAuthor = (userId: string) => { setKsAuthorTarget(userId); changeDashboardView("kuaishouExplore"); };
+    return {
+      kuaishou: <KuaishouWorkspace key={ksAccountId} enabled {...session} onOpenSettings={openSettings} onAccountChanged={refreshDirectory} onOpenAuthor={onOpenAuthor} />,
+      kuaishouFeed: storySrc ? null : ksAccount?.loggedIn ? <KuaishouFeedWorkspace key={ksAccountId} {...session} onOpenAuthor={onOpenAuthor} /> : join,
+      kuaishouExplore: ksAccount?.loggedIn ? <KuaishouExploreWorkspace key={ksAccountId} {...session} initialAuthor={ksAuthorTarget}
+        onUseInitialAuthor={() => setKsAuthorTarget(null)} /> : join,
+      kuaishouCreator: ksAccount?.loggedIn ? <KuaishouCreatorWorkspace key={ksAccountId} {...session} onOpenSettings={openSettings} onManageAccount={manageKsAccounts} onOpenKuaishou={openKsLibrary} /> : join,
     };
   })();
 
@@ -2170,8 +2314,17 @@ function AppContent() {
             onSelect={id => void chooseAccount(space, id).catch(e => showAlert("无法切换账号", e.message))}
             onManage={() => changeDashboardView("platformAccounts")} />}
           platformAccounts={privacy ? <View style={{ padding: 24 }}><Text>隐私模式已开启</Text></View> : <PlatformAccountsWorkspace connection={workspaceConnection} accounts={directory} error={directoryResult?.error}
-            onConnect={openSettings} onReload={refreshDirectory} onSelect={chooseAccount} biliEnabled={biliEnabled}
-            douyinExtra={browserConnection ? <BrowserConnectionPanel {...browserConnection} visible blocked={Boolean(loginBlocked)} /> : null} disabled={switchingAccount || platformSwitching}
+            onConnect={openSettings} onReload={refreshDirectory} onSelect={chooseAccount} biliEnabled={biliEnabled} kuaishouEnabled={kuaishouEnabled}
+            douyinExtra={browserConnection ? <BrowserConnectionPanel {...browserConnection} visible blocked={Boolean(loginBlocked)} loginTrigger={douyinLoginTrigger} /> : null}
+            douyinDesktopLogin={isDesktopApp() && collectorToken ? {
+              baseUrl: collectorUrl,
+              token: collectorToken,
+              status: collectorStatus,
+              blocked: Boolean(loginBlocked),
+              onBusyChange: (busy) => { setSwitchingAccount(busy); setLoggingIn(busy); },
+              onChange: adoptBrowserLogin,
+            } : null}
+            disabled={switchingAccount || platformSwitching}
             onDouyinSessionChange={async () => {
               if (!workspaceConnection) return;
               const requestId = ++pollRequest.current;
@@ -2180,14 +2333,18 @@ function AppContent() {
             }}
             onAddDouyin={() => changeAccount({ add: true })} onLogin={async (p, id) => {
               await chooseAccount(p, id);
-              if (p === "douyin") openLogin();
-              else if (workspaceConnection) { await startBilibiliLogin(workspaceConnection, id); openBiliLibrary(); }
+              if (p === "douyin") {
+                if (isDesktopApp()) openLogin();
+                else setDouyinLoginTrigger(v => v + 1);
+              } else if (p === "kuaishou") openKsLibrary();
+              else openBiliLibrary();
             }} />}
           douyinKnowledge={<KnowledgeWorkspace connection={workspaceConnection} accountId={collectorStatus?.account?.id ?? null}
             records={workspaceRecords} onOpenSettings={openSettings} onOpenAiSettings={() => openPreferences("ai")} />}
           heybox={heyboxEnabled || dashboardView === "heybox" ? privacy ? <View style={{ padding: 24 }}><Text>隐私模式已开启</Text></View>
             : <HeyboxWorkspace connection={workspaceConnection} onOpenSettings={openSettings} onOpen={openRecord} /> : undefined}
           bilibiliViews={biliViews} bilibiliAccount={biliAccount}
+          kuaishouViews={ksViews} kuaishouAccount={ksAccount}
           assistant={assistantInstalled ? <AssistantWorkspace connection={collectorToken ? { baseUrl: collectorUrl, token: collectorToken } : null} view={assistantView}
             videoLibrary={!privacy && !switchingAccount && collectorAccounts?.activeId ? { accountId: collectorAccounts.activeId, records: workspaceRecords } : undefined}
             onOpenSettings={() => openPreferences("ai")} onOpenLink={(url) => void openRecord(url)} onSaveDownload={saveAssistantDownload} /> : undefined}
