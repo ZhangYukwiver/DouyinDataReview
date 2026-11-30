@@ -11,7 +11,7 @@ import { documentOf } from "./knowledgeBase.mjs";
  * dimension while one canonical item represents the same platform object.
  */
 export const CONTENT_LIBRARY_SCHEMA_VERSION = 1;
-export const CONTENT_PLATFORMS = ["douyin", "xiaohongshu", "bilibili"];
+export const CONTENT_PLATFORMS = ["douyin", "xiaohongshu", "bilibili", "heybox"];
 export const CONTENT_SIGNALS = ["watched", "liked", "favorited", "saved", "manual"];
 const MAX_ENTRIES = 200_000;
 const MAX_TOPICS = 10_000;

@@ -1,7 +1,7 @@
 import type { ExploreConnection } from "./explorer";
 import { collectorFetch } from "./localCollector";
 
-export const platformLabels = { douyin: "抖音", xiaohongshu: "小红书", bilibili: "B 站" } as const;
+export const platformLabels = { douyin: "抖音", xiaohongshu: "小红书", bilibili: "B 站", heybox: "小黑盒" } as const;
 export type ContentPlatform = keyof typeof platformLabels;
 // 本地资料可以包含已从工作台入口隐藏的平台。
 export const workspacePlatforms = ["douyin", "bilibili"] as const;
@@ -11,7 +11,8 @@ export type PlatformAccount = {
   note: string | null; loggedIn: boolean; lastSyncedAt: string | null;
 };
 export type AccountGroup = { activeId: string | null; accounts: PlatformAccount[] };
-export type PlatformDirectory = Record<ContentPlatform, AccountGroup>;
+// 小黑盒一次只登录一个号，不进账号管理，登录在它自己的页上
+export type PlatformDirectory = Record<Exclude<ContentPlatform, "heybox">, AccountGroup> & { heybox?: AccountGroup };
 export const accountLabel = (a: PlatformAccount) => a.note || a.nickname || (a.uid ? `用户 ${a.uid}` : a.id === "default" ? "默认账号" : `账号 ${a.id.slice(-4)}`);
 export function accountChoiceLabel(account: PlatformAccount, group: PlatformAccount[]) {
   const name = accountLabel(account);
@@ -47,12 +48,14 @@ export async function workspaceRequest<T>(connection: ExploreConnection, path: s
   return value as T;
 }
 
-export type LibraryFilter = { platform: WorkspacePlatform | ""; accountId: string };
+// 内容库能按平台筛的，比能管理账号的平台多一个小黑盒
+export const libraryPlatforms = [...workspacePlatforms, "heybox"] as const;
+export type LibraryFilter = { platform: typeof libraryPlatforms[number] | ""; accountId: string };
 const FILTER_KEY = "content-workspace.library-filter.v1";
 export function loadLibraryFilter(): LibraryFilter {
   try {
     const value = JSON.parse(localStorage.getItem(FILTER_KEY) ?? "null");
-    if (value && workspacePlatforms.some(platform => platform === value.platform) && typeof value.accountId === "string") return value;
+    if (value && libraryPlatforms.some(platform => platform === value.platform) && typeof value.accountId === "string") return value;
   } catch { /* 浏览器未开放本地存储时仍能浏览。 */ }
   return { platform: "", accountId: "" };
 }
