@@ -126,7 +126,7 @@ import { ease, easeImage, fx, useCountUp, useDraw, useInView, ws } from "./motio
 
 const BILIBILI_SIDES = { bilibili: "catalog", bilibiliFeed: "feed", bilibiliExplore: "explore", bilibiliChat: "chat", bilibiliCreator: "creator" } as const;
 type BilibiliView = keyof typeof BILIBILI_SIDES;
-export type WorkspaceViewKey = PersonalRecordType | "live" | "feed_filtered" | "comments" | "summary" | "highlights" | "chat" | "feed" | "explore" | "creator" | "assistant" | "knowledge" | "sources" | "catalog" | "topics" | "platformAccounts" | "douyinKnowledge" | BilibiliView;
+export type WorkspaceViewKey = PersonalRecordType | "live" | "feed_filtered" | "comments" | "summary" | "highlights" | "chat" | "feed" | "explore" | "creator" | "assistant" | "knowledge" | "sources" | "catalog" | "topics" | "platformAccounts" | "douyinKnowledge" | "heybox" | BilibiliView;
 export const isBilibiliSpace = (view: WorkspaceViewKey): view is BilibiliView => Object.hasOwn(BILIBILI_SIDES, view);
 
 export interface ContentWorkspaceProps {
@@ -142,6 +142,8 @@ export interface ContentWorkspaceProps {
   knowledge?: React.ReactNode;
   bilibiliViews?: Record<BilibiliView, React.ReactNode>;
   bilibiliAccount?: { nickname?: string | null; loggedIn: boolean };
+  /** 小黑盒：采集器支持才传，没传就不出这个页签 */
+  heybox?: React.ReactNode;
   catalog?: React.ReactNode;
   topics?: React.ReactNode;
   platformAccounts?: React.ReactNode;
@@ -195,7 +197,7 @@ type IconComponent = React.ComponentType<{
 
 type NavItem<Id extends string = SideKey> = { id: Id; label: string; icon: IconComponent; accent: string };
 
-const navItems: NavItem<Exclude<WorkspaceViewKey, BilibiliView>>[] = [
+const navItems: NavItem<Exclude<WorkspaceViewKey, BilibiliView | "heybox">>[] = [
   { id: "catalog", label: "内容库", icon: LibraryBig, accent: color.cyan },
   { id: "topics", label: "专题", icon: Folder, accent: color.amber },
   { id: "platformAccounts", label: "账号管理", icon: UsersRound, accent: color.cyan },
@@ -220,7 +222,7 @@ const navItems: NavItem<Exclude<WorkspaceViewKey, BilibiliView>>[] = [
 // 一级入口在侧栏，二级用页内页签：观看历史、直播、喜欢、收藏、推荐流挡掉的、我的评论并成「内容库」，持续报告和变化线索并成「报告」
 const LIBRARY_VIEWS = ["watch_history", "live", "liked_videos", "favorite_videos", "feed_filtered", "comments"] as const;
 const isLibraryView = (view: WorkspaceViewKey) => LIBRARY_VIEWS.some(item => item === view);
-type SideKey = Exclude<WorkspaceViewKey, BilibiliView> | "library" | "report";
+type SideKey = Exclude<WorkspaceViewKey, BilibiliView | "heybox"> | "library" | "report";
 const libraryItems = navItems.filter((item) => isLibraryView(item.id));
 const reportItems = navItems.filter((item) => isReportView(item.id));
 // 刷视频、探索、创作者中心和 AI 助手是工具页：不显示条数、隐私和重新读取
@@ -238,7 +240,7 @@ const sideGroups: ReadonlyArray<{ label: string; items: NavItem<SideKey>[] }> = 
 // B 站和视频解析笔记的页面挂在对应的功能项下面
 const sideOf = (view: WorkspaceViewKey): SideKey =>
   isBilibiliSpace(view) ? BILIBILI_SIDES[view]
-    : isLibraryView(view) ? "catalog"
+    : isLibraryView(view) || view === "heybox" ? "catalog"
       : isReportView(view) ? "report"
         : view === "douyinKnowledge" ? "knowledge" : view;
 export const isDouyinSpace = (view: WorkspaceViewKey) =>
@@ -271,7 +273,7 @@ export function ContentWorkspace({
   creator,
   assistant,
   knowledge,
-  bilibiliViews, bilibiliAccount, catalog, topics, platformAccounts, platformSwitcher, douyinKnowledge,
+  bilibiliViews, bilibiliAccount, heybox, catalog, topics, platformAccounts, platformSwitcher, douyinKnowledge,
   activeView,
   records,
   liveRecords = null,
@@ -319,8 +321,8 @@ export function ContentWorkspace({
   const mainWidth = Math.max(0, width - (mobile ? 0 : 36) - sidebarWidth);
   const sideKey = sideOf(activeView);
   const biliActive = isBilibiliSpace(activeView);
-  const currentNav = navItems.find((item) => item.id === (biliActive ? sideKey : activeView)) ?? navItems[0]!;
-  const activeTool = biliActive || toolView(activeView);
+  const currentNav = navItems.find((item) => item.id === (biliActive || activeView === "heybox" ? sideKey : activeView)) ?? navItems[0]!;
+  const activeTool = biliActive || activeView === "heybox" || toolView(activeView);
   // 页面标题跟侧栏项走，内容库和报告的页签用页签名。
   const titleNav = isLibraryView(activeView) || reportView ? currentNav : navItems.find((item) => item.id === sideKey) ?? currentNav;
   // 刷视频和 AI 助手都能在设置里隐藏，没传就不进侧栏（feed 传 null 是年志盖着时先不挂播放器，侧栏照常有它）
@@ -406,7 +408,7 @@ export function ContentWorkspace({
     previousReportViewRef.current = reportView;
   }, [reportView]);
 
-  const shownCount = useCountUp(biliActive ? 0 : counts[activeView]);
+  const shownCount = useCountUp(biliActive || activeView === "heybox" ? 0 : counts[activeView]);
   const [ringRef, ringDrawn] = useDraw<View>();
 
   const changeView = (nextView: WorkspaceViewKey) => {
@@ -415,7 +417,7 @@ export function ContentWorkspace({
   };
   const openSide = (side: SideKey) => {
     const previous = lastViewBySide.current[side];
-    if (previous && (!isBilibiliSpace(previous) || bilibiliViews)) changeView(previous);
+    if (previous && (!isBilibiliSpace(previous) || bilibiliViews) && (previous !== "heybox" || heybox)) changeView(previous);
     else changeView(side === "report" ? "summary" : side === "library" ? "watch_history" : side);
   };
 
@@ -426,7 +428,7 @@ export function ContentWorkspace({
   const biliSection = (Object.keys(BILIBILI_SIDES) as BilibiliView[]).find(view => BILIBILI_SIDES[view] === sideKey);
   const biliChip = chip("bilibili", "B站", bilibiliViews ? biliSection ?? null : null);
   const chips: Chip[] | null =
-    sideKey === "catalog" ? [chip("all", "全部", "catalog"), chip("douyin", "抖音", lastLibraryView.current, isLibraryView(activeView)), biliChip]
+    sideKey === "catalog" ? [chip("all", "全部", "catalog"), chip("douyin", "抖音", lastLibraryView.current, isLibraryView(activeView)), biliChip, ...(heybox ? [chip("heybox", "小黑盒", "heybox")] : [])]
       : sideKey === "feed" || sideKey === "explore" || sideKey === "chat" || sideKey === "creator"
         ? [chip("douyin", "抖音", sideKey === "feed" && feed === undefined ? null : sideKey), biliChip]
         : sideKey === "report" ? [chip("douyin", "抖音", activeView, true), biliChip]
@@ -650,7 +652,7 @@ export function ContentWorkspace({
                 <Text numberOfLines={1} style={styles.replayButtonText}>{replayLabel}</Text>
               </Pressable>
             ) : null}
-            {(!activeTool || biliActive || ["catalog", "topics", "knowledge", "platformAccounts"].includes(activeView)) ? <Pressable
+            {(!activeTool || biliActive || ["catalog", "heybox", "topics", "knowledge", "platformAccounts"].includes(activeView)) ? <Pressable
               accessibilityLabel={privacy ? "关闭隐私模式" : "开启隐私模式"}
               accessibilityRole="switch"
               accessibilityState={{ checked: privacy }}
@@ -702,7 +704,7 @@ export function ContentWorkspace({
         ) : null}
 
         <CommentChatContext.Provider value={selfUid && !biliActive ? { selfUid, connection: commentsConnection ?? null, open: openCommentChat } : null}>
-        {biliActive ? bilibiliViews?.[activeView] : activeView === "catalog" ? catalog : activeView === "topics" ? topics : activeView === "platformAccounts" ? platformAccounts : activeView === "douyinKnowledge" ? douyinKnowledge : activeView === "sources" ? sources : activeView === "feed" ? feed : activeView === "explore" ? explore : activeView === "creator" ? creator : activeView === "assistant" ? assistant : activeView === "knowledge" ? knowledge : activeView === "chat" ? (
+        {biliActive ? bilibiliViews?.[activeView] : activeView === "heybox" ? heybox : activeView === "catalog" ? catalog : activeView === "topics" ? topics : activeView === "platformAccounts" ? platformAccounts : activeView === "douyinKnowledge" ? douyinKnowledge : activeView === "sources" ? sources : activeView === "feed" ? feed : activeView === "explore" ? explore : activeView === "creator" ? creator : activeView === "assistant" ? assistant : activeView === "knowledge" ? knowledge : activeView === "chat" ? (
           <ChatWorkspace
             key={selfUid}
             recipient={commentChat?.selfUid === selfUid ? commentChat : null}

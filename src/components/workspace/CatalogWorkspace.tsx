@@ -3,7 +3,7 @@ import { Pressable, ScrollView, Text, View } from "react-native";
 import { ChevronRight } from "lucide-react-native";
 import type { ExploreConnection } from "../../services/explorer";
 import { assistantConfigReady, isLocalAiRuntime, loadAssistantConfig } from "../../services/assistant";
-import { accountChoiceLabel, accountLabel, loadLibraryFilter, platformLabels, saveLibraryFilter, signalLabels, workspacePlatforms, workspaceRequest,
+import { accountChoiceLabel, accountLabel, libraryPlatforms, loadLibraryFilter, platformLabels, saveLibraryFilter, signalLabels, workspaceRequest,
   type LibraryAnswer, type LibraryFilter, type LibraryItem, type LibrarySignal, type LibraryTopic, type PlatformDirectory } from "../../services/contentWorkspace";
 import { Empty, ErrorLine, kit, Loading, Panel, SmallButton, Tabs } from "./CreatorKit";
 import { ConnectLibrary, contentStyles as style, SearchField, useWorkspaceRead } from "./ContentWorkspaceControls";
@@ -11,12 +11,12 @@ import { workspaceColors as color } from "./workspaceTheme";
 
 type Page = "catalog" | "topics" | "knowledge";
 type Props = { page: Page; connection: ExploreConnection | null; accounts?: PlatformDirectory; onConnect: () => void;
-  onOpen: (url: string) => Promise<void>; onAiSettings: () => void; biliEnabled: boolean; revision: number; askRequest: number };
+  onOpen: (url: string) => Promise<void>; onAiSettings: () => void; biliEnabled: boolean; heyboxEnabled: boolean; revision: number; askRequest: number };
 const api = "/v1/library";
 const pageSize = 40;
 const allSignals = [{ label: "全部记录", value: "" }, ...Object.entries(signalLabels).map(([value, label]) => ({ value, label }))];
 
-export function CatalogWorkspace({ page, connection, accounts, onConnect, onOpen, onAiSettings, biliEnabled, revision, askRequest }: Props) {
+export function CatalogWorkspace({ page, connection, accounts, onConnect, onOpen, onAiSettings, biliEnabled, heyboxEnabled, revision, askRequest }: Props) {
   const [filter, setFilter] = useState<LibraryFilter>(loadLibraryFilter);
   const [signal, setSignal] = useState("");
   const [text, setText] = useState("");
@@ -54,7 +54,7 @@ export function CatalogWorkspace({ page, connection, accounts, onConnect, onOpen
   const detail = useWorkspaceRead<{ item: LibraryItem }>(connection, selected ? api + "/items/" + encodeURIComponent(selected) + "?" + params : null, nonce + revision);
   const item = detail?.value?.item;
   useEffect(() => {
-    if (accounts && filter.platform && filter.accountId && !accounts[filter.platform].accounts.some(a => a.id === filter.accountId)) {
+    if (accounts && filter.platform && filter.accountId && !accounts[filter.platform]?.accounts.some(a => a.id === filter.accountId)) {
       const next = { platform: filter.platform, accountId: "" };
       setFilter(next); saveLibraryFilter(next); setOffset(0);
     }
@@ -73,7 +73,7 @@ export function CatalogWorkspace({ page, connection, accounts, onConnect, onOpen
     finally { setBusy(false); }
   };
   if (!connection) return <ConnectLibrary onConnect={onConnect} />;
-  const platformOptions = workspacePlatforms.filter(p => p !== "bilibili" || biliEnabled || accounts?.bilibili?.accounts.some(a => a.lastSyncedAt));
+  const platformOptions = libraryPlatforms.filter(p => p === "heybox" ? heyboxEnabled : p !== "bilibili" || biliEnabled || accounts?.bilibili?.accounts.some(a => a.lastSyncedAt));
   const filteredAccounts = filter.platform && accounts?.[filter.platform]?.accounts;
   const toggleMember = (topic: LibraryTopic, key: string) => mutate(async () => {
     const path = api + "/topics/" + encodeURIComponent(topic.id) + "/items";

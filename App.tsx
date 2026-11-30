@@ -133,6 +133,7 @@ import { startBilibiliLogin } from "./src/services/bilibili";
 import { CatalogWorkspace } from "./src/components/workspace/CatalogWorkspace";
 import { PlatformAccountsWorkspace, PlatformSwitcher, accountPath } from "./src/components/workspace/PlatformAccountsWorkspace";
 import { useWorkspaceRead } from "./src/components/workspace/ContentWorkspaceControls";
+import { HeyboxWorkspace } from "./src/components/workspace/HeyboxWorkspace";
 import { isBilibiliSpace, isDouyinSpace } from "./src/components/workspace/LegacyContentWorkspace";
 import { type AccountGroup, type PlatformDirectory, type WorkspacePlatform, workspaceRequest } from "./src/services/contentWorkspace";
 import { clearCreatorCache, Empty, ErrorLine, Loading, SmallButton } from "./src/components/workspace/CreatorKit";
@@ -340,12 +341,13 @@ function AppContent() {
   const [biliSelection, setBiliSelection] = useState<{ connection: typeof workspaceConnection; previousId: string | null; group: AccountGroup }>();
   const [biliAuthorTarget, setBiliAuthorTarget] = useState<string | null>(null);
   const refreshDirectory = () => setDirectoryRevision(v => v + 1);
-  const directoryResult = useWorkspaceRead<{ platforms: PlatformDirectory; bilibiliEnabled?: boolean }>(workspaceConnection, "/v1/platform-accounts", directoryRevision);
+  const directoryResult = useWorkspaceRead<{ platforms: PlatformDirectory; bilibiliEnabled?: boolean; heyboxEnabled?: boolean }>(workspaceConnection, "/v1/platform-accounts", directoryRevision);
   const loadedDirectory = directoryResult?.value?.platforms;
   const awaitingDirectory = biliSelection && biliSelection.connection === workspaceConnection && loadedDirectory?.bilibili.activeId === biliSelection.previousId;
   const directory = awaitingDirectory && loadedDirectory ? { ...loadedDirectory, bilibili: biliSelection.group } : loadedDirectory;
   useEffect(() => { if (biliSelection && !awaitingDirectory) setBiliSelection(undefined); }, [biliSelection, awaitingDirectory]);
   const biliEnabled = directoryResult?.value?.bilibiliEnabled === true;
+  const heyboxEnabled = directoryResult?.value?.heyboxEnabled === true;
   // 每换一次账号加一，让「自动补读」像刚连上时那样对新账号再跑一次
   const [accountEpoch, setAccountEpoch] = useState(0);
   const sparkRenewing = useSyncExternalStore(sparkRenewJob.subscribe, sparkRenewJob.snapshot)?.running === true;
@@ -2112,7 +2114,7 @@ function AppContent() {
     refreshDirectory();
   };
   const catalogProps = { connection: workspaceConnection, accounts: directory, onConnect: openSettings, onOpen: openRecord,
-    onAiSettings: () => openPreferences("ai"), biliEnabled, revision: directoryRevision, askRequest: libraryAskRequest };
+    onAiSettings: () => openPreferences("ai"), biliEnabled, heyboxEnabled, revision: directoryRevision, askRequest: libraryAskRequest };
   const scopedCatalog = (page: "catalog" | "topics" | "knowledge") => privacy
     ? <View style={{ padding: 24 }}><Text>隐私模式已开启</Text></View>
     : <CatalogWorkspace key={page} page={page} {...catalogProps} />;
@@ -2183,6 +2185,8 @@ function AppContent() {
             }} />}
           douyinKnowledge={<KnowledgeWorkspace connection={workspaceConnection} accountId={collectorStatus?.account?.id ?? null}
             records={workspaceRecords} onOpenSettings={openSettings} onOpenAiSettings={() => openPreferences("ai")} />}
+          heybox={heyboxEnabled || dashboardView === "heybox" ? privacy ? <View style={{ padding: 24 }}><Text>隐私模式已开启</Text></View>
+            : <HeyboxWorkspace connection={workspaceConnection} onOpenSettings={openSettings} onOpen={openRecord} /> : undefined}
           bilibiliViews={biliViews} bilibiliAccount={biliAccount}
           assistant={assistantInstalled ? <AssistantWorkspace connection={collectorToken ? { baseUrl: collectorUrl, token: collectorToken } : null} view={assistantView}
             videoLibrary={!privacy && !switchingAccount && collectorAccounts?.activeId ? { accountId: collectorAccounts.activeId, records: workspaceRecords } : undefined}

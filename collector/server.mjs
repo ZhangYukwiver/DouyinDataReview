@@ -40,6 +40,7 @@ import { UsageAutoConnect, discoverUsageBrowser } from "./usageAutoConnect.mjs";
 import { BrowserUsageMonitor, connectBrowserUsage } from "./browserUsage.mjs";
 import { createXiaohongshu, errorCause, XIAOHONGSHU_LISTS, XIAOHONGSHU_READS } from "./xiaohongshu.mjs";
 import { createBilibiliRoutes } from "./bilibiliRoutes.mjs";
+import { createHeybox } from "./heybox.mjs";
 import { ContentLibraryStore } from "./contentLibrary.mjs";
 import { createContentLibraryRoutes, isContentLibraryPath } from "./contentLibraryRoutes.mjs";
 
@@ -301,6 +302,7 @@ export async function startCollectorServer({
   usageBrowserConnector = connectBrowserUsage,
   usageBrowserDiscovery = discoverUsageBrowser,
   xiaohongshuContext,
+  heyboxFetch,
   bilibiliContext,
   bilibiliEnabled = process.env.DY_BILIBILI_ENABLED !== "0",
   // 抖音桌面端的数据目录和登录态读取可替换，测试里用假的客户端目录
@@ -387,6 +389,7 @@ export async function startCollectorServer({
   let switching = false;
   let browserWork = null;
   const xiaohongshu = createXiaohongshu({ dataDirectory, ...(xiaohongshuContext ? { openContext: xiaohongshuContext } : {}) });
+  const heybox = createHeybox({ dataDirectory, ...(heyboxFetch ? { fetch: heyboxFetch } : {}) });
   const bilibiliAccountRoot = path.join(dataDirectory, "bilibili");
   const bilibiliAccounts = new PlatformAccountRegistry(bilibiliAccountRoot, "bilibili");
   let bilibiliAccountLoad;
@@ -452,6 +455,7 @@ export async function startCollectorServer({
       sources.push({ platform: "xiaohongshu", accountId: account.id, file: path.join(directory, "latest.json"), identityFile: path.join(directory, "account.json") });
     }
     for (const candidate of await listBilibiliSourceCandidates()) sources.push({ platform: "bilibili", accountId: candidate.accountId, file: candidate.file });
+    sources.push(...await heybox.sourceFiles());
     return sources;
   };
   const contentLibrarySourceSignatureOf = async (sources) => {
@@ -496,6 +500,9 @@ export async function startCollectorServer({
       snapshots.push({ platform: "xiaohongshu", accountId: account.id, accountName: account.nickname, updatedAt: latest?.exported_at ?? null, records: latest ?? { lists: {} }, accountDirectory: directory, sourceFiles: [path.join(directory, "latest.json"), path.join(directory, "account.json")] });
     }
     snapshots.push(...await readBilibiliSnapshots());
+    for (const { account, fetchedAt, history, favorites } of await heybox.snapshots()) {
+      snapshots.push({ platform: "heybox", accountId: account.id, accountName: account.name, updatedAt: fetchedAt, records: { lists: { history, favorites } } });
+    }
     return snapshots;
   };
   const refreshContentLibrary = async ({ force = false } = {}) => {
@@ -953,6 +960,12 @@ export async function startCollectorServer({
       return;
     }
 
+    const heyboxReply = await heybox.handle({ method: request.method, pathname: url.pathname, loopback: isLoopbackAddress(request.socket.remoteAddress ?? "") });
+    if (heyboxReply) {
+      sendJson(response, heyboxReply.status, heyboxReply.body);
+      return;
+    }
+
     const platformAccountMatch = url.pathname.match(/^\/v1\/platform-accounts(?:\/([^/]+)(?:\/([^/]+)(\/activate|\/logout|\/impact)?)?)?$/u);
     if (platformAccountMatch) {
       const listing = request.method === "GET" && !platformAccountMatch[2];
@@ -985,6 +998,7 @@ export async function startCollectorServer({
               bilibili: bilibiliAccountList(),
             },
             bilibiliEnabled: Boolean(bilibiliEnabled),
+            heyboxEnabled: true,
           });
         } else if (!platform) {
           sendJson(response, 404, { error: "not_found" });
@@ -1961,7 +1975,7 @@ export async function startCollectorServer({
     const background = [...backgroundSyncs.values()];
     backgroundSyncs.clear();
     await Promise.allSettled(background.map(entry => entry.closing ?? entry.runtime.shutdown()));
-    await Promise.allSettled([xiaohongshu.cancel(), bilibiliRoutes.service.close()]);
+    await Promise.allSettled([xiaohongshu.cancel(), heybox.cancel(), bilibiliRoutes.service.close()]);
     browserLoginController?.abort();
     await usageAutoConnect.close();
     await usageBrowser.stop().catch(() => {});
