@@ -22,6 +22,7 @@ import {
   Image as ImageIcon,
   LockKeyhole,
   MessageCircle,
+  MessageSquareReply,
   Mic,
   Phone,
   Pause,
@@ -48,6 +49,11 @@ import { buildSparks, mergeOfficialSparks, shiftDay, SPARK_LIT_DAYS, sparkDayKey
 import { loadChatStreaks, loadLiveMessages } from "../../services/chatLive";
 import { CHAT_SEND_UNCONFIRMED, sendChatMessage, type ChatSendConnection, type ChatSendOutcome } from "../../services/chatSend";
 import { MAX_SPARK_BATCH, sparkRenewJob, type SparkPayload, type SparkRenewRun, type SparkSendState, type SparkSendUpdate } from "../../services/sparkRenew";
+import { closeExplore, readExplore, type ExploreComment, type ExploreVideo } from "../../services/explorer";
+import {
+  COMMENT_DM_NAME, MAX_COMMENT_DM_BATCH, commentDmBadge, commentDmJob, commentDmReport, commentDmStoreKey, commentDmTargets, fillCommentDm, loadCommentDmDraft,
+  loadCommentDmSent, markCommentDmSent, readVideoComments, saveCommentDmDraft, videoQueryFromText, type CommentDmFilter, type CommentDmRun,
+} from "../../services/commentDm";
 import type { PersonalRecordCollection, PersonalVideoRecord } from "../../domain/personalRecords";
 import { type CollectorStatus, LocalCollectorError, isChatReceiving } from "../../services/localCollector";
 import { alpha, workspaceColors as color, workspaceFonts as font, workspaceRadii as radius } from "./workspaceTheme";
@@ -241,7 +247,9 @@ export function ChatWorkspace({
   // the most frequent sender (which can be a friend or the self-chat thread).
   const selfId = status?.account?.uid?.trim() || null;
   const selectedAccountId = accountId ?? status?.account?.id ?? null;
-  const [sparkBoard, setSparkBoard] = useState(false);
+  // 右边那栏换成哪块看板：火花，或者评论私信
+  const [board, setBoard] = useState<"sparks" | "comments" | null>(null);
+  const sparkBoard = board === "sparks";
   const [filter, setFilter] = useState<ChatFilter>("all");
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(recipient?.id ?? null);
@@ -310,11 +318,11 @@ export function ChatWorkspace({
 
   const selected = rows.find((row) => row.id === selectedId) ?? null;
   const selectedForDetail = query.trim() && filteredRows.length === 0 ? null : selected;
-  const showDetail = !mobile || mobileDetail || sparkBoard;
+  const showDetail = !mobile || mobileDetail || board !== null;
   const totalMessages = countChatMessages(messages, conversations);
 
   const selectConversation = (row: ChatConversationRow) => {
-    setSparkBoard(false);
+    setBoard(null);
     setSelectedId(row.id);
     if (mobile) setMobileDetail(true);
   };
@@ -348,6 +356,8 @@ export function ChatWorkspace({
   const sendMessage = (conversationId: string, text: string) =>
     sendChatMessage(sendConnection!, conversationId, text, selectedAccountId, recipient?.id === conversationId ? recipient.uid : undefined);
   const renewRun = useSyncExternalStore(sparkRenewJob.subscribe, sparkRenewJob.snapshot);
+  const dmRun = useSyncExternalStore(commentDmJob.subscribe, commentDmJob.snapshot);
+  const dmStoreKey = commentDmStoreKey(status?.account?.id);
 
   return (
     <View style={styles.workspace} testID="chat-workspace">
@@ -363,6 +373,7 @@ export function ChatWorkspace({
         </View>
         <View style={styles.receptionActions}>
           {renewRun ? <SparkRenewStatus run={renewRun} /> : null}
+          {dmRun ? <CommentDmStatus run={dmRun} /> : null}
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={!connected ? "连接采集器" : receiving ? "暂停接收" : "开始接收"}
@@ -399,7 +410,9 @@ export function ChatWorkspace({
           onFocusSearch={() => searchRef.current?.focus()}
           onOpenSettings={onOpenSettings}
           onSelect={selectConversation}
-          onToggleSparks={() => setSparkBoard((open) => !open)}
+          onToggleSparks={() => setBoard((open) => open === "sparks" ? null : "sparks")}
+          onToggleComments={() => setBoard((open) => open === "comments" ? null : "comments")}
+          commentBoard={board === "comments"}
           sparkAlerts={sparkAlerts}
           sparkBoard={sparkBoard}
           query={query}
@@ -421,7 +434,9 @@ export function ChatWorkspace({
               onFocusSearch={() => searchRef.current?.focus()}
               onOpenSettings={onOpenSettings}
               onSelect={selectConversation}
-              onToggleSparks={() => setSparkBoard((open) => !open)}
+              onToggleSparks={() => setBoard((open) => open === "sparks" ? null : "sparks")}
+              onToggleComments={() => setBoard((open) => open === "comments" ? null : "comments")}
+              commentBoard={board === "comments"}
               sparkAlerts={sparkAlerts}
               sparkBoard={sparkBoard}
               query={query}
@@ -431,7 +446,7 @@ export function ChatWorkspace({
               setQuery={setQuery}
               totalMessages={totalMessages}
               privacy={privacy}
-              selectedId={sparkBoard ? null : selectedId}
+              selectedId={board ? null : selectedId}
             />
           ) : null}
           {sparkBoard ? (
@@ -440,7 +455,7 @@ export function ChatWorkspace({
               live={receiving && status?.chatConnection === "connected"}
               mobile={mobile}
               now={now}
-              onBack={() => setSparkBoard(false)}
+              onBack={() => setBoard(null)}
               onOpen={openFromBoard}
               privacy={privacy}
               rows={rows}
@@ -451,6 +466,18 @@ export function ChatWorkspace({
               draftKey={renewDraftKey(status?.account?.id)}
               targets={rows}
               videos={shareVideos}
+            />
+          ) : board === "comments" ? (
+            <CommentDmBoard
+              connection={sendConnection && connected ? sendConnection : null}
+              accountId={selectedAccountId}
+              key={dmStoreKey}
+              mobile={mobile}
+              onBack={() => setBoard(null)}
+              privacy={privacy}
+              selfUid={selfId && /^[1-9]\d{0,18}$/u.test(selfId) ? selfId : null}
+              sendBlock={sendBlock}
+              storeKey={dmStoreKey}
             />
           ) : <ChatDetailPane
             key={selectedForDetail?.id ?? "none"}
@@ -481,6 +508,8 @@ function ChatListPane({
   onOpenSettings,
   onSelect,
   onToggleSparks,
+  onToggleComments,
+  commentBoard,
   sparkAlerts,
   sparkBoard,
   query,
@@ -500,6 +529,8 @@ function ChatListPane({
   onOpenSettings: () => void;
   onSelect: (row: ChatConversationRow) => void;
   onToggleSparks: () => void;
+  onToggleComments: () => void;
+  commentBoard: boolean;
   sparkAlerts: number;
   sparkBoard: boolean;
   query: string;
@@ -539,6 +570,17 @@ function ChatListPane({
               <Text style={styles.sparkBadgeText}>{sparkAlerts}</Text>
             </View>
           ) : null}
+        </Pressable>
+        <Pressable
+          accessibilityLabel="评论私信：读视频评论，私信回复评论的人"
+          accessibilityRole="button"
+          accessibilityState={{ selected: commentBoard }}
+          {...fx({ hover: "raise", ws: commentBoard ? "btn square on" : "btn square" })}
+          onPress={onToggleComments}
+          style={({ pressed }) => [styles.iconButton, commentBoard && styles.iconButtonActive, pressed && styles.pressed, webPointer]}
+          testID="chat-comment-dm-toggle"
+        >
+          <MessageSquareReply color={commentBoard ? color.amber : color.textSecondary} size={19} strokeWidth={2} />
         </Pressable>
         <Pressable
           accessibilityLabel="聚焦搜索聊天"
@@ -1194,6 +1236,293 @@ function SparkRenewStatus({ run }: { run: SparkRenewRun }) {
         {run.running ? <Pause color={color.textSecondary} size={13} /> : <X color={color.textSecondary} size={13} />}
         <Text style={styles.receptionButtonText}>{run.running ? "停下" : "收起"}</Text>
       </Pressable>
+    </View>
+  );
+}
+
+// 聊天页顶上的一条进度：评论私信在看板外面接着发
+function CommentDmStatus({ run }: { run: CommentDmRun }) {
+  return (
+    <View style={styles.renewStatus} testID="chat-comment-dm-status">
+      <MessageSquareReply color={color.amber} size={12} strokeWidth={2} />
+      <Text accessibilityLabel={`评论私信：${commentDmReport(run)}`} accessibilityLiveRegion="polite" numberOfLines={1} style={styles.renewStatusText}>{commentDmBadge(run)}</Text>
+      <Pressable accessibilityLabel={run.running ? "停下评论私信" : "收起评论私信结果"} accessibilityRole="button" onPress={run.running ? commentDmJob.stop : commentDmJob.dismiss}
+        {...ws("btn small")} style={({ pressed }) => [styles.receptionButton, pressed && styles.pressed, webPointer]} testID="chat-comment-dm-status-action">
+        {run.running ? <Pause color={color.textSecondary} size={13} /> : <X color={color.textSecondary} size={13} />}
+        <Text style={styles.receptionButtonText}>{run.running ? "停下" : "收起"}</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+const COMMENT_DM_DAYS: ReadonlyArray<[number | null, string]> = [[null, "全部"], [1, "24 小时内"], [3, "3 天内"], [7, "7 天内"]];
+type CommentReadState = "idle" | "reading" | "done" | "limited" | "stopped";
+
+// 评论私信：粘贴视频链接读评论 → 按关键词和时间筛出评论的人 → 一人一条私信，在看板外面一位位发。
+function CommentDmBoard({ accountId, connection, mobile, onBack, privacy, selfUid, sendBlock, storeKey }: {
+  accountId: string | null;
+  connection: ChatSendConnection | null;
+  mobile: boolean;
+  onBack: () => void;
+  privacy: boolean;
+  /** 当前登录的抖音 UID：私信会话 ID 要用它 */
+  selfUid: string | null;
+  sendBlock: string | null;
+  /** 草稿和「已私信过谁」按抖音账号分开存 */
+  storeKey: string;
+}) {
+  const [draft] = useState(() => loadCommentDmDraft(storeKey));
+  const [link, setLink] = useState(draft.link);
+  const [template, setTemplate] = useState(draft.template);
+  const [filter, setFilter] = useState(draft.filter);
+  const [video, setVideo] = useState<ExploreVideo | null>(null);
+  const [comments, setComments] = useState<ExploreComment[]>([]);
+  const [readState, setReadState] = useState<CommentReadState>("idle");
+  const [error, setError] = useState<string | null>(null);
+  // 默认全选；这里记的是手动取消勾选的人，换筛选条件时新出来的人照样勾上
+  const [unpicked, setUnpicked] = useState<ReadonlySet<string>>(new Set());
+  const [confirming, setConfirming] = useState(false);
+  const reader = useRef<AbortController | null>(null);
+  useEffect(() => () => reader.current?.abort(), []);
+  useEffect(() => saveCommentDmDraft(storeKey, { link, template, filter }), [filter, link, storeKey, template]);
+  const run = useSyncExternalStore(commentDmJob.subscribe, commentDmJob.snapshot);
+  const running = run?.running ?? false;
+  const videoId = video?.videoId ?? null;
+  // 发出去一位就记一位；run 每变一次重读，发过的人马上从名单里拿掉（勾着「跳过」时）
+  const sent = useMemo(() => (videoId ? loadCommentDmSent(storeKey, videoId) : {}), [run, storeKey, videoId]);
+  const targets = useMemo(() => commentDmTargets(comments, filter, { selfUid, sent }), [comments, filter, selfUid, sent]);
+  const chosen = targets.filter((target) => !unpicked.has(target.uid));
+  const batch = chosen.slice(0, MAX_COMMENT_DM_BATCH);
+  const query = videoQueryFromText(link);
+  const reading = readState === "reading";
+  const thisRun = run && run.videoId === videoId ? run : null;
+  const nameOf = (name: string) => privacy ? "评论者" : name;
+  const updateFilter = (patch: Partial<CommentDmFilter>) => { setFilter((value) => ({ ...value, ...patch })); setConfirming(false); };
+  const toggle = (uid: string) => {
+    setConfirming(false);
+    setUnpicked((value) => { const next = new Set(value); if (!next.delete(uid)) next.add(uid); return next; });
+  };
+
+  async function read() {
+    if (!connection || !query || reading) return;
+    const controller = new AbortController();
+    reader.current = controller;
+    setReadState("reading"); setError(null); setVideo(null); setComments([]); setUnpicked(new Set()); setConfirming(false);
+    const last = { pages: 0, limited: false };
+    try {
+      const detail = await readExplore(connection, query, controller.signal);
+      void closeExplore(connection, [detail.sessionId]).catch(() => {});
+      if (!detail.video?.videoId) throw new Error("没读到这条视频，换个链接试试。");
+      setVideo(detail.video);
+      await readVideoComments(connection, detail.video.videoId, {
+        signal: controller.signal,
+        onPage: (page) => { last.pages += 1; last.limited = page.limited; setComments(page.items as ExploreComment[]); },
+      });
+      setReadState(last.limited ? "limited" : "done");
+    } catch (cause) {
+      if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "读取失败，请重试。");
+      setReadState(last.pages ? "stopped" : "idle");
+    } finally {
+      if (reader.current === controller) reader.current = null;
+    }
+  }
+  function start() {
+    if (!connection || !selfUid || !videoId || !batch.length) return;
+    setConfirming(false);
+    commentDmJob.start(connection, selfUid, videoId, batch, template, (uid) => markCommentDmSent(storeKey, videoId, uid), accountId);
+  }
+
+  const readLabel = reading ? `正在读评论，已读 ${comments.length} 条…`
+    : readState === "done" ? `评论读完了，共 ${comments.length} 条。`
+      : readState === "limited" ? `读了最前面的 ${comments.length} 条（一条视频最多读 500 条）。`
+        : readState === "stopped" ? `读了 ${comments.length} 条，没读完。` : null;
+  const reason = running ? null : sendBlock ?? (!selfUid ? "没读到当前登录的抖音账号，重新连接采集器后再发"
+    : !videoId ? "先读一条视频的评论" : reading ? "评论还在读，读完再发"
+      : !batch.length ? (targets.length ? "先勾选要私信的人" : "没有要私信的人") : !template.trim() ? "先写好私信内容" : null);
+  const plan = `会给 ${batch.length} 位评论者各发一条私信，一条隔 10–20 秒，发完前可以随时停下。`
+    + (chosen.length > batch.length ? `选了 ${chosen.length} 位，这一轮先发前 ${batch.length} 位，发完再点一次接着发（发过的会跳过）。` : "");
+  const preview = batch[0] && template.trim() ? fillCommentDm(template, nameOf(batch[0].name)) : null;
+
+  return (
+    <View {...fx({ motion: "fade" })} style={[styles.detailPane, mobile && styles.detailPaneMobile]} testID="chat-comment-dm-board">
+      <View {...ws("c-dhead")} style={styles.detailHeader}>
+        {mobile ? (
+          <Pressable accessibilityLabel="返回聊天列表" accessibilityRole="button" onPress={onBack} style={({ pressed }) => [styles.detailBackButton, pressed && styles.pressed, webPointer]}>
+            <ChevronLeft color={color.textSecondary} size={21} strokeWidth={2} />
+          </Pressable>
+        ) : null}
+        <View style={styles.detailHeaderCopy}>
+          <Text {...ws("c-dtitle")} style={styles.detailTitle}>评论私信</Text>
+          <Text style={styles.detailMeta}>读一条视频的评论，挑出要回的人，一人发一条私信。</Text>
+        </View>
+        {!mobile ? (
+          <Pressable accessibilityLabel="关闭评论私信" accessibilityRole="button" {...fx({ hover: "raise", ws: "btn square" })} onPress={onBack} style={({ pressed }) => [styles.iconButton, pressed && styles.pressed, webPointer]}>
+            <X color={color.textSecondary} size={17} />
+          </Pressable>
+        ) : null}
+      </View>
+
+      <ScrollView contentContainerStyle={styles.sparkContent} showsVerticalScrollIndicator={false}>
+        <View {...ws("c-sparklist")} style={styles.renewPanel} testID="chat-comment-dm-video">
+          <Text style={styles.renewLabel}>视频</Text>
+          <View style={styles.dmLinkRow}>
+            <TextInput accessibilityLabel="视频链接" autoCapitalize="none" autoCorrect={false} editable={!reading} onChangeText={setLink} onSubmitEditing={() => void read()}
+              placeholder="粘贴视频链接、分享口令或作品 ID" placeholderTextColor={color.textMuted} {...ws("c-input")} style={styles.composerInput} value={link} />
+            {reading ? (
+              <Pressable accessibilityRole="button" onPress={() => reader.current?.abort()} {...ws("btn small")} style={({ pressed }) => [styles.receptionButton, pressed && styles.pressed, webPointer]} testID="chat-comment-dm-stop-read">
+                <Pause color={color.textSecondary} size={13} />
+                <Text style={styles.receptionButtonText}>停下</Text>
+              </Pressable>
+            ) : (
+              <Pressable accessibilityRole="button" aria-disabled={!connection || !query} disabled={!connection || !query} onPress={() => void read()}
+                {...ws("btn small")} style={({ pressed }) => [styles.receptionButton, (!connection || !query) && styles.composerDisabled, pressed && styles.pressed, webPointer]} testID="chat-comment-dm-read">
+                <RefreshCw color={color.textSecondary} size={13} />
+                <Text style={styles.receptionButtonText}>{video ? "重新读取" : "读取评论"}</Text>
+              </Pressable>
+            )}
+          </View>
+          {!connection ? <Text style={styles.renewHint}>连接采集器后才能读评论。</Text>
+            : link.trim() && !query ? <Text style={styles.renewHint}>认不出这个链接：粘贴抖音视频链接（v.douyin.com 短链接也行）、整段分享口令或作品 ID。</Text> : null}
+          {video ? (
+            <View style={styles.dmVideo}>
+              {video.coverUrl && !privacy ? <Image resizeMode="cover" source={{ uri: video.coverUrl }} style={styles.dmCover} />
+                : <View style={[styles.dmCover, styles.renewCoverEmpty]}><Video color={color.textMuted} size={16} /></View>}
+              <View style={styles.sparkCopy}>
+                <Text numberOfLines={2} style={styles.renewTargetName}>{privacy ? "视频标题已隐藏" : renderEmojiText(video.title || "无标题", 12)}</Text>
+                <Text numberOfLines={1} style={styles.renewHint}>{[video.author && !privacy ? `@${video.author}` : null, typeof video.stats?.commentCount === "number" ? `抖音显示 ${formatCount(video.stats.commentCount)} 条评论` : null].filter(Boolean).join(" · ")}</Text>
+              </View>
+            </View>
+          ) : null}
+          {readLabel ? <Text accessibilityLiveRegion="polite" style={styles.renewHint}>{readLabel}{readState !== "idle" && !reading ? " 只读一级评论，楼里的回复不算。" : ""}</Text> : null}
+          {error ? <Text accessibilityLiveRegion="polite" style={[styles.renewHint, styles.renew_failed]}>{error}</Text> : null}
+        </View>
+
+        {video ? (
+          <View {...ws("c-sparklist")} style={styles.renewPanel} testID="chat-comment-dm-filter">
+            <View style={styles.renewLine}>
+              <Text style={styles.renewLabel}>筛选评论</Text>
+              <Text style={styles.renewCount}>{targets.length} 人符合</Text>
+            </View>
+            <TextInput accessibilityLabel="评论里包含" editable={!running} onChangeText={(value) => updateFilter({ include: value })} placeholder="评论里包含哪些词，空格隔开，有一个就算；不填就是全部"
+              placeholderTextColor={color.textMuted} {...ws("c-input")} style={[styles.composerInput, styles.renewInput]} value={filter.include} />
+            <TextInput accessibilityLabel="评论里有这些词的不发" editable={!running} onChangeText={(value) => updateFilter({ exclude: value })} placeholder="评论里有这些词的不发，空格隔开"
+              placeholderTextColor={color.textMuted} {...ws("c-input")} style={[styles.composerInput, styles.renewInput]} value={filter.exclude} />
+            <View style={styles.renewLine}>
+              <View accessibilityRole="tablist" style={styles.renewTabs}>
+                {COMMENT_DM_DAYS.map(([days, label]) => (
+                  <Pressable accessibilityRole="tab" aria-selected={filter.days === days} disabled={running} key={label} onPress={() => updateFilter({ days })}
+                    {...ws("btn small", filter.days === days && "on")} style={({ pressed }) => [styles.receptionButton, filter.days === days && styles.renewTabOn, pressed && styles.pressed, webPointer]}>
+                    <Text style={[styles.receptionButtonText, filter.days === days && styles.renewTabTextOn]}>{label}</Text>
+                  </Pressable>
+                ))}
+              </View>
+              <Pressable accessibilityRole="checkbox" aria-checked={filter.skipSent} disabled={running} onPress={() => updateFilter({ skipSent: !filter.skipSent })}
+                style={({ pressed }) => [styles.dmSkip, pressed && styles.pressed, webPointer]} testID="chat-comment-dm-skip-sent">
+                <View style={[styles.renewCheck, filter.skipSent && styles.renewCheckOn]}>{filter.skipSent ? <Check color={color.canvas} size={12} strokeWidth={3} /> : null}</View>
+                <Text style={styles.renewHint}>跳过这条视频下私信过的人</Text>
+              </Pressable>
+            </View>
+            <View style={styles.renewLine}>
+              <Text style={styles.renewLabel}>私信谁</Text>
+              <Text style={styles.renewCount}>已选 {chosen.length} 人</Text>
+              <View style={styles.renewChips}>
+                {([["全选", () => setUnpicked(new Set())], ["清空", () => setUnpicked(new Set(targets.map((target) => target.uid)))]] as Array<[string, () => void]>).map(([label, action]) => (
+                  <Pressable accessibilityRole="button" disabled={running} key={label} onPress={() => { setConfirming(false); action(); }} {...ws("btn small")}
+                    style={({ pressed }) => [styles.receptionButton, pressed && styles.pressed, running && styles.composerDisabled, webPointer]}>
+                    <Text style={styles.receptionButtonText}>{label}</Text>
+                  </Pressable>
+                ))}
+              </View>
+            </View>
+            <ScrollView style={styles.renewTargets} testID="chat-comment-dm-targets">
+              {targets.map((target, index) => {
+                const checked = !unpicked.has(target.uid);
+                const name = nameOf(target.name);
+                return (
+                  <Pressable accessibilityLabel={`${name}：${privacy ? "评论内容已隐藏" : target.comment.text || "图片或表情"}`} accessibilityRole="checkbox" aria-checked={checked} disabled={running} key={target.uid}
+                    onPress={() => toggle(target.uid)} style={({ pressed }) => [styles.renewTarget, index > 0 && styles.sparkRowDivided, pressed && styles.pressed, webPointer]}>
+                    <View style={[styles.renewCheck, checked && styles.renewCheckOn, ease("background-color,border-color", 160)]}>{checked ? <View {...fx({ motion: "pop" })}><Check color={color.canvas} size={12} strokeWidth={3} /></View> : null}</View>
+                    <ChatAvatar accent={avatarPalette[hashString(target.uid) % avatarPalette.length]!} avatarUrl={target.avatar} initials={initialsFor(target.name, "friend")} kind="friend" privacy={privacy} size={28} />
+                    <View style={styles.sparkCopy}>
+                      <Text numberOfLines={1} style={styles.renewTargetName}>{name}</Text>
+                      <Text numberOfLines={2} style={styles.renewHint}>{privacy ? "评论内容已隐藏" : target.comment.text ? renderEmojiText(target.comment.text, 12) : "[图片或表情]"}</Text>
+                    </View>
+                    <View style={styles.dmMeta}>
+                      <Text style={styles.sparkLeft}>{formatChatListTime(target.comment.publishedAt)}</Text>
+                      {target.sentAt ? <Text style={[styles.sparkLeft, styles.renew_sent]}>私信过</Text> : null}
+                    </View>
+                  </Pressable>
+                );
+              })}
+              {!targets.length ? <Text style={[styles.renewHint, styles.renewEmpty]}>{reading ? "正在读评论…" : comments.length ? "没有对得上的评论，换个词或放宽时间试试。" : "这条视频还没有读到评论。"}</Text> : null}
+            </ScrollView>
+          </View>
+        ) : null}
+
+        <View {...ws("c-sparklist")} style={styles.renewPanel} testID="chat-comment-dm-compose">
+          <View style={styles.renewLine}>
+            <Text style={styles.renewLabel}>私信内容</Text>
+            <View style={styles.renewChips}>
+              <Pressable accessibilityRole="button" disabled={running} onPress={() => { setConfirming(false); setTemplate((value) => value + COMMENT_DM_NAME); }} {...ws("btn small")}
+                style={({ pressed }) => [styles.receptionButton, pressed && styles.pressed, running && styles.composerDisabled, webPointer]}>
+                <Text style={styles.receptionButtonText}>插入昵称</Text>
+              </Pressable>
+            </View>
+          </View>
+          <TextInput accessibilityLabel="私信内容" editable={!running} maxLength={1000} multiline onChangeText={(value) => { setConfirming(false); setTemplate(value); }}
+            placeholder={`想说的话，${COMMENT_DM_NAME} 会换成对方的昵称`}
+            placeholderTextColor={color.textMuted} {...ws("c-input")} style={[styles.composerInput, styles.renewInput, webAutoHeight]} value={template} />
+          {preview ? <Text style={styles.renewHint}>预览 · 发给「{nameOf(batch[0]!.name)}」：{privacy ? "内容已隐藏" : preview}</Text> : null}
+          <View style={styles.renewFooter}>
+            <Text accessibilityLiveRegion="polite" style={[styles.renewHint, styles.renewReport]}>
+              {thisRun ? commentDmReport(thisRun) : confirming ? `确定给这 ${batch.length} 位各发一条私信？发出去就撤不回了。` : reason ?? plan}
+            </Text>
+            {running ? (
+              <Pressable accessibilityRole="button" onPress={commentDmJob.stop} {...ws("btn small")} style={({ pressed }) => [styles.receptionButton, pressed && styles.pressed, webPointer]} testID="chat-comment-dm-stop">
+                <Pause color={color.textSecondary} size={13} />
+                <Text style={styles.receptionButtonText}>停下</Text>
+              </Pressable>
+            ) : confirming && !reason ? (
+              <>
+                <Pressable accessibilityRole="button" onPress={() => setConfirming(false)} {...ws("btn small")} style={({ pressed }) => [styles.receptionButton, pressed && styles.pressed, webPointer]}>
+                  <Text style={styles.receptionButtonText}>再看看</Text>
+                </Pressable>
+                <Pressable accessibilityRole="button" onPress={start} {...ws("btn-solid", "on")} style={({ pressed }) => [styles.renewStart, pressed && styles.pressed, webPointer]} testID="chat-comment-dm-confirm">
+                  <Send color={color.canvas} size={13} strokeWidth={2} />
+                  <Text style={styles.renewStartText}>确认发送</Text>
+                </Pressable>
+              </>
+            ) : (
+              <Pressable accessibilityRole="button" aria-disabled={Boolean(reason)} disabled={Boolean(reason)} onPress={() => setConfirming(true)}
+                {...ws("btn-solid", !reason && "on")} style={({ pressed }) => [styles.renewStart, reason && styles.composerDisabled, pressed && styles.pressed, webPointer]} testID="chat-comment-dm-start">
+                <Send color={color.canvas} size={13} strokeWidth={2} />
+                <Text style={styles.renewStartText}>私信 {batch.length} 位</Text>
+              </Pressable>
+            )}
+          </View>
+          {thisRun && !running && reason ? <Text style={styles.renewHint}>{reason}</Text> : null}
+          {thisRun ? (
+            <View style={styles.renewTargets} testID="chat-comment-dm-progress">
+              {thisRun.targets.map(({ uid, name }, index) => {
+                const update = thisRun.progress[uid];
+                const state = update?.state ?? "waiting";
+                return (
+                  <View key={uid} style={[styles.renewTarget, index > 0 && styles.sparkRowDivided]}>
+                    <View style={styles.sparkCopy}>
+                      <Text numberOfLines={1} style={styles.renewTargetName}>{nameOf(name)}</Text>
+                      {update?.message && state !== "sent" ? <Text numberOfLines={2} style={styles.renewHint}>{update.message}</Text> : null}
+                    </View>
+                    <Text style={[styles.sparkLeft, styles[`renew_${state}`]]}>{sparkStateLabel[state]}</Text>
+                  </View>
+                );
+              })}
+            </View>
+          ) : null}
+          <Text style={styles.renewNote}>
+            抖音的规矩：对方回复或关注你之前，只能给 TA 发一条文字消息；对方关了陌生人私信的会发不出去。一轮最多 {MAX_COMMENT_DM_BATCH} 位、一条隔 10–20 秒，短时间给很多人发一样的话可能被限制，带上{COMMENT_DM_NAME}会好一些。发出去的消息和普通私信一样，在聊天列表里看得到。
+          </Text>
+        </View>
+      </ScrollView>
     </View>
   );
 }
@@ -2105,6 +2434,11 @@ const styles = StyleSheet.create({
   renewTargetName: { color: color.text, fontSize: 12, fontWeight: "800" },
   renewTargetNote: { flexDirection: "row", alignItems: "center", gap: 4, marginTop: 2 },
   renewEmpty: { padding: 14, textAlign: "center" },
+  dmLinkRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  dmVideo: { flexDirection: "row", alignItems: "center", gap: 10 },
+  dmCover: { width: 42, height: 56, borderRadius: radius.small, backgroundColor: color.surfaceMuted },
+  dmSkip: { flexDirection: "row", alignItems: "center", gap: 6, marginLeft: "auto" },
+  dmMeta: { alignItems: "flex-end" },
   renewStatus: { flexDirection: "row", alignItems: "center", gap: 7, flexShrink: 1, minWidth: 0 },
   renewStatusText: { flexShrink: 1, color: color.amber, fontSize: 10, fontWeight: "800" },
   renew_waiting: { color: color.textMuted },

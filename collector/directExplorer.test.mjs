@@ -65,6 +65,17 @@ describe("code-based exploration", () => {
     await expect(value.read({ kind: "detail", id: "1234567890" })).rejects.toMatchObject({ code: "schema_changed" });
     expect(value.sessions.size).toBe(1);
   });
+  it("opens a pasted short link by following its redirect, and refuses links that are not videos", async () => {
+    const { value, api } = explorer(async () => ({ status_code: 0, aweme_detail: rawVideo() }));
+    const get = vi.fn(async () => ({ status: () => 302, headers: () => ({ location: `https://www.iesdouyin.com/share/video/${id}/?region=CN` }), dispose: async () => {} }));
+    api.context = async () => ({ get });
+    expect((await value.read({ kind: "detail", link: "https://v.douyin.com/iAbCdEf/" })).video).toMatchObject({ videoId: id });
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(api.request.mock.calls[0][1].query).toEqual({ aweme_id: id });
+    await expect(value.read({ kind: "detail", link: "https://www.douyin.com/user/self" })).rejects.toMatchObject({ code: "invalid_request", status: 400 });
+    await expect(value.read({ kind: "detail", link: "https://example.com/video/7654321098765432100" })).rejects.toMatchObject({ code: "invalid_request" });
+    expect(get).toHaveBeenCalledTimes(1);
+  });
   it("pages the home feed by refresh index and leaves out lives and ads", async () => {
     const playable = (videoId, extra = {}) => ({ ...rawVideo(videoId), video: { play_addr: { url_list: ["https://v3-web.douyinvod.com/a.mp4"] } }, ...extra });
     const { value, api } = explorer(async (_path, { query }) => ({ status_code: 0, has_more: 1, aweme_list: [

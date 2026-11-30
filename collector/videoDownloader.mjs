@@ -431,8 +431,8 @@ function isCompleteContentRange(status, contentRange, declaredLength) {
     && end + 1 === total && (!declaredLength || declaredLength === total);
 }
 
-/** Resolve through the signed HTTP client after login, without loading a page. */
-async function discoverDirectVideo(api, sourceUrl, { signal, onEvidence, quality, mode } = {}) {
+/** 作品链接取出作品 ID；v.douyin.com 这类短链接跟着跳转（不带页面、最多 5 次），完整链接不发请求。 */
+export async function resolveDirectVideoId(api, sourceUrl, signal) {
   let canonicalUrl = normalizeDouyinVideoUrl(sourceUrl);
   let videoId;
   for (let redirects = 0; redirects <= 5; redirects += 1) {
@@ -449,6 +449,12 @@ async function discoverDirectVideo(api, sourceUrl, { signal, onEvidence, quality
     } finally { await response.dispose(); }
   }
   if (!/^\d{5,30}$/u.test(videoId ?? "")) throw invalidSource("分享链接未返回可识别的作品 ID。");
+  return { videoId, canonicalUrl };
+}
+
+/** Resolve through the signed HTTP client after login, without loading a page. */
+async function discoverDirectVideo(api, sourceUrl, { signal, onEvidence, quality, mode } = {}) {
+  const { videoId, canonicalUrl } = await resolveDirectVideoId(api, sourceUrl, signal);
   let payload;
   try {
     payload = await api.request("/aweme/v1/web/aweme/detail/", { query: { aweme_id: videoId }, referer: canonicalUrl, signal });
