@@ -9,6 +9,7 @@ import {
   credentialsExpired,
   deriveSetup,
   desktopLoginNeeded,
+  douyinAccountLoginState,
   diagnosticText,
   formatLongDay,
   formatWhen,
@@ -234,6 +235,21 @@ describe("提示文案", () => {
     expect(credentialsExpired(true, withSource(null, "reconnect_required"))).toBe(false);
     expect(credentialsExpired(false, withSource("app", "reconnect_required"))).toBe(false);
     expect(credentialsExpired(true, null)).toBe(false);
+  });
+
+  it("账号列表用当前账号的实际状态，其他账号只显示是否存有登录信息", () => {
+    const saved = { id: "a", loggedIn: true };
+    const active = { id: "a", nickname: null, avatar: null };
+    const source = { mode: "cdp", browser: "app", connected: false } as const;
+    const expired = status({ account: active, browserSource: { ...source, credentials: "reconnect_required" } });
+    expect(douyinAccountLoginState(saved, expired)).toEqual({ loggedIn: false, note: "需要重新登录" });
+    const ready = status({ account: active, browserSource: { ...source, credentials: "ready" } });
+    expect(douyinAccountLoginState(saved, ready)).toEqual({ loggedIn: true, note: "已登录，可以读取" });
+    const importing = status({ account: active, browserSource: { ...source, credentials: "exporting" } });
+    expect(douyinAccountLoginState(saved, importing)).toEqual({ loggedIn: true, note: "正在导入凭据" });
+    expect(douyinAccountLoginState({ ...saved, id: "b" }, ready)).toEqual({ loggedIn: false, note: "已保存登录信息" });
+    expect(douyinAccountLoginState(saved, null)).toEqual({ loggedIn: false, note: "已保存登录信息" });
+    expect(douyinAccountLoginState({ ...saved, loggedIn: false }, null)).toEqual({ loggedIn: false, note: "未登录" });
   });
 
   it("极简版不说按钮在哪边，导出数据指到设置里", () => {

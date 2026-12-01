@@ -1,4 +1,5 @@
 import type { DesktopUpdateState } from "../../desktopRuntime";
+import type { PlatformAccount } from "../../services/contentWorkspace";
 import { canReadCollector, collectorAccountName, type CollectorAccounts, type CollectorStatus } from "../../services/localCollector";
 
 // 采集器页两套版式（手绘 / 极简）和设置面板共用的推导：同一个按钮在哪套里都按同一套条件禁用、
@@ -245,6 +246,15 @@ export function desktopLoginNeeded(login: unknown, connected: boolean, status: C
 /** 登录过的号失效了（过期或要安全验证）：采集器之后的搜索、下载、读取都会直接拦下。从没登录过的号不算，没有 browser */
 export function credentialsExpired(connected: boolean, status: CollectorStatus | null): boolean {
   return connected && Boolean(status?.browserSource?.browser) && status?.browserSource?.credentials === "reconnect_required";
+}
+
+export function douyinAccountLoginState(account: Pick<PlatformAccount, "id" | "loggedIn"> | null, status: CollectorStatus | null) {
+  if (status?.account && (!account || status.account.id === account.id)) {
+    if (credentialsExpired(true, status)) return { loggedIn: false, note: "需要重新登录" };
+    if (status.browserSource?.credentials === "exporting") return { loggedIn: true, note: "正在导入凭据" };
+    if (status.browserSource?.credentials === "ready") return { loggedIn: true, note: "已登录，可以读取" };
+  }
+  return { loggedIn: false, note: account?.loggedIn ? "已保存登录信息" : "未登录" };
 }
 
 /**

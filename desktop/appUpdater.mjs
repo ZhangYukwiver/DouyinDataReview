@@ -4,6 +4,7 @@ const DEFAULT_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1_000;
 const DEFAULT_INITIAL_DELAY_MS = 10 * 1_000;
 const MAX_RELEASE_TEXT_LENGTH = 4_000;
 const SUPPORTED_PLATFORMS = new Set(["win32", "darwin", "linux"]);
+const MISSING_UPDATE_CONFIG_MESSAGE = "当前安装缺少更新配置，请手动下载新版并覆盖安装。";
 
 export const UPDATE_PHASES = Object.freeze([
   "idle",
@@ -42,6 +43,9 @@ function releaseInfo(info) {
 }
 
 function errorText(error) {
+  if (error?.code === "ENOENT" && /(?:^|[\\/])app-update\.yml$/iu.test(error.path)) {
+    return MISSING_UPDATE_CONFIG_MESSAGE;
+  }
   const message = error instanceof Error
     ? error.message
     : error && typeof error === "object" && "message" in error
@@ -87,6 +91,7 @@ export function createAppUpdateController(options = {}) {
     emit = () => undefined,
     beforeInstall = async () => undefined,
     openDownloadPage = null,
+    hasUpdateConfig = () => true,
     schedule = (callback, delay) => setTimeout(callback, delay),
     clearSchedule = (timer) => clearTimeout(timer),
     initialDelayMs = DEFAULT_INITIAL_DELAY_MS,
@@ -124,6 +129,20 @@ export function createAppUpdateController(options = {}) {
     return releaseInfo(info);
   }
 
+  function reportError(error, message = state.phase === "downloading" ? "下载更新失败。" : "检查或接收更新失败。") {
+    return publish({
+      phase: "error",
+      message,
+      error: errorText(error),
+      manualDownload: typeof openDownloadPage === "function",
+      progress: null,
+      bytesPerSecond: null,
+      transferred: null,
+      total: null,
+      checkedAt: now().toISOString(),
+    });
+  }
+
   function on(event, listener) {
     if (!supported || !updater || typeof updater.on !== "function") return;
     updater.on(event, listener);
@@ -154,14 +173,17 @@ export function createAppUpdateController(options = {}) {
   on("update-available", (info) => {
     const details = infoPatch(info);
     manualUrl = info.manualInstallerUrl || DOWNLOAD_PAGE;
-    const manual = manualDownload || Boolean(info.manualInstallerUrl);
+    // The custom feed can find a release even when the Windows download cache config is missing.
+    const missingConfig = platform === "win32" && !hasUpdateConfig();
+    const manual = manualDownload || missingConfig || Boolean(info.manualInstallerUrl);
+    const versionLabel = details.version ? ` v${details.version}` : "";
     publish({
       ...details,
       phase: "available",
       manualDownload: manual,
-      message: manual
-        ? `发现新版本${details.version ? ` v${details.version}` : ""}，可手动下载安装包。`
-        : details.version ? `发现新版本 v${details.version}，可以下载。` : "发现新版本，可以下载。",
+      message: missingConfig
+        ? MISSING_UPDATE_CONFIG_MESSAGE
+        : `发现新版本${versionLabel}，${manual ? "可手动下载安装包。" : "可以下载。"}`,
       error: null,
       progress: 0,
       bytesPerSecond: null,
@@ -211,16 +233,7 @@ export function createAppUpdateController(options = {}) {
   });
   on("error", (error) => {
     if (checkPromise) return; // check() publishes the final failure after all sources finish.
-    publish({
-      phase: "error",
-      message: "检查或接收更新失败。",
-      error: errorText(error),
-      progress: null,
-      bytesPerSecond: null,
-      transferred: null,
-      total: null,
-      checkedAt: now().toISOString(),
-    });
+    reportError(error);
   });
 
   async function check() {
@@ -239,13 +252,7 @@ export function createAppUpdateController(options = {}) {
     checkPromise = Promise.resolve()
       .then(() => updater.checkForUpdates())
       .then(() => state)
-      .catch((error) => disposed ? state : publish({
-        phase: "error",
-        message: "暂时无法检查更新，可重试或手动下载。",
-        manualDownload: typeof openDownloadPage === "function",
-        error: errorText(error),
-        checkedAt: now().toISOString(),
-      }))
+      .catch((error) => disposed ? state : reportError(error, "暂时无法检查更新，可重试或手动下载。"))
       .finally(() => {
         checkPromise = null;
         scheduleNext();
@@ -269,7 +276,8 @@ export function createAppUpdateController(options = {}) {
     try {
       await updater.downloadUpdate();
     } catch (error) {
-      publish({ phase: "error", message: "检查或接收更新失败。", error: errorText(error), checkedAt: now().toISOString() });
+      // electron-updater also emits the same error before rejecting the download.
+      if (!disposed && state.phase === "downloading") reportError(error);
     }
     return state;
   }

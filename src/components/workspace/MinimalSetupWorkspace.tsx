@@ -176,12 +176,7 @@ export function MinimalSetupWorkspace({
   const loginOpen = platforms.loginTarget === "douyin";
   // 一个平台都没登录时才自动弹抖音的扫码；别的平台已经登录着就等用户自己点
   const showLogin = Boolean(desktopLogin) && !setup.fromArchive && (loginOpen || (loginNeeded && !skipLogin && platforms.selected === "douyin" && platforms.directory !== null && !loggedInPlatforms.length));
-  const accountName = activeAccountLabel(connected, status, accounts);
-  const douyin = {
-    name: loggedIn ? accountName : "未登录",
-    loggedIn,
-    note: credentials === "exporting" ? "正在导入凭据" : loggedIn ? "已登录，可以读取" : credentials === "reconnect_required" && status?.browserSource?.browser ? "登录失效了，要重新登录" : "登录后才能读新记录",
-  };
+  const accountName = loggedIn ? activeAccountLabel(connected, status, accounts) : "未登录";
   // 登录（或换号）导入完就回到工作台
   const login = desktopLogin ? { ...desktopLogin, onChange: async (change: Parameters<typeof desktopLogin.onChange>[0]) => { await desktopLogin.onChange(change); platforms.onLogin(null); } } : null;
   // 用着导入文件时，下面档案卡的说明已经讲清楚怎么换回采集器，状态提示就不再重复这句；
@@ -235,7 +230,7 @@ export function MinimalSetupWorkspace({
                   // 账号列表不撑高卡片（高度由右边和窗口定）：多了在里面滚，下面总给报错留一行
                   <View style={styles.accountFill}>
                     <View style={styles.accountInner}>
-                      <PlatformAccountList compact={tight} douyin={douyin} platforms={platforms}
+                      <PlatformAccountList compact={tight} douyinStatus={status} platforms={platforms}
                         // 浏览器里打开的工作台是手动连的采集器，断开也在这里；桌面版采集器自己连
                         extra={desktopLogin ? null : <TextLink label="断开采集器" onPress={() => void onDisconnect()} testID="setup-disconnect" />} />
                       <FitSlot style={[styles.slotMessages, (error || statusMessage) && !collect ? styles.slotReserved : null]}>{(size) => <Messages error={collect ? null : error} size={size} status={statusMessage} tips={tips} />}</FitSlot>
@@ -296,7 +291,7 @@ export function MinimalSetupWorkspace({
               <View onLayout={onRightLayout} style={[styles.panel, pad]}>
                 <View style={styles.collectHead}>
                   <Text numberOfLines={1} style={styles.panelTitle}>{platformLabels[platforms.selected]}采集</Text>
-                  <Text numberOfLines={1} style={[styles.meta, styles.flex]}>{collect ? collect.name : connected ? douyin.name : ""}</Text>
+                  <Text numberOfLines={1} style={[styles.meta, styles.flex]}>{collect ? collect.name : connected ? accountName : ""}</Text>
                   {collect && !collect.pickable ? <Text style={styles.meta}>{collect.options.map((option) => option.label).join("和")}一起读</Text>
                     : collect ? <ReadTypePicker options={collect.options} types={collect.picked} onToggle={collect.toggle} disabled={collect.busy} textStyle={styles.meta} activeStyle={styles.readTypeOn} />
                       : <ReadTypePicker options={DOUYIN_READ_TYPES} types={readTypes} onToggle={onToggleReadType} disabled={busy || !setup.videosAllowed} textStyle={styles.meta} activeStyle={styles.readTypeOn} />}
@@ -428,16 +423,16 @@ function Field({ dim, icon, inline, label, ...input }: Omit<TextInputProps, "sty
  * 桌面版登录小窗口的内容：标题、一句说明、浅底板上的二维码，其他方式收成一行文字链接。
  * 码在后台早就备好了，进来直接亮出来，不用再点一下；点过「取消」才蒙回遮罩，不再自动亮。矮窗口（small）码缩一号。
  */
-function LoginStart({ title, detail, label, busy, disabled, done, revealed, image, verify, sms, onSms, onStart, actions, small }: LoginStartProps & { small?: boolean }) {
+function LoginStart({ title, detail, label, busy, disabled, autoStart, done, revealed, image, verify, sms, onSms, onStart, actions, small }: LoginStartProps & { small?: boolean }) {
   const [code, setCode] = useState("");
   const shown = useRef(false);
   useEffect(() => {
     if (revealed) { shown.current = true; return; }
-    if (shown.current || disabled || busy || verify) return;
+    if (!autoStart || shown.current || disabled || busy || verify) return;
     shown.current = true;
     onStart();
   // onStart 每次渲染都是新的，不放进依赖
-  }, [revealed, disabled, busy, verify]);
+  }, [autoStart, revealed, disabled, busy, verify]);
   return (
     <View style={styles.loginStart} testID="login-start">
       <View style={styles.loginHead}>

@@ -183,6 +183,9 @@ export async function verifyReleasePackage(resourcesDirectory, { sourceDirectory
   assert.equal(targetDirectories.length, 1, "Media resources must contain one target platform directory");
   const target = targetDirectories[0];
   assert.match(target, /^(?:darwin-arm64|win32-x64|linux-x64)$/u, "Unexpected media tool platform");
+  if (target.startsWith("win32-")) {
+    assert(packagedFiles.includes("app-update.yml"), "Windows installer is missing resources/app-update.yml");
+  }
   const extension = target.startsWith("win32-") ? ".exe" : "";
   assert.deepEqual(mediaFiles.sort(), ["LICENSES.txt", `${target}/ffmpeg${extension}`, `${target}/ffprobe${extension}`].sort(), "Unexpected media resource files");
   assert.deepEqual(await readFile(path.join(mediaDirectory, "LICENSES.txt")), await readFile(path.join(sourceDirectory, "build/media-tools/LICENSES.txt")), "Media license notice differs from source");
