@@ -17,6 +17,7 @@ import {
 import {
   Check,
   ChevronLeft,
+  EyeOff,
   FileText,
   Flame,
   Image as ImageIcon,
@@ -1881,6 +1882,10 @@ export function MessageContent({ message, onOpenRecord }: { message: ChatMessage
       </View>
     );
   }
+  const onceView = message.type === "text" ? null : /^\[(仅看一次(?:图片|视频|消息))\]$/u.exec(message.text ?? "")?.[1];
+  if (onceView) {
+    return <View style={styles.attachmentFallback}><EyeOff color={color.textMuted} size={16} /><Text style={styles.attachmentText}>{onceView} · 请在抖音里查看</Text></View>;
+  }
   if (message.type === "image" && message.mediaUrl) {
     return (
       <Image accessibilityLabel="聊天图片" resizeMode="cover" source={{ uri: message.mediaUrl }} style={styles.messageImage} />
@@ -1917,8 +1922,10 @@ export function MessageContent({ message, onOpenRecord }: { message: ChatMessage
       <View style={styles.callMessage}>
         <View style={styles.callIcon}><CallIcon color={color.cyan} size={17} strokeWidth={2} /></View>
         <View style={styles.callCopy}>
-          <Text style={styles.callTitle}>{message.type === "video" ? "视频通话" : message.type === "voice" ? "语音消息" : "通话记录"}</Text>
-          <Text style={styles.callMeta}>{message.callDurationSeconds === null ? "时长未提供" : formatDuration(message.callDurationSeconds)}</Text>
+          <Text style={styles.callTitle}>{message.type === "video" ? "视频消息" : message.type === "voice" ? "语音消息" : "通话记录"}</Text>
+          {message.callDurationSeconds !== null ? <Text style={styles.callMeta}>{formatDuration(message.callDurationSeconds)}</Text>
+            : message.type === "call" ? <Text style={styles.callMeta}>时长未提供</Text>
+              : message.type === "video" ? <Text style={styles.callMeta}>请在抖音里查看</Text> : null}
           {message.type === "voice" && message.voiceTranscription ? <Text style={styles.bubbleText}>
             {message.voiceTranscription.status === "done" ? message.text : `未转写：${message.voiceTranscription.reason ?? "未取得文字"}`}
           </Text> : null}
@@ -2131,7 +2138,7 @@ function chatPreview(message: ChatMessage): string {
       : message.share?.title ?? "文字消息";
     case "call": return "[通话]";
     case "voice": return "[语音]";
-    case "video": return "[视频通话]";
+    case "video": return "[视频]";
     case "system": return text ?? "系统消息";
     case "unknown": return text ?? "暂未解析的消息";
     case "text": return text ?? "文字消息";

@@ -21,6 +21,15 @@ const CONVERSATION_KINDS = new Set(["friend", "group", "unknown"]);
 const STICKER_TYPES = new Set([500, 501, 507, 508, 510, 514, 516]);
 const IMAGE_TYPES = new Set([2702, 2703, 2704]);
 const SHARE_TYPES = new Set([700, 800, 801, 803, 10401, 10500, 11029, 11054, 11055, 11063, 11066, 11067, 11069, 11070]);
+// 抖音网页聊天脚本里的消息类型编号（2026-11-30 核对，和 aweType 的编号不重叠）。只列光看内容形状会认错的。
+const MESSAGE_CODE_KINDS = new Map([
+  [1, "system"], [15, "system"], [1001, "system"], [1002, "system"],
+  [5, "sticker"], [51, "sticker"], [7, "text"], [1004, "text"],
+  [30, "video"], [73, "call"], [1017, "call"],
+  [91, "image"], [92, "video"], [104, "unknown"],
+]);
+// 「仅看一次」的消息只留一句占位，正文和图片都不读也不存
+const ONCE_VIEW_TEXT = new Map([[91, "[仅看一次图片]"], [92, "[仅看一次视频]"], [104, "[仅看一次消息]"]]);
 const MAX_STRING = 500;
 const MAX_URL = 2_048;
 const MAX_CHAT_MESSAGES = 100_000;
@@ -578,6 +587,21 @@ function parseText(content) {
   );
 }
 
+/** Douyin's own notice lines, whose wording is not in the usual text fields. */
+function parseNoticeText(code, content) {
+  if (!isObject(content)) return null;
+  if (code === 1004) return `[群公告] ${[content.notice_title, content.notice_content].map((value) => cleanString(value)).filter(Boolean).join("：")}`.trim();
+  if (code === 15 || code === 1002) {
+    const nickname = cleanString(content.nickname);
+    return nickname ? `嗨～ 我是${nickname}，聊聊天吧` : "嗨～ 聊聊天吧";
+  }
+  if (code === 1001) {
+    const names = (users) => (Array.isArray(users) ? users : []).map((user) => cleanString(user?.nickname)).filter(Boolean).join("、");
+    return cleanString(content.locale_resources?.[0]?.text)?.replace("{0}", () => names(content.active_users)).replace("{1}", () => names(content.passive_users)) || null;
+  }
+  return code === 1 && Number(content.aweType) === 113 ? cleanString(content.tips) ?? "有人在聊天中截屏了" : null;
+}
+
 function parseShare(content) {
   if (!isObject(content)) return null;
   const source = isObject(content.share) ? content.share
@@ -675,7 +699,11 @@ function parseMessageType(typeCode, content) {
   if (explicit === "call" || explicit === "193") return "call";
   if (VOICE_MESSAGE_TYPES.has(Number(explicit))) return "voice";
   if (!isObject(content)) return "unknown";
+  const codeKind = MESSAGE_CODE_KINDS.get(Number(explicit));
+  // 通话记录也会走系统提示这个编号，所以系统提示要等认完通话再定
+  if (codeKind && codeKind !== "system" && cleanString(content.aweType, 50) !== "193") return codeKind;
   if (isCallContent(typeCode, content)) return "call";
+  if (codeKind) return codeKind;
   const parsedShare = parseShare(content);
   // String message kinds are authoritative.  Inspecting the content shape
   // first would let an incidental `video`/`poster` property turn an ordinary
@@ -684,7 +712,6 @@ function parseMessageType(typeCode, content) {
     if (explicit === "share") return parsedShare ? "share" : parseText(content) ? "text" : "unknown";
     return explicit;
   }
-  if (explicit === "7") return "text";
   const numeric = /^\d+$/u.test(explicit ?? "") ? Number(explicit) : null;
   const contentNumericText = cleanString(content.aweType ?? content.awe_type, 50);
   const contentNumeric = /^\d+$/u.test(contentNumericText ?? "") ? Number(contentNumericText) : null;
@@ -815,7 +842,15 @@ function parseMessageObject(value, fallbackConversationId = null, fallbackConver
     callDurationSeconds: null,
   };
   if (senderAvatarUrl) message.senderAvatarUrl = senderAvatarUrl;
+  const onceViewText = ONCE_VIEW_TEXT.get(Number(rawTypeCode));
+  if (onceViewText) {
+    message.text = onceViewText;
+    return message;
+  }
   if (type === "voice") {
+    // 抖音自己的语音气泡按毫秒读 duration，不足一秒算一秒
+    const voiceMs = Number(contentObject?.duration);
+    if (voiceMs > 0 && voiceMs <= 86_400_000) message.callDurationSeconds = Math.max(1, Math.floor(voiceMs / 1_000));
     const voiceResource = normalizeVoiceResource({
       uri: contentObject?.resource_url?.uri || contentObject?.tkey,
       skey: contentObject?.skey,
@@ -830,7 +865,7 @@ function parseMessageObject(value, fallbackConversationId = null, fallbackConver
   const share = type === "comment" ? parseCommentVideo(contentForClassification)
     : type === "share" ? parseShare(contentForClassification) : null;
   const mediaUrl = parseMediaUrlFromContent(contentForClassification);
-  const messageText = comment ? comment.text : parseText(contentObject) ?? parseText(value);
+  const messageText = comment ? comment.text : parseNoticeText(Number(rawTypeCode), contentObject) ?? parseText(contentObject) ?? parseText(value);
   const duration = type === "call"
     ? parseCallDuration(contentForClassification) ?? parseCallDuration(value)
     : null;
@@ -838,7 +873,7 @@ function parseMessageObject(value, fallbackConversationId = null, fallbackConver
   if (comment) message.comment = comment;
   // Douyin's own notices (e.g. the one it drops into a new chat with someone who does not follow you
   // back) carry template slots like {{0}}. They come from the site, not the user.
-  if (message.type === "text" && text && /\{\{\d+\}\}/u.test(text)) {
+  if ((message.type === "text" || message.type === "system") && text && /\{\{\d+\}\}/u.test(text)) {
     message.type = "system";
     message.text = text.replace(/\{\{\d+\}\}/gu, "").trim();
     return message;
@@ -865,7 +900,9 @@ function parseMessageObject(value, fallbackConversationId = null, fallbackConver
           ? "[图片]"
           : type === "share"
             ? "[分享]"
-            : null;
+            : type === "video"
+              ? "[视频]"
+              : null;
   }
   if (type === "share" && message.mediaUrl === null) message.mediaUrl = share?.coverUrl ?? null;
   return message;
@@ -1093,7 +1130,8 @@ function normalizeMessages(rawMessages) {
     const message = parseMessageObject(item);
     if (!message) continue;
     parsedCount += 1;
-    if (isSyntheticChatPlaceholder(message) || seen.has(message.id)) continue;
+    // 没有文字的系统提示抖音自己也不显示
+    if (isSyntheticChatPlaceholder(message) || (message.type === "system" && !message.text) || seen.has(message.id)) continue;
     seen.add(message.id);
     messages.push(message);
   }
