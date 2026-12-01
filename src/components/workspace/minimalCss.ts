@@ -307,7 +307,8 @@ const blocks: string[] = [
 
   // ---------- 聊天 ----------
   // 聊天里的说明字原来 8–10px：一律不小于 12px（头像缩写、未读数按自己的大小）
-  rule(`${M} :where([data-testid="chat-workspace"] [dir]:not([data-ws~="c-avatar"] *):not([data-ws~="c-badge"] *))`, "font-size:12px!important;letter-spacing:0!important"),
+  // 消息区（c-im）照抖音私信的字号，不在这条里
+  rule(`${M} :where([data-testid="chat-workspace"] [dir]:not([data-ws~="c-avatar"] *):not([data-ws~="c-badge"] *):not([data-ws~="c-im"] *))`, "font-size:12px!important;letter-spacing:0!important"),
   // 接收状态和「开始接收 / 采集聊天记录」这一条不再单占一行：上提 56px 并进顶栏，排在眼睛和刷新两颗方钮左边
   // （108 = 顶栏右内边距 28 + 两颗 32 的方钮 + 间距 6 + 留白 10）
   rule(sel("c-bar"), "margin-top:-56px!important;height:56px!important;min-height:56px!important;align-self:flex-end!important;margin-right:108px!important;padding:0!important;gap:12px!important;background-color:transparent!important;border-bottom-width:0!important"),
@@ -342,13 +343,6 @@ const blocks: string[] = [
   rule(sel("c-dhead", ' [data-ws~="mono"]'), type(12, 400, MUTE)),
   rule(sel("c-ro"), `height:auto!important;padding:0 4px!important;border-width:0!important;background-color:transparent!important;${tint(MUTE)}`),
   rule(sel("c-ro", " [dir]"), type(12, 400, MUTE)),
-  rule(sel("c-bubble"), "border-radius:16px!important"),
-  rule(sel("c-bubble in"), `border:1px solid ${LINE}!important;background-color:${WHITE}!important;border-top-left-radius:4px!important`),
-  rule(sel("c-bubble own"), `border:1px solid ${RAIL}!important;background-color:${RAIL}!important;border-top-right-radius:4px!important`),
-  // 只放大气泡里直接的那行字；分享卡片、评论卡片里的字号各有安排
-  rule(sel("c-bubble", " > [dir]"), "font-size:13px!important;line-height:20px!important"),
-  rule(sel("c-system"), `${type(12, 400, MUTE, 18)};border-radius:999px!important;padding:4px 12px!important;background-color:${RAIL}!important`),
-  rule(`${M} [data-testid="chat-workspace"] [data-ws~="c-bubble"] ~ [data-ws~="mono"]`, `color:${MUTE}!important`),
   rule(sel("c-composer"), `background-color:${WHITE}!important;${line("top")}`),
   rule(sel("c-input"), `border:1px solid ${LINE}!important;border-radius:8px!important;background-color:${WHITE}!important;font-size:13px!important;outline:none!important;${TRANSITION}`),
   rule(sel("c-input", ":focus"), `border-color:${FAINT}!important`),

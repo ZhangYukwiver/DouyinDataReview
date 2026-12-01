@@ -2088,15 +2088,24 @@ export async function startCollectorServer({
           message: known ? error.message : malformed ? "发送请求无效，请重试。" : "消息没发出去，请稍后再试。",
         });
       }
-    } else if (request.method === "POST" && url.pathname === "/v1/chat/voice/transcribe") {
+    } else if (request.method === "POST" && (url.pathname === "/v1/chat/voice/transcribe" || url.pathname === "/v1/chat/voice/audio")) {
       if (rejectStaleAccount(response, url)) return;
+      const audio = url.pathname.endsWith("/audio");
       const controller = new AbortController();
       const abort = () => controller.abort();
       response.once("close", abort);
       const timeout = setTimeout(abort, 35_000);
       try {
         const body = await readJsonBody(request, 2_048);
-        // messageIds 是一批（导出用），messageId 是单条（AI 助手的转写工具）
+        if (audio) {
+          // 聊天页点语音播放：解好密的音频原样给，工作台转成 blob 放
+          const data = await collector.chatVoiceAudio(body, { signal: controller.signal });
+          controller.signal.throwIfAborted();
+          response.writeHead(200, { "Content-Type": data.subarray(4, 8).toString("latin1") === "ftyp" ? "audio/mp4" : "application/octet-stream", "Content-Length": data.length });
+          response.end(data);
+          return;
+        }
+        // messageIds 是一批（导出用），messageId 是单条（AI 助手的转写工具、聊天页的「转文字」）
         const result = Array.isArray(body?.messageIds)
           ? { results: await collector.transcribeChatVoices(body.messageIds, { signal: controller.signal }) }
           : await collector.transcribeChatVoice(body, { signal: controller.signal });
@@ -2106,8 +2115,8 @@ export async function startCollectorServer({
         const known = error instanceof ChatSendError || error instanceof DirectHistoryError;
         const malformed = error instanceof SyntaxError || error?.message === "body_too_large";
         if (!response.destroyed) sendJson(response, known ? error.status || 409 : malformed ? 400 : 500, {
-          error: known ? error.code : malformed ? "invalid_request" : "voice_transcription_failed",
-          message: known ? error.message : malformed ? "语音转写请求无效。" : "语音转写失败，请稍后重试。",
+          error: known ? error.code : malformed ? "invalid_request" : audio ? "voice_audio_failed" : "voice_transcription_failed",
+          message: known ? error.message : malformed ? "语音请求无效。" : audio ? "语音没取到，请稍后重试。" : "语音转写失败，请稍后重试。",
         });
       } finally { clearTimeout(timeout); response.off("close", abort); }
     } else if ((request.method === "POST" && url.pathname === "/v1/chat/messages") || (request.method === "GET" && url.pathname === "/v1/chat/streaks")) {

@@ -1,4 +1,5 @@
 import React, { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
 import {
   ActivityIndicator,
   FlatList,
@@ -17,10 +18,7 @@ import {
 import {
   Check,
   ChevronLeft,
-  EyeOff,
-  FileText,
   Flame,
-  Image as ImageIcon,
   LockKeyhole,
   MessageCircle,
   MessageSquareReply,
@@ -48,6 +46,7 @@ import {
 import { buildChatMemorial, scrubMemorial } from "../../domain/chatMemorial";
 import { buildSparks, mergeOfficialSparks, shiftDay, SPARK_LIT_DAYS, sparkDayKey, type OfficialStreak, type Spark, type SparkDay } from "../../domain/chatSparks";
 import { loadChatStreaks, loadLiveMessages } from "../../services/chatLive";
+import { loadVoiceAudio, markVoiceHeard, transcribeVoice, voiceHeard, voicePlayer, type VoiceTarget } from "../../services/chatVoice";
 import { CHAT_SEND_UNCONFIRMED, sendChatMessage, type ChatSendConnection, type ChatSendOutcome } from "../../services/chatSend";
 import { MAX_SPARK_BATCH, sparkRenewJob, type SparkPayload, type SparkRenewRun, type SparkSendState, type SparkSendUpdate } from "../../services/sparkRenew";
 import { closeExplore, readExplore, type ExploreComment, type ExploreVideo } from "../../services/explorer";
@@ -359,6 +358,9 @@ export function ChatWorkspace({
   const renewRun = useSyncExternalStore(sparkRenewJob.subscribe, sparkRenewJob.snapshot);
   const dmRun = useSyncExternalStore(commentDmJob.subscribe, commentDmJob.snapshot);
   const dmStoreKey = commentDmStoreKey(status?.account?.id);
+  // 语音播放、转文字走采集器；连上了就能用，不用先开始接收
+  const voiceTarget = useMemo<VoiceTarget | null>(() => sendConnection && connected ? { connection: sendConnection, accountId: selectedAccountId } : null,
+    [sendConnection?.baseUrl, sendConnection?.token, connected, selectedAccountId]);
 
   return (
     <View style={styles.workspace} testID="chat-workspace">
@@ -492,6 +494,8 @@ export function ChatWorkspace({
             spark={sparks.find((spark) => spark.id === selectedForDetail?.id) ?? null}
             onSend={sendMessage}
             live={liveReady ? sendConnection : null}
+            selfAvatarUrl={status?.account?.avatar ?? null}
+            voice={voiceTarget}
           />}
         </>
       )}
@@ -730,9 +734,15 @@ function ChatDetailPane({
   selfId,
   sendBlock,
   spark,
+  selfAvatarUrl = null,
+  voice = null,
 }: {
   /** 能现读抖音网页时给连接：群消息不落盘，打开群才从那边读 */
   live: ChatSendConnection | null;
+  /** 自己的头像，消息里「我」那一侧用 */
+  selfAvatarUrl?: string | null;
+  /** 语音播放和转文字用的采集器连接 */
+  voice?: VoiceTarget | null;
   mobile: boolean;
   onBack: () => void;
   onOpenRecord: (url: string) => Promise<void>;
@@ -753,6 +763,8 @@ function ChatDetailPane({
   const groupMessages = useGroupMessages(group, row?.id ?? null);
   // 本地消息最新的放在索引 0，倒置列表从底部打开，往上翻时按需渲染完整历史。
   const localMessages = useMemo(() => row?.messages.slice().reverse() ?? [], [row?.messages]);
+  // 换会话（这一栏按会话重挂）时，正在放的语音停下
+  useEffect(() => () => voicePlayer.stop(), []);
 
   const scrollToBottom = () => {
     if (!group) {
@@ -879,6 +891,7 @@ function ChatDetailPane({
       {row.kind === "group" && !group ? (
         <GroupSummary row={row} privacy={privacy} />
       ) : (
+        <View {...ws("c-im")} style={styles.imArea}>
         <FlatList
           contentContainerStyle={styles.messageListContent}
           data={visibleMessages}
@@ -894,18 +907,22 @@ function ChatDetailPane({
           }}
           onScroll={handleMessageScroll}
           ref={messageListRef}
-          // 最后八条依次入场（越靠底越晚），像消息刚刚到达
           renderItem={({ item, index }) => {
-            const indexFromLatest = group ? visibleMessages.length - 1 - index : index;
+            // 本地列表是倒着放的（最新在 0），时间上的前一条在 index + 1；群消息按时间正着放
+            const step = group ? 1 : -1;
+            const layout = chatMessageLayout(visibleMessages[index - step], item, visibleMessages[index + step]);
             return <>
-              {!group && index === visibleMessages.length - 1 ? <Text {...ws("mono")} style={styles.dateDivider}>已到最早的本地消息</Text> : null}
-              <ChatMessageBubble i={Math.max(0, 8 - indexFromLatest)} message={item} onOpenRecord={onOpenRecord} privacy={privacy} avatarUrl={row.avatarUrl} accent={row.accent} selfId={selfId} />
+              {!group && index === visibleMessages.length - 1 ? <ImText style={[styles.imTime, styles.imEarliest]}>已到最早的本地消息</ImText> : null}
+              <ChatMessageBubble message={item} onOpenRecord={onOpenRecord} privacy={privacy} avatarUrl={row.avatarUrl} accent={row.accent} selfId={selfId}
+                selfAvatarUrl={selfAvatarUrl} group={row.kind === "group"} first={!visibleMessages[index - step]} showTime={layout.showTime}
+                showAvatar={layout.showAvatar} largeMargin={layout.largeMargin} voice={voice} />
             </>;
           }}
           scrollEventThrottle={16}
           showsVerticalScrollIndicator={false}
           style={styles.messageList}
         />
+        </View>
       )}
 
       <ChatComposer
@@ -1811,17 +1828,75 @@ function MessageListEmpty({ privacy }: { privacy: boolean }) {
   );
 }
 
+// 消息区照抖音网页私信（douyin.com/chat 的 pcim 模块）画：头像 36、气泡圆角 12、正文 17/24、自己的气泡蓝底白字，
+// 相邻五分钟以上才插一行时间，同一个人连着发只第一条带头像。颜色取 --ws-im-*（浅色风格用抖音浅色、深色风格用抖音深色）。
+const IM_FONT = 'PingFang SC, -apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Sans GB", "Microsoft YaHei", sans-serif';
+const IM_OWN = "#168EF9";
+const IM_OWN_VOICE = "#298CFF";
+const IM_UNREAD = "#FF9417";
+const IM_FIVE_MINUTES = 5 * 60_000;
+// 抖音分享卡、视频消息上的白色播放三角和图文角标，原图取自抖音网页
+const IM_PLAY_ICON = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAD4AAABRCAMAAAC9veX5AAAAM1BMVEX///8AAAD///////////////////////////////////////////////////////////+Q8lQ3AAAAEXRSTlOyAIUWnKcLb05ZQyxkkCE3emdFBY0AAAEzSURBVFjD1dhLbsMwEARRUvxpJCv2/U+bxEBQWYrFbNL7Bw/aQ4l2yl/pcbVrlDyfb3609M4ohj/TT+oheE1kK7P8TL/TjkkeWBq4zweSBu7zF5AB7vMtEQZQnDy64aSeipNQnNSiOAnJGUBxEpJzigwnbZecJXacJZacARxnAMXJ6I5zihQnITlLrDgJyRlAcRKKk6s4zimSnCV2nCWGqzwkp0G48h1uEmu8wlX+M9/W+LnEI6/wPS/w+pEX+KtnuHlewMVZM5xLn+G8qzzfejaczgTnyzaczjxv7v3OBc9wOhOczgynM8/b090q6cxzOhOczgSnM8HpTHA6E5zOBKczwelMcDoTnM7u8aE6g5uf3vBddPZ3f7z0JjqDMz3Psxmeg482PJfRUtsofIq/07PKJ5mjDMWBE0ufAAAAAElFTkSuQmCC";
+const IM_PHOTOS_ICON = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAACXBIWXMAABYlAAAWJQFJUiTwAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAEKSURBVHgB7ZftDYIwEECvxgEcoSPgBjiBI+gGOoJMYJxAN0AngA1gA9gANjjvIiSmQtHQUhL7kvtBerSvX8kVgEDEgCJBs2QUOxiCkiRFhfY4DgkkaBee3KpvfMEZYJ+1ECLvaljANPSuwFQCMBsB2vEAXAoQMUkU7e1YghskxZkkStdn4OBaIPy/W+AFvIAX8AKzFEjBPjloBC5gl4jqwfrtW35kcHHQFAmmq+GTMs5eTRJKApdLvQXkD/CMS2Xm3H+hrEANU0GDXztW6Q424QcJRYivZ1oX26XmZ96OGMYhNW032qKH0CSwRAVmzoRKSbEhgcGiNALzpO3gX2U3VyfDcRTNIQzV/p8lNEgwjnOJswAAAABJRU5ErkJggg==";
+const imWeb = Platform.OS === "web";
+const imPointer = imWeb ? ({ cursor: "pointer" } as object) : null;
+// 分享卡底部那条往下变黑的渐变（RN 的类型里没有 backgroundImage，网页上原样交给 CSS）
+const imShade = (imWeb ? { backgroundImage: "linear-gradient(180deg, transparent, rgba(0,0,0,.7))" } : { backgroundColor: "rgba(0,0,0,0.35)" }) as object;
+const imSelectable = imWeb ? ({ userSelect: "text", overflowWrap: "anywhere", whiteSpace: "pre-wrap" } as object) : null;
+
+function ImText({ style, ...rest }: TextProps) {
+  return <RNText {...rest} style={[styles.imFont, style]} />;
+}
+
+/** 抖音网页的规则：跟前一条隔五分钟以上（或第一条）出时间；跟前一条换了人、隔五分钟、前一条是系统提示时出头像；下一条换人或隔五分钟时留大间距 */
+export function chatMessageLayout(previous: ChatMessage | undefined, message: ChatMessage, next: ChatMessage | undefined): { showTime: boolean; showAvatar: boolean; largeMargin: boolean } {
+  const at = messageTime(message.sentAt), before = previous ? messageTime(previous.sentAt) : 0, after = next ? messageTime(next.sentAt) : 0;
+  return {
+    showTime: !before || at - before >= IM_FIVE_MINUTES,
+    showAvatar: !previous || previous.type === "system" || previous.senderId !== message.senderId || !before || at - before >= IM_FIVE_MINUTES,
+    largeMargin: message.type === "system" || next?.type === "system" || Boolean(next && (next.senderId !== message.senderId || (after && after - at >= IM_FIVE_MINUTES))),
+  };
+}
+
+/** 抖音私信时间线上的写法：刚刚 / N分钟前 / 今天 HH:mm / 昨天 HH:mm / 前天 / 周几 / MM/DD / YYYY/MM/DD */
+export function formatChatTimeTip(value: string | null, now = Date.now()): string {
+  const at = messageTime(value);
+  if (!at) return "";
+  const diff = now - at, date = new Date(at), today = new Date(now);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const hm = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  const dayStart = (offset: number) => new Date(today.getFullYear(), today.getMonth(), today.getDate() + offset).getTime();
+  if (diff < 5 * 60_000) return "刚刚";
+  if (diff < 60 * 60_000) return `${Math.floor(diff / 60_000)}分钟前`;
+  if (at >= dayStart(0)) return hm;
+  if (at >= dayStart(-1)) return `昨天 ${hm}`;
+  if (at >= dayStart(-2)) return "前天";
+  if (at >= dayStart(-6)) return ["周日", "周一", "周二", "周三", "周四", "周五", "周六"][date.getDay()]!;
+  return date.getFullYear() === today.getFullYear() ? `${pad(date.getMonth() + 1)}/${pad(date.getDate())}` : `${date.getFullYear()}/${pad(date.getMonth() + 1)}/${pad(date.getDate())}`;
+}
+
+/** 语音条宽度：抖音按秒数，54 起、2 秒以上每秒加 2.4、最宽 200 */
+export function voiceBubbleWidth(seconds: number | null): number {
+  const second = Math.max(1, Math.floor(seconds ?? 1));
+  return Math.min(200, second > 2 ? 54 + 2.4 * second : 54);
+}
+
 // react-native-web 的列表单元每次滚动都整列重渲染，一个会话几百个气泡全挂着，不 memo 的话滚一下就重画几百个
 const ChatMessageBubble = memo(function ChatMessageBubble({
-  i = 0,
   message,
   onOpenRecord,
   privacy,
   avatarUrl,
   accent,
   selfId,
+  selfAvatarUrl = null,
+  group = false,
+  first = false,
+  showTime = true,
+  showAvatar = true,
+  largeMargin = true,
+  voice = null,
 }: {
-  i?: number;
   message: ChatMessage;
   onOpenRecord: (url: string) => Promise<void>;
   privacy: boolean;
@@ -1829,68 +1904,87 @@ const ChatMessageBubble = memo(function ChatMessageBubble({
   avatarUrl: string | null;
   accent: string;
   selfId: string | null;
+  selfAvatarUrl?: string | null;
+  group?: boolean;
+  first?: boolean;
+  showTime?: boolean;
+  showAvatar?: boolean;
+  largeMargin?: boolean;
+  voice?: VoiceTarget | null;
 }) {
+  const time = showTime ? formatChatTimeTip(message.sentAt) : "";
+  const box = [styles.imRow, first && styles.imRowFirst, largeMargin && styles.imRowLarge];
   if (message.type === "system") {
-    return <Text {...ws("stamp-ghost c-system")} style={styles.systemMessage}>{privacy ? "系统消息已隐藏" : chatPreview(message)}</Text>;
+    return (
+      <View style={box}>
+        {time ? <ImText style={styles.imTime}>{time}</ImText> : null}
+        <ImText {...ws("c-system")} style={styles.imSystem}>{privacy ? "系统消息已隐藏" : chatPreview(message)}</ImText>
+      </View>
+    );
   }
   const own = !privacy && isOwnMessage(message, selfId);
   const sender = privacy ? "好友" : cleanText(message.senderName) ?? (own ? "我" : "对方");
-  // Image stickers already carry their own visual surface. Keep the message
-  // column/timestamp layout, but remove the generic chat-bubble background and
-  // padding so the sticker is shown on its own.
-  const framelessSticker = !privacy && message.type === "sticker" && Boolean(message.mediaUrl);
-  // A shared-video card uses the bubble itself as its frame, so every style's
-  // bubble border/background applies and there is no box inside a box.
-  const shareCard = !privacy && message.type === "share" && hasChatShareEvidence(message.share);
+  const avatar = own
+    // 消息自带的头像是每次读取时抖音新给的；账号列表里存的那个签名地址会过期
+    ? <ChatAvatar accent={color.cyan} avatarUrl={message.senderAvatarUrl ?? selfAvatarUrl} initials="我" kind="friend" privacy={privacy} size={36} />
+    : <ChatAvatar avatarUrl={message.senderAvatarUrl ?? avatarUrl} accent={accent} initials={initialsFor(sender, "friend")} kind="friend" privacy={privacy} size={36} />;
   return (
-    <View {...fx({ motion: "rise", i })} style={[styles.messageLine, own && styles.messageLineOwn]}>
-      {!own ? <ChatAvatar avatarUrl={message.senderAvatarUrl ?? avatarUrl} accent={accent} initials={initialsFor(sender, "friend")} kind="friend" privacy={privacy} size={30} /> : null}
-      <View style={[styles.messageColumn, own && styles.messageColumnOwn]}>
-        {!own ? <Text style={styles.senderLabel}>{sender}</Text> : null}
-        <View {...ws("c-bubble", framelessSticker ? "sticker" : own ? "own" : "in")} style={[styles.bubble, framelessSticker ? styles.bubbleSticker : own ? styles.bubbleOwn : styles.bubbleIncoming, shareCard && styles.bubbleCard]}>
-          {privacy ? <Text style={styles.bubbleText}>消息内容已隐藏</Text> : <MessageContent message={message} onOpenRecord={onOpenRecord} />}
+    <View style={box} testID="chat-message">
+      {time ? <ImText style={styles.imTime}>{time}</ImText> : null}
+      <View style={[styles.imContent, own && styles.imContentOwn]}>
+        {showAvatar ? avatar : <View style={styles.imAvatarGap} />}
+        <View style={[styles.imColumn, own && styles.imColumnOwn]}>
+          {/* 抖音只在群里、带头像的那条上面写名字 */}
+          {group && showAvatar ? <ImText numberOfLines={1} style={[styles.imName, own && styles.imNameOwn]}>{sender}</ImText> : null}
+          {privacy ? <View {...ws("c-bubble", own ? "own" : "in")} style={[styles.imBubble, own && styles.imBubbleOwn]}><ImText style={[styles.imBody, own && styles.imBodyOwn]}>消息内容已隐藏</ImText></View>
+            : <MessageContent message={message} onOpenRecord={onOpenRecord} own={own} voice={voice} />}
         </View>
-        <Text {...ws("mono")} style={[styles.messageTime, own && styles.messageTimeOwn]}>{formatMessageTime(message.sentAt)}</Text>
       </View>
-      {own ? <ChatAvatar accent={color.cyan} initials="我" kind="friend" size={30} /> : null}
     </View>
   );
 });
 
-export function MessageContent({ message, onOpenRecord }: { message: ChatMessage; onOpenRecord: (url: string) => Promise<void> }) {
+function ImBubble({ own, children, style }: { own: boolean; children: React.ReactNode; style?: object }) {
+  return <View {...ws("c-bubble", own ? "own" : "in")} style={[styles.imBubble, own && styles.imBubbleOwn, style]}>{children}</View>;
+}
+
+/** 抖音的「无法查看」灰块：视频、评论不可见时用 */
+function ImTip({ own, children }: { own: boolean; children: React.ReactNode }) {
+  return <View style={[styles.imTip, own && styles.imTipOwn]}><ImText style={styles.imTipText}>{children}</ImText></View>;
+}
+
+export function MessageContent({ message, onOpenRecord, own = false, voice = null }: { message: ChatMessage; onOpenRecord: (url: string) => Promise<void>; own?: boolean; voice?: VoiceTarget | null }) {
   if (message.type === "comment") {
     const comment = message.comment;
     const video = message.share;
-    const sourceName = comment?.sourceType === "image" ? "图文" : comment?.sourceType === "video" ? "视频" : "作品";
-    const source = (
-      <View style={styles.commentSource}>
-        {video?.coverUrl ? <View style={styles.commentCoverFrame}><Image accessibilityLabel={`评论来源${sourceName}封面`} resizeMode="cover" source={{ uri: video.coverUrl }} style={styles.commentCover} />{comment?.sourceType === "video" ? <View pointerEvents="none" style={styles.commentPlay}><Play size={17} fill="#ffffff" color="#ffffff" /></View> : null}</View> : null}
-        <View style={styles.commentSourceCopy}>
-          <Text style={styles.commentSourceLabel}>来自{sourceName}</Text>
-          <Text numberOfLines={2} style={styles.commentSourceTitle}>{video?.title ?? (video?.url ? `查看原${sourceName}` : `原${sourceName}信息未提供`)}</Text>
-        </View>
+    const fromText = comment?.sourceType === "image" ? "来自图文" : "来自视频";
+    const card = (
+      <View {...ws("c-bubble c-card", own ? "own" : "in")} style={[styles.imCommentCard, own && styles.imBubbleOwn]} testID="chat-comment-card">
+        <ImText numberOfLines={1} style={[styles.imCardMuted, own && styles.imCardMutedOwn]}>{comment?.author ? `分享 @${comment.author} 的评论` : "分享评论"}</ImText>
+        {comment?.text || message.text ? <ImText numberOfLines={2} style={[styles.imCommentText, own && styles.imBodyOwn]}>{renderEmojiText(comment?.text ?? message.text ?? "", 18)}</ImText> : null}
+        {comment?.mediaUrl && comment.mediaType !== "video"
+          ? <Image accessibilityLabel="评论图片" resizeMode="cover" source={{ uri: comment.mediaUrl }} style={styles.imCommentCover} />
+          : !comment?.text && !message.text ? <ImText style={[styles.imCommentInvalid, own && styles.imCardMutedOwn]}>当前评论不可见</ImText> : null}
+        <View style={[styles.imCardDivider, own && styles.imCardDividerOwn]} />
+        {video ? (
+          <View style={styles.imCommentSource}>
+            <View style={styles.imCommentSourceCover}>
+              {video.coverUrl ? <Image accessibilityLabel="评论来源封面" resizeMode="cover" source={{ uri: video.coverUrl }} style={styles.imFill} /> : null}
+              {comment?.sourceType !== "image" ? <View pointerEvents="none" style={styles.imCenter}><Image source={{ uri: IM_PLAY_ICON }} style={styles.imPlaySmall} /></View> : null}
+            </View>
+            <View style={styles.imCommentSourceMeta}>
+              <ImText numberOfLines={1} style={[styles.imCardMuted, own && styles.imCardMutedOwn]}>{fromText}</ImText>
+              {video.title ? <ImText numberOfLines={2} style={[styles.imCommentSourceTitle, own && styles.imBodyOwn]}>{renderEmojiText(video.title, 16)}</ImText> : null}
+            </View>
+          </View>
+        ) : <ImText style={[styles.imCommentInvalid, own && styles.imCardMutedOwn]}>当前视频不可见</ImText>}
       </View>
     );
-    return (
-      <View style={styles.commentCard} testID="chat-comment-card">
-        <Text style={styles.commentAttribution}>{comment?.author ? `分享 @${comment.author} 的评论` : "分享评论"}</Text>
-        {comment?.text || message.text ? <Text numberOfLines={2} style={styles.commentText}>{comment?.text ?? message.text}</Text> : null}
-        {comment?.mediaUrl && comment.mediaType !== "video" ? <Image accessibilityLabel="评论图片" resizeMode="contain" source={{ uri: comment.mediaUrl }} style={styles.commentImage} /> : null}
-        {comment?.mediaType === "video" ? <Text style={styles.commentHint}>视频评论 · 请在原{sourceName}中查看</Text>
-          : !comment?.text && !message.text && !comment?.mediaUrl ? <Text style={styles.commentHint}>评论内容未提供</Text> : null}
-        {video?.url ? <Pressable accessibilityLabel={`打开评论来源${sourceName}`} accessibilityRole="link" onPress={() => void onOpenRecord(video.url!)} style={({ pressed }) => [pressed && styles.pressed, webPointer]}>{source}</Pressable> : source}
-      </View>
-    );
+    return video?.url ? <Pressable accessibilityLabel="打开评论来源" accessibilityRole="link" onPress={() => void onOpenRecord(video.url!)} style={({ pressed }) => [pressed && styles.pressed, imPointer]}>{card}</Pressable> : card;
   }
   const onceView = message.type === "text" ? null : /^\[(仅看一次(?:图片|视频|消息))\]$/u.exec(message.text ?? "")?.[1];
-  if (onceView) {
-    return <View style={styles.attachmentFallback}><EyeOff color={color.textMuted} size={16} /><Text style={styles.attachmentText}>{onceView} · 请在抖音里查看</Text></View>;
-  }
-  if (message.type === "image" && message.mediaUrl) {
-    return (
-      <Image accessibilityLabel="聊天图片" resizeMode="cover" source={{ uri: message.mediaUrl }} style={styles.messageImage} />
-    );
-  }
+  if (onceView) return <ImTip own={own}>{onceView}，请在抖音里查看</ImTip>;
+  if (message.type === "image" && message.mediaUrl) return <ChatImage uri={message.mediaUrl} />;
   if (message.type === "share" && message.share) {
     const share = message.share;
     // Older snapshots can contain a share-shaped object with only the text
@@ -1898,61 +1992,180 @@ export function MessageContent({ message, onOpenRecord }: { message: ChatMessage
     // ordinary text-bubble path instead of showing a misleading play button.
     if (!hasChatShareEvidence(share)) {
       const text = message.text && !/^\[分享\]$/u.test(message.text) ? message.text : share.title;
-      return <Text style={styles.bubbleText}>{renderEmojiText(text ?? "文字消息")}</Text>;
+      return <ImBubble own={own}><ImText style={[styles.imBody, own && styles.imBodyOwn, imSelectable]}>{renderEmojiText(text ?? "文字消息", 18)}</ImText></ImBubble>;
     }
+    const photos = /^\[分享(?:图文|图片)\]/u.test(message.text ?? share.title ?? "");
+    // 抖音的分享卡：108×144 竖封面，左下作者小头像和名字，正中白色播放三角，图文右上角标；不带标题
     const card = (
-      <View style={styles.shareCard}>
-        {share.coverUrl ? <Image accessibilityLabel="分享内容封面" resizeMode="cover" source={{ uri: share.coverUrl }} style={styles.shareCover} /> : <View style={styles.shareCoverFallback}><Play color={color.cyan} fill={color.cyan} size={18} /></View>}
-        <View style={styles.shareCopy}>
-          <Text numberOfLines={2} style={styles.shareTitle}>{share.title ?? "分享了一条视频"}</Text>
-          {share.author ? <Text numberOfLines={1} style={styles.shareAuthor}>{share.author}</Text> : null}
-          <Text style={styles.shareLabel}>抖音分享</Text>
+      <View {...ws("c-share")} style={styles.imShare}>
+        {share.coverUrl ? <Image accessibilityLabel="分享内容封面" resizeMode="cover" source={{ uri: share.coverUrl }} style={styles.imFill} /> : null}
+        {photos ? <Image source={{ uri: IM_PHOTOS_ICON }} style={styles.imPhotosTag} /> : null}
+        <View pointerEvents="none" style={styles.imCenter}><Image source={{ uri: IM_PLAY_ICON }} style={styles.imPlay} /></View>
+        <View style={styles.imShareAuthor}>
+          {share.authorAvatarUrl ? <Image source={{ uri: share.authorAvatarUrl }} style={styles.imShareAvatar} /> : null}
+          {share.author ? <ImText numberOfLines={1} style={styles.imShareName}>{share.author}</ImText> : null}
         </View>
       </View>
     );
     return share.url ? (
-      <Pressable accessibilityLabel="打开分享的视频" accessibilityRole="link" onPress={() => void onOpenRecord(share.url!)} style={({ pressed }) => [pressed && styles.pressed, webPointer]}>
+      <Pressable accessibilityLabel={share.title ? `打开分享的视频：${share.title}` : "打开分享的视频"} accessibilityRole="link" onPress={() => void onOpenRecord(share.url!)} style={({ pressed }) => [pressed && styles.pressed, imPointer]}>
         {card}
       </Pressable>
     ) : card;
   }
-  if (message.type === "call" || message.type === "voice" || message.type === "video") {
-    const CallIcon = message.type === "video" ? Video : message.type === "voice" ? Mic : Phone;
-    return (
-      <View style={styles.callMessage}>
-        <View style={styles.callIcon}><CallIcon color={color.cyan} size={17} strokeWidth={2} /></View>
-        <View style={styles.callCopy}>
-          <Text style={styles.callTitle}>{message.type === "video" ? "视频消息" : message.type === "voice" ? "语音消息" : "通话记录"}</Text>
-          {message.callDurationSeconds !== null ? <Text style={styles.callMeta}>{formatDuration(message.callDurationSeconds)}</Text>
-            : message.type === "call" ? <Text style={styles.callMeta}>时长未提供</Text>
-              : message.type === "video" ? <Text style={styles.callMeta}>请在抖音里查看</Text> : null}
-          {message.type === "voice" && message.voiceTranscription ? <Text style={styles.bubbleText}>
-            {message.voiceTranscription.status === "done" ? message.text : `未转写：${message.voiceTranscription.reason ?? "未取得文字"}`}
-          </Text> : null}
-        </View>
-      </View>
-    );
+  if (message.type === "voice") return <VoiceMessage message={message} own={own} voice={voice} />;
+  if (message.type === "video") {
+    // 视频私信的文件是加密的，抖音网页也要先换播放地址；这里只占一个视频块，点开去抖音看
+    return <View style={styles.imVideo}><View pointerEvents="none" style={styles.imCenter}><Image source={{ uri: IM_PLAY_ICON }} style={styles.imPlay} /></View>
+      <ImText style={styles.imVideoText}>{message.callDurationSeconds !== null ? formatDuration(message.callDurationSeconds) : "视频消息"} · 请在抖音里查看</ImText></View>;
+  }
+  if (message.type === "call") {
+    return <ImBubble own={own}><View style={styles.imCall}><Phone color={own ? "#FFFFFF" : color.imText} size={18} strokeWidth={2} />
+      <ImText style={[styles.imBody, own && styles.imBodyOwn]}>{message.callDurationSeconds !== null ? `通话时长 ${formatDuration(message.callDurationSeconds)}` : "通话记录 · 时长未提供"}</ImText></View></ImBubble>;
   }
   if (message.type === "sticker") {
-    if (message.mediaUrl) {
-      return (
-        <Image
-          accessibilityLabel="聊天表情包"
-          resizeMode="contain"
-          source={{ uri: message.mediaUrl }}
-          style={styles.stickerImage}
-        />
-      );
-    }
-    return <Text style={styles.stickerText}>{renderEmojiText(message.text && !/^\[表情包\]$/u.test(message.text) ? message.text : "表情包")}</Text>;
+    // 抖音的大表情：不套气泡，最大 110×110、圆角 10
+    if (message.mediaUrl) return <ChatImage label="聊天表情包" max={110} uri={message.mediaUrl} sticker />;
+    return <ImBubble own={own}><ImText style={[styles.imBody, own && styles.imBodyOwn]}>{renderEmojiText(message.text && !/^\[表情包\]$/u.test(message.text) ? message.text : "[表情包]", 18)}</ImText></ImBubble>;
   }
-  if (message.type === "image") {
-    return <View style={styles.attachmentFallback}><ImageIcon color={color.cyan} size={17} /><Text style={styles.attachmentText}>图片消息</Text></View>;
-  }
-  if (message.type === "unknown" && !message.text) {
-    return <View style={styles.attachmentFallback}><FileText color={color.textMuted} size={16} /><Text style={styles.attachmentText}>暂未解析的消息</Text></View>;
-  }
-  return <Text style={styles.bubbleText}>{renderEmojiText(message.text ?? chatPreview(message))}</Text>;
+  if (message.type === "image") return <ImTip own={own}>[图片]</ImTip>;
+  if (message.type === "unknown" && !message.text) return <ImTip own={own}>该消息类型暂不能展示</ImTip>;
+  return <ImBubble own={own}><ImText style={[styles.imBody, own && styles.imBodyOwn, imSelectable]}>{renderEmojiText(message.text ?? chatPreview(message), 18)}</ImText></ImBubble>;
+}
+
+/** 抖音的图片消息：按原图比例，竖图高 144、横图宽 224，圆角 10；大表情最大 110 */
+function ChatImage({ uri, label = "聊天图片", max, sticker = false }: { uri: string; label?: string; max?: number; sticker?: boolean }) {
+  const [size, setSize] = useState<{ width: number; height: number } | null>(null);
+  useEffect(() => {
+    let live = true;
+    Image.getSize?.(uri, (width, height) => { if (live && width > 0 && height > 0) setSize({ width, height }); }, () => {});
+    return () => { live = false; };
+  }, [uri]);
+  const ratio = size ? size.height / size.width : 1;
+  const box = sticker
+    ? { width: max!, height: Math.min(max!, max! * ratio) }
+    : ratio > 1 ? { width: 144 / ratio, height: 144 } : { width: 224, height: 224 * ratio };
+  if (sticker && ratio > 1) Object.assign(box, { width: max! / ratio, height: max! });
+  return <Image accessibilityLabel={label} resizeMode={sticker ? "contain" : "cover"} source={{ uri }} style={[sticker ? styles.imSticker : styles.imImage, box]} />;
+}
+
+// 三格喇叭（点、小弧、大弧）：放的时候每 300ms 轮着亮一格，停了三格全亮，跟抖音一样
+function VoiceWaves({ playing, tint }: { playing: boolean; tint: string }) {
+  const [step, setStep] = useState(0);
+  useEffect(() => {
+    if (!playing) { setStep(0); return; }
+    const timer = setInterval(() => setStep(value => value + 1), 300);
+    return () => clearInterval(timer);
+  }, [playing]);
+  const lit = (index: number) => !playing || step % 3 === index;
+  if (!imWeb) return <Mic color={tint} size={18} />;
+  return (
+    <svg aria-hidden width={20} height={20} viewBox="0 0 20 20" fill="none" style={{ flexShrink: 0 }}>
+      <path fill={tint} opacity={lit(0) || lit(1) || lit(2) ? 1 : 0} d="M5.313 11.354a1.354 1.354 0 1 1 0-2.708 1.354 1.354 0 0 1 0 2.708" />
+      <path stroke={tint} strokeLinecap="round" strokeWidth={2.083} opacity={lit(1) || lit(2) ? 1 : 0} d="M9.023 6.724A4.38 4.38 0 0 1 10.488 10c0 1.301-.566 2.47-1.465 3.275" />
+      <path stroke={tint} strokeLinecap="round" strokeWidth={2.083} opacity={lit(2) ? 1 : 0} d="M12.083 3.026A9.74 9.74 0 0 1 15.013 10a9.74 9.74 0 0 1-2.93 6.974" />
+    </svg>
+  );
+}
+
+function VoiceMessage({ message, own, voice }: { message: ChatMessage; own: boolean; voice: VoiceTarget | null }) {
+  const playingId = useSyncExternalStore(voicePlayer.subscribe, voicePlayer.playingId, () => null);
+  const playing = playingId === message.id;
+  const [heard, setHeard] = useState(() => own || voiceHeard(message.id));
+  const [text, setText] = useState<string | null>(message.voiceTranscription?.status === "done" && message.text?.trim() ? message.text.trim() : null);
+  const [showText, setShowText] = useState(false);
+  const [busy, setBusy] = useState<"play" | "text" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  // 没存时长的旧语音先不写秒数，放一次从音频里读出来再补上
+  const [measured, setMeasured] = useState<number | null>(null);
+  const seconds = message.callDurationSeconds ?? measured;
+  const second = seconds === null ? null : Math.max(1, Math.floor(seconds));
+  const tint = own ? "#FFFFFF" : color.imText;
+  const unavailable = voice ? null : "连接采集器后才能听语音、转文字";
+  const run = async (kind: "play" | "text", job: () => Promise<void>) => {
+    setError(null); setBusy(kind);
+    try { await job(); }
+    catch (failure) { setError(failure instanceof Error && failure.message ? failure.message : kind === "play" ? "语音没放出来，请稍后再试。" : "没转出文字，请稍后再试。"); }
+    finally { setBusy(null); }
+  };
+  const play = () => {
+    if (!voice) { setError(unavailable); return; }
+    if (!heard) { markVoiceHeard(message.id); setHeard(true); }
+    void run("play", () => voicePlayer.toggle(message.id, () => loadVoiceAudio(voice, message), setMeasured));
+  };
+  const toggleText = () => {
+    setMenu(null);
+    if (showText) { setShowText(false); return; }
+    if (text) { setShowText(true); markVoiceHeard(message.id); setHeard(true); return; }
+    if (!voice) { setError(unavailable); return; }
+    void run("text", async () => { setText(await transcribeVoice(voice, message)); setShowText(true); markVoiceHeard(message.id); setHeard(true); });
+  };
+  const openMenu = (event: { preventDefault: () => void; clientX: number; clientY: number; currentTarget?: unknown }) => {
+    event.preventDefault();
+    const rect = (event.currentTarget as HTMLElement | undefined)?.getBoundingClientRect?.();
+    setMenu(rect ? { x: rect.left + rect.width / 2, y: rect.top } : { x: event.clientX, y: event.clientY });
+  };
+  const width = voiceBubbleWidth(seconds);
+  return (
+    <View style={[styles.imVoiceWrap, own && styles.imColumnOwn]}>
+      <View style={styles.imVoiceRow}>
+        <Pressable
+          {...ws("c-bubble c-voice", own ? "own" : "in")}
+          {...(imWeb ? { onContextMenu: openMenu } : {})}
+          accessibilityLabel={`语音${second === null ? "" : ` ${second} 秒`}，${playing ? "点按停止" : "点按播放"}，右键转文字`}
+          accessibilityRole="button"
+          onLongPress={() => toggleText()}
+          onPress={play}
+          style={[styles.imVoice, own && styles.imVoiceOwn, { minWidth: width }, showText && text ? styles.imVoiceOpen : null, imPointer]}
+          testID="chat-voice"
+        >
+          <View style={[styles.imVoiceBar, own && styles.imVoiceBarOwn]}>
+            {busy === "play" && !playing ? <ActivityIndicator color={tint} size="small" /> : <VoiceWaves playing={playing} tint={tint} />}
+            {second === null ? null : <ImText style={[styles.imVoiceSeconds, own && styles.imBodyOwn]}>{second}"</ImText>}
+          </View>
+          {showText && text ? <>
+            <View style={[styles.imVoiceDivider, own && styles.imVoiceDividerOwn]} />
+            <ImText style={[styles.imVoiceText, own && styles.imBodyOwn, imSelectable]}>{text}</ImText>
+          </> : null}
+          {!heard ? <View accessibilityLabel="未听" style={styles.imVoiceUnread} /> : null}
+        </Pressable>
+        {busy === "text" ? <ActivityIndicator color={color.imMuted} size="small" /> : null}
+      </View>
+      {error ? <ImText accessibilityRole="alert" style={styles.imVoiceError}>{error}</ImText> : null}
+      {menu && imWeb ? <VoiceMenu at={menu} label={showText ? "收起文字" : "转文字"} onClose={() => setMenu(null)} onSelect={toggleText} /> : null}
+    </View>
+  );
+}
+
+// 抖音右键气泡上的那个深灰小菜单（#4d4d4d、圆角 12、下面带个小尖角），这里只有「转文字 / 收起文字」一项
+function VoiceMenu({ at, label, onClose, onSelect }: { at: { x: number; y: number }; label: string; onClose: () => void; onSelect: () => void }) {
+  useEffect(() => {
+    const close = () => onClose();
+    const key = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
+    window.addEventListener("pointerdown", close);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("resize", close);
+    window.addEventListener("keydown", key);
+    return () => { window.removeEventListener("pointerdown", close); window.removeEventListener("scroll", close, true); window.removeEventListener("resize", close); window.removeEventListener("keydown", key); };
+  }, [onClose]);
+  const below = at.y < 90;
+  return createPortal(
+    <div role="menu" onPointerDown={(event) => event.stopPropagation()} style={{ position: "fixed", left: at.x - 33, top: below ? at.y + 48 : at.y - 79, zIndex: 10080,
+      display: "flex", flexDirection: below ? "column-reverse" : "column", alignItems: "center", fontFamily: IM_FONT }}>
+      <button autoFocus role="menuitem" type="button" onClick={onSelect} style={{ width: 66, height: 74, padding: 8, border: 0, borderRadius: 12, background: "#4D4D4D", color: "#FFFFFF",
+        boxShadow: "0 0 1px 0 rgba(0,0,0,.3),0 4px 14px 0 rgba(0,0,0,.1)", cursor: "pointer", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 3, font: `500 12px/17px ${IM_FONT}` }}>
+        <svg aria-hidden width={24} height={24} viewBox="0 0 21 20" fill="none" style={{ padding: 1.5 }}>
+          <path fill="#FFFFFF" d="M3.654 10a6.847 6.847 0 1 1 4.179 6.308c-.556-.236-1.216-.342-1.874-.17l-2.038.537.52-1.937c.183-.684.064-1.37-.193-1.943A6.8 6.8 0 0 1 3.654 10M10.5 1.653a8.347 8.347 0 0 0-7.62 11.755c.15.335.186.664.112.941l-.593 2.214a1.334 1.334 0 0 0 1.628 1.635l2.313-.609c.267-.07.583-.038.908.1A8.346 8.346 0 1 0 10.5 1.653m-.295 4.016a.65.65 0 0 1 .79.47l.267 1.049h2.775a.65.65 0 1 1 0 1.3h-.874c-.162.871-.652 2.064-1.663 3.146.661.476 1.465.857 2.433 1.047a.65.65 0 1 1-.25 1.275 7.4 7.4 0 0 1-3.174-1.437c-.793.591-1.794 1.098-3.043 1.428a.65.65 0 0 1-.331-1.257c.978-.258 1.769-.638 2.404-1.076-.963-1.068-1.517-2.264-1.763-3.126h-.718a.65.65 0 1 1 0-1.3H9.92l-.186-.729a.65.65 0 0 1 .47-.79m1.627 2.819H9.141c.244.676.69 1.52 1.388 2.28.755-.798 1.143-1.652 1.303-2.28" />
+        </svg>
+        {label}
+      </button>
+      <svg aria-hidden width={20} height={7} viewBox="0 0 24 8" style={{ display: "block", marginTop: below ? 0 : -1, marginBottom: below ? -1 : 0, transform: below ? "rotate(180deg)" : undefined }}>
+        <path fill="#4D4D4D" d="M0 0v1c4 0 5.5 1 7.5 3S10 7 12 7s2.5-1 4.5-3S20 1 24 1V0z" />
+      </svg>
+    </div>,
+    document.body,
+  );
 }
 
 function ChatComposer({
@@ -2196,14 +2409,7 @@ function formatChatListTime(value: string | null): string {
 // toLocaleString 带参数每次都新建一个格式器，一条消息约半毫秒；几百个气泡一起渲染时占掉大半时间，所以只建一次
 const LIST_TIME = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
 const LIST_DAY = new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit" });
-const MESSAGE_TIME = new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
 
-function formatMessageTime(value: string | null): string {
-  if (!value) return "时间未知";
-  const date = new Date(value);
-  if (!Number.isFinite(date.getTime())) return "时间未知";
-  return MESSAGE_TIME.format(date);
-}
 
 function formatDuration(seconds: number): string {
   const rounded = Math.max(0, Math.round(seconds));
@@ -2300,55 +2506,75 @@ const styles = StyleSheet.create({
   readonlyBadgeText: { color: color.green, fontSize: 9, fontWeight: "800" },
   privacyNotice: { minHeight: 34, flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 16, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: color.border, backgroundColor: color.cyanSoft },
   privacyNoticeText: { color: color.cyan, fontSize: 10 },
-  messageListContent: { flexGrow: 1, paddingHorizontal: 20, paddingVertical: 18 },
+  messageListContent: { flexGrow: 1, paddingTop: 6, paddingBottom: 12 },
+  // ---------- 消息区：抖音网页私信的尺寸 ----------
+  imArea: { flex: 1, minHeight: 0, backgroundColor: color.imCanvas },
+  imFont: { fontFamily: IM_FONT },
+  imRow: { width: "100%", paddingHorizontal: 16, paddingBottom: 4 },
+  imRowFirst: { paddingTop: 10 },
+  imRowLarge: { paddingBottom: 16 },
+  imTime: { alignSelf: "center", color: color.imMuted, fontSize: 12, lineHeight: 17, paddingBottom: 16 },
+  imEarliest: { paddingTop: 10 },
+  imSystem: { alignSelf: "center", maxWidth: "100%", paddingHorizontal: 32, color: color.imMuted, fontSize: 12, lineHeight: 17, textAlign: "center" },
+  imContent: { flexDirection: "row", alignItems: "flex-start", gap: 10 },
+  imContentOwn: { flexDirection: "row-reverse" },
+  imAvatarGap: { width: 36, height: 36, flexShrink: 0 },
+  imColumn: { flexShrink: 1, minWidth: 0, maxWidth: "min(100% - 112px, 375px)" as unknown as number, alignItems: "flex-start" },
+  imColumnOwn: { alignItems: "flex-end" },
+  imName: { maxWidth: "100%", paddingLeft: 4, paddingBottom: 4, color: color.imMuted, fontSize: 12, lineHeight: 17 },
+  imNameOwn: { paddingLeft: 0, paddingRight: 4 },
+  imBubble: { maxWidth: "100%", paddingHorizontal: 12, paddingVertical: 8, borderRadius: 12, backgroundColor: color.imBubble },
+  imBubbleOwn: { backgroundColor: IM_OWN },
+  imBody: { color: color.imText, fontSize: 17, lineHeight: 24, fontWeight: "400" },
+  imBodyOwn: { color: "#FFFFFF" },
+  imTip: { paddingHorizontal: 16, paddingVertical: 8, borderRadius: 12, backgroundColor: color.imVoice },
+  imTipOwn: { backgroundColor: color.imVoice },
+  imTipText: { color: color.imMuted, fontSize: 17, lineHeight: 24 },
+  imImage: { maxWidth: 224, minWidth: 54, minHeight: 54, borderRadius: 10, backgroundColor: "rgba(0,0,0,0.32)" },
+  imSticker: { borderRadius: 10 },
+  imFill: { position: "absolute", top: 0, right: 0, bottom: 0, left: 0, width: "100%", height: "100%" },
+  imCenter: { position: "absolute", top: 0, right: 0, bottom: 0, left: 0, alignItems: "center", justifyContent: "center" },
+  imPlay: { width: 20, height: 27 },
+  imPlaySmall: { width: 15, height: 20 },
+  imShare: { width: 108, height: 144, overflow: "hidden", borderRadius: 6, backgroundColor: "#000000" },
+  imPhotosTag: { position: "absolute", top: 10, right: 10, width: 15, height: 15 },
+  imShareAuthor: { position: "absolute", left: 0, right: 0, bottom: 0, height: 24, flexDirection: "row", alignItems: "center", ...imShade },
+  imShareAvatar: { width: 16, height: 16, marginHorizontal: 4, borderRadius: 8, borderWidth: 1, borderColor: "rgba(255,255,255,0.2)" },
+  imShareName: { flex: 1, minWidth: 0, marginRight: 10, marginLeft: 4, color: "#FFFFFF", fontSize: 12, lineHeight: 20, letterSpacing: 0.6 },
+  imVideo: { width: 108, height: 144, overflow: "hidden", borderRadius: 10, backgroundColor: "#000000", justifyContent: "flex-end" },
+  imVideoText: { paddingHorizontal: 6, paddingBottom: 6, color: "rgba(255,255,255,0.8)", fontSize: 11, lineHeight: 15 },
+  imCall: { flexDirection: "row", alignItems: "center", gap: 8 },
+  imCommentCard: { width: 218, maxWidth: "100%", padding: 12, borderRadius: 12, backgroundColor: color.imBubble },
+  imCardMuted: { color: color.imMuted, fontSize: 14, lineHeight: 20 },
+  imCardMutedOwn: { color: "rgba(255,255,255,0.6)" },
+  imCommentText: { marginTop: 8, color: color.imText, fontSize: 14, lineHeight: 26 },
+  imCommentCover: { width: 91.5, height: 122, marginTop: 8, borderRadius: 12, backgroundColor: color.imVoice },
+  imCommentInvalid: { marginTop: 8, color: color.imMuted, fontSize: 14, lineHeight: 20 },
+  imCardDivider: { height: StyleSheet.hairlineWidth, marginTop: 12, backgroundColor: color.imLine },
+  imCardDividerOwn: { backgroundColor: "rgba(255,255,255,0.1)" },
+  imCommentSource: { flexDirection: "row", gap: 12, marginTop: 12, minHeight: 64 },
+  imCommentSourceCover: { width: 64, height: 64, overflow: "hidden", borderRadius: 12, backgroundColor: color.imVoice },
+  imCommentSourceMeta: { flex: 1, minWidth: 0, justifyContent: "center" },
+  imCommentSourceTitle: { marginTop: 4, color: color.imText, fontSize: 14, lineHeight: 20 },
+  imVoiceWrap: { maxWidth: "100%", alignItems: "flex-start", gap: 4 },
+  imVoiceRow: { flexDirection: "row", alignItems: "center", gap: 8, maxWidth: "100%" },
+  imVoice: { maxWidth: 200, paddingHorizontal: 14, paddingVertical: 8, borderRadius: 10, backgroundColor: color.imVoice },
+  imVoiceOwn: { backgroundColor: IM_OWN_VOICE },
+  // 转出文字以后气泡跟着文字变宽，不再卡 200
+  imVoiceOpen: { maxWidth: 375 },
+  imVoiceBar: { minHeight: 21, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 },
+  imVoiceBarOwn: { flexDirection: "row-reverse" },
+  imVoiceSeconds: { color: color.imText, fontSize: 14, lineHeight: 20, fontWeight: "500" },
+  imVoiceDivider: { height: 1, marginTop: 8, marginBottom: 6, backgroundColor: color.imText, opacity: 0.12 },
+  imVoiceDividerOwn: { backgroundColor: "#FFFFFF" },
+  imVoiceText: { color: color.imText, fontSize: 17, lineHeight: 24 },
+  // 抖音：贴着气泡右边外侧 6px、离顶 10px
+  imVoiceUnread: { position: "absolute", top: 10, right: -12, width: 6, height: 6, borderRadius: 3, backgroundColor: IM_UNREAD },
+  imVoiceError: { color: color.danger, fontSize: 12, lineHeight: 17 },
   messageList: { flex: 1, minHeight: 0 },
   conversationList: { flex: 1, minHeight: 0 },
-  dateDivider: { alignSelf: "center", color: color.textMuted, fontSize: 9, marginBottom: 18 },
   messageLimitNotice: { alignSelf: "center", color: color.amber, fontSize: 9, lineHeight: 14, textAlign: "center", marginHorizontal: 20, marginBottom: 16 },
-  messageLine: { flexDirection: "row", alignItems: "flex-end", gap: 8, marginBottom: 14 },
-  messageLineOwn: { justifyContent: "flex-end" },
-  messageColumn: { maxWidth: "78%", alignItems: "flex-start" },
-  messageColumnOwn: { alignItems: "flex-end" },
-  senderLabel: { color: color.textMuted, fontSize: 9, marginBottom: 4, marginLeft: 3 },
-  bubble: { minHeight: 34, justifyContent: "center", paddingHorizontal: 12, paddingVertical: 9, borderRadius: radius.medium },
-  bubbleIncoming: { borderTopLeftRadius: 4, backgroundColor: color.surfaceRaised },
-  bubbleOwn: { borderTopRightRadius: 4, backgroundColor: color.cyanSoft },
-  bubbleSticker: { minHeight: 0, paddingHorizontal: 0, paddingVertical: 0, borderRadius: 0, backgroundColor: "transparent" },
-  bubbleCard: { paddingHorizontal: 0, paddingVertical: 0, overflow: "hidden" },
   bubbleText: { color: color.text, fontSize: 12, lineHeight: 19 },
-  messageTime: { color: color.textMuted, fontSize: 8, marginTop: 4, marginLeft: 3 },
-  messageTimeOwn: { marginRight: 3 },
-  systemMessage: { alignSelf: "center", maxWidth: "86%", color: color.textMuted, fontSize: 9, lineHeight: 15, textAlign: "center", marginBottom: 16, paddingHorizontal: 10, paddingVertical: 6, borderRadius: radius.small, backgroundColor: color.surface },
-  messageImage: { width: 220, height: 148, borderRadius: radius.small, backgroundColor: color.surfaceMuted },
-  stickerImage: { width: 132, height: 132, borderRadius: radius.small },
-  shareCard: { width: 242, minHeight: 72, flexDirection: "row" },
-  // 封面跟着卡片撑满高度：风格把字号放大后，下面不会露出一截空白
-  shareCover: { width: 74, minHeight: 72, backgroundColor: color.surfaceMuted },
-  shareCoverFallback: { width: 74, minHeight: 72, alignItems: "center", justifyContent: "center", backgroundColor: color.surfaceMuted },
-  shareCopy: { flex: 1, minWidth: 0, paddingHorizontal: 9, paddingVertical: 8 },
-  shareTitle: { color: color.text, fontSize: 10, lineHeight: 15, fontWeight: "800" },
-  shareAuthor: { color: color.textSecondary, fontSize: 9, marginTop: 3 },
-  shareLabel: { color: color.textMuted, fontSize: 8, marginTop: 4 },
-  commentCard: { width: 280, maxWidth: "100%", gap: 10 },
-  commentAttribution: { color: color.textSecondary, fontSize: 12, lineHeight: 19 },
-  commentText: { color: color.text, fontSize: 13, lineHeight: 23 },
-  commentHint: { color: color.textMuted, fontSize: 10, lineHeight: 17 },
-  commentImage: { width: "100%", height: 150 },
-  commentSource: { flexDirection: "row", alignItems: "center", gap: 8, borderTopWidth: 1, borderTopColor: color.border, paddingTop: 10 },
-  commentSourceCopy: { flex: 1, minWidth: 0, gap: 3 },
-  commentSourceLabel: { color: color.textMuted, fontSize: 11, lineHeight: 17 },
-  commentSourceTitle: { color: color.text, fontSize: 12, lineHeight: 20 },
-  commentCoverFrame: { width: 58, height: 58, borderRadius: radius.small, overflow: "hidden", backgroundColor: color.surfaceMuted },
-  commentCover: { width: "100%", height: "100%" },
-  commentPlay: { position: "absolute", top: 0, right: 0, bottom: 0, left: 0, alignItems: "center", justifyContent: "center" },
-  callMessage: { minWidth: 156, flexDirection: "row", alignItems: "center", gap: 9 },
-  callIcon: { width: 30, height: 30, alignItems: "center", justifyContent: "center", borderRadius: 15, backgroundColor: color.cyanSoft },
-  callCopy: { minWidth: 0 },
-  callTitle: { color: color.text, fontSize: 11, fontWeight: "800" },
-  callMeta: { color: color.textMuted, fontSize: 9, marginTop: 3 },
-  stickerText: { color: color.text, fontSize: 16, lineHeight: 23, fontWeight: "700" },
-  attachmentFallback: { flexDirection: "row", alignItems: "center", gap: 7 },
-  attachmentText: { color: color.textSecondary, fontSize: 11 },
   messageEmptyState: { alignItems: "center", justifyContent: "center", paddingVertical: 80 },
   messageEmptyText: { color: color.textMuted, fontSize: 11, marginTop: 10 },
   composerWrap: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: color.border, backgroundColor: color.sidebar },

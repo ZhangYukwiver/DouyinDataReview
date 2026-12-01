@@ -59,7 +59,7 @@ const NOT_SETUP = ':not([data-testid="setup-workspace"] *)';
 const blocks: string[] = [
   // ---------- 底子：零圆角零阴影，墨黑与新闻纸 ----------
   rule(P, `--pf:${INK};--pb:${PAPER};--ph:${SIG};--pa:${SIG};--ws-swarm:on`),
-  rule(`${P} *${NOT_SETUP}`, "border-radius:0!important;box-shadow:none!important;text-shadow:none!important"),
+  rule(`${P} *${NOT_SETUP}:not([data-ws~="c-im"] *)`, "border-radius:0!important;box-shadow:none!important;text-shadow:none!important"),
   rule(`${P} ${NOT_SETUP}::selection`, `background:${SIG};color:${INK}`),
   rule(`${P} :focus-visible${NOT_SETUP}`, `outline:3px solid ${SIG}!important;outline-offset:2px!important`),
   rule(sel("g-ink"), INK_GROUND),
@@ -234,9 +234,8 @@ const blocks: string[] = [
   rule(sel("c-avatar", " > svg"), `stroke:${PAPER}!important`),
   rule(sel("c-dhead"), `border-bottom:3px solid ${INK}!important;background-color:${PAPER}!important;min-height:88px!important`),
   rule(sel("c-dtitle"), heavy(26, 1.1)),
-  rule(sel("c-bubble in"), `background-color:${WHITE}!important;border:2px solid ${INK}!important`),
-  rule(sel("c-bubble own"), `background-color:${SIG}!important;border:2px solid ${INK}!important;${ink(INK)}`),
-  rule(sel("c-system"), "align-self:center!important"),
+  // 消息区（c-im）照抖音私信画：底子的清圆角不进去（见开头），头像也不描黑边
+  rule(sel("c-im", ' [data-ws~="c-avatar"]'), "border-width:0!important;background-color:var(--ws-im-voice)!important"),
   rule(sel("c-composer"), `border-top:3px solid ${INK}!important;background-color:${PAPER}!important`),
   rule(sel("c-input"), `border:3px solid ${INK}!important;background-color:${WHITE}!important`),
   rule(sel("c-send"), `${box()};background-color:${WHITE}!important`),

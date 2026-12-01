@@ -626,6 +626,8 @@ function parseShare(content) {
     title: firstString(source.title, source.content_title, source.aweme_title, source.description, source.desc, source.text, source.push_detail, content.content_title, content.aweme_title, content.title, content.description),
     author: firstString(source.author_name, source.content_name, source.nickname, source.owner_name, source.display_name, typeof source.author === "string" ? source.author : null, sourceAuthor?.nickname, content.content_name, content.author_name, content.author?.nickname, typeof content.author === "string" ? content.author : null),
     coverUrl,
+    // 抖音分享卡左下角的作者小头像
+    ...(normalizeImageUrl(content.content_thumb?.url_list?.[0]) ? { authorAvatarUrl: normalizeImageUrl(content.content_thumb.url_list[0]) } : {}),
     url: normalizeDouyinUrl(source.url ?? source.share_url ?? source.shareUrl ?? source.link ?? content.url ?? content.share_url ?? content.shareUrl)
       ?? (firstString(source.itemId, source.item_id, content.itemId, content.item_id, content.aweme_id)
         ? `https://www.douyin.com/video/${encodeURIComponent(firstString(source.itemId, source.item_id, content.itemId, content.item_id, content.aweme_id))}`
@@ -854,6 +856,7 @@ function parseMessageObject(value, fallbackConversationId = null, fallbackConver
     const voiceResource = normalizeVoiceResource({
       uri: contentObject?.resource_url?.uri || contentObject?.tkey,
       skey: contentObject?.skey,
+      urls: contentObject?.resource_url?.url_list,
       secUid: value.sec_sender ?? value.secSender,
       conversationShortId: firstString(value.conversation_short_id, value.conversationShortId),
       messageType: VOICE_MESSAGE_TYPES.has(Number(rawTypeCode)) ? Number(rawTypeCode)

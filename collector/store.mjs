@@ -156,6 +156,7 @@ function normalizeChatMessage(value) {
       author: chatString(value.share.author),
       coverUrl: chatImageUrl(value.share.coverUrl ?? value.share.cover),
       url: chatDouyinUrl(value.share.url),
+      ...(chatImageUrl(value.share.authorAvatarUrl) ? { authorAvatarUrl: chatImageUrl(value.share.authorAvatarUrl) } : {}),
     };
     if (Object.values(candidate).some(Boolean)) share = candidate;
   }

@@ -56,6 +56,13 @@ const nativeDark = {
   heat: ["#10171A", "#1A3133", "#27494B", "#406C72", "#8A6238", "#B07E40"],
   slices: ["#6E8C8F", "#C59861", "#4E787C", "#A8804F", "#8FA9AB", "#8A6238"],
   avatars: ["#4E7578", "#6E5D49", "#805B38", "#3E5254", "#5A4833", "#2B6C72"],
+  // 私信消息区照抖音网页私信的深色（.imDark）：底、对方气泡、正文、浅字、语音条底、分隔线
+  imCanvas: "#161823",
+  imBubble: "#373738",
+  imText: "rgba(255,255,255,0.9)",
+  imMuted: "rgba(255,255,255,0.5)",
+  imVoice: "rgba(255,255,255,0.15)",
+  imLine: "rgba(255,255,255,0.08)",
   tints: ["#1B2422", "#232019", "#1E1A16", "#182120", "#241E17", "#1C1F1E"],
 };
 
@@ -105,6 +112,13 @@ const trace: WorkspacePalette = {
   slices: ["#41A1CF", "#EEA44E", "#F6F1E4", "#2C5F88", "#B8703A", "#8E9CB2"],
   avatars: ["#41A1CF", "#EEA44E", "#8E9CB2", "#5E9AC4", "#D98C35", "#B7C4D6"],
   // 封面缺图时的底：几种深浅不同的夜色
+  // 私信消息区照抖音网页私信的深色（.imDark）：底、对方气泡、正文、浅字、语音条底、分隔线
+  imCanvas: "#161823",
+  imBubble: "#373738",
+  imText: "rgba(255,255,255,0.9)",
+  imMuted: "rgba(255,255,255,0.5)",
+  imVoice: "rgba(255,255,255,0.15)",
+  imLine: "rgba(255,255,255,0.08)",
   tints: ["#101A2C", "#191A26", "#132131", "#1F1A1C", "#111C2B", "#1A1D2C"],
 };
 
@@ -150,6 +164,13 @@ const poster: WorkspacePalette = {
   slices: ["#0A0A0A", "#FF4A1C", "#5E5A52", "#BDB8AB", "#E4E0D4", "#2A2A2A"],
   avatars: ["#0A0A0A", "#FF4A1C", "#2A2A2A", "#5E5A52", "#FF6A42", "#3A3A3A"],
   // 封面缺图时的底：只用新闻纸 / 纯白 / 灰纸 / 信号橙，出血编号一律墨黑印在上面
+  // 私信消息区照抖音网页私信的浅色（.imLight）：底、对方气泡、正文、浅字、语音条底、分隔线
+  imCanvas: "#FFFFFF",
+  imBubble: "#F3F3F4",
+  imText: "#161823",
+  imMuted: "rgba(22,24,35,0.6)",
+  imVoice: "rgba(22,24,35,0.05)",
+  imLine: "rgba(22,24,35,0.12)",
   tints: ["#F1EEE6", "#FFFFFF", "#E4E0D4", "#FF4A1C", "#F1EEE6", "#FFFFFF"],
 };
 
@@ -201,6 +222,13 @@ const minimal: WorkspacePalette = {
   // 头像缩写既当前景又在自己 19% 的底上，所以都取深色
   avatars: ["#255A41", "#141414", "#3D3C3A", "#1C4632", "#5C5B58", "#2A2927"],
   // 封面缺图时的底：一律同一块浅灰，不分色
+  // 私信消息区照抖音网页私信的浅色（.imLight）：底、对方气泡、正文、浅字、语音条底、分隔线
+  imCanvas: "#FFFFFF",
+  imBubble: "#F3F3F4",
+  imText: "#161823",
+  imMuted: "rgba(22,24,35,0.6)",
+  imVoice: "rgba(22,24,35,0.05)",
+  imLine: "rgba(22,24,35,0.12)",
   tints: ["#EFF1EF", "#EFF1EF", "#EFF1EF", "#EFF1EF", "#EFF1EF", "#EFF1EF"],
 };
 

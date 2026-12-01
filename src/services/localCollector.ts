@@ -503,6 +503,8 @@ function parseChatShare(value: unknown): ChatShare | null {
     coverUrl: parseImageUrl(value.coverUrl ?? value.cover),
     url: parseDouyinUrl(value.url),
   };
+  const authorAvatarUrl = parseImageUrl(value.authorAvatarUrl);
+  if (authorAvatarUrl) share.authorAvatarUrl = authorAvatarUrl;
   return Object.values(share).some(Boolean) ? share : null;
 }
 

@@ -23,7 +23,7 @@ vi.mock("lucide-react-native", () => {
 });
 
 import type { ChatMessage } from "../../domain/chatRecords";
-import { buildChatConversationRows, isOwnMessage, MessageContent } from "./ChatWorkspace";
+import { buildChatConversationRows, chatMessageLayout, formatChatTimeTip, isOwnMessage, MessageContent, voiceBubbleWidth } from "./ChatWorkspace";
 
 describe("isOwnMessage", () => {
   it("uses the logged-in UID even when a friend sends more messages", () => {
@@ -127,7 +127,9 @@ describe("MessageContent", () => {
       onOpenRecord: vi.fn(),
     });
 
-    expect(element).toMatchObject({ props: { children: "把手伸模型佬的钱包里就算了" } });
+    const shown = JSON.stringify(element);
+    expect(shown).toContain("把手伸模型佬的钱包里就算了");
+    expect(shown).not.toContain("打开分享的视频");
   });
 
   it("keeps a share card when share metadata contains a real link", () => {
@@ -144,12 +146,9 @@ describe("MessageContent", () => {
       onOpenRecord: vi.fn(),
     });
 
-    expect(element).toMatchObject({
-      props: {
-        accessibilityLabel: "打开分享的视频",
-        accessibilityRole: "link",
-      },
-    });
+    expect(element).toMatchObject({ props: { accessibilityLabel: "打开分享的视频：真正的分享", accessibilityRole: "link" } });
+    // 抖音的分享卡只有封面、作者和播放键，不写标题
+    expect(JSON.stringify((element as { props: { children: unknown } }).props.children)).toContain("作者");
   });
 
   it("renders a sticker media URL instead of replacing it with the label", () => {
@@ -160,25 +159,23 @@ describe("MessageContent", () => {
 
     const element = MessageContent({ message: sticker, onOpenRecord: vi.fn() });
 
-    expect(element).toMatchObject({
-      props: {
-        accessibilityLabel: "聊天表情包",
-        resizeMode: "contain",
-        source: { uri: sticker.mediaUrl },
-      },
-    });
+    expect(element).toMatchObject({ props: { label: "聊天表情包", uri: sticker.mediaUrl, sticker: true, max: 110 } });
   });
 
-  it("labels a video message as a video, shows voice seconds, and never invents a missing duration", () => {
-    const shown = (type: "video" | "voice" | "call", callDurationSeconds: number | null) => JSON.stringify(MessageContent({
+  it("labels a video message as a video and never invents a missing call duration", () => {
+    const shown = (type: "video" | "call", callDurationSeconds: number | null) => JSON.stringify(MessageContent({
       message: { ...message(`${type}-1`, "conversation-1", "2026-08-03T10:00:00Z", null, type), callDurationSeconds },
       onOpenRecord: vi.fn(),
     }));
     expect(shown("video", null)).toContain("视频消息");
     expect(shown("video", null)).not.toMatch(/视频通话|时长未提供/u);
-    expect(shown("voice", 12)).toContain("0:12");
-    expect(shown("voice", null)).not.toContain("时长未提供");
     expect(shown("call", null)).toContain("时长未提供");
+    expect(shown("call", 75)).toContain("1:15");
+  });
+
+  it("sizes the voice bar like Douyin: 54px up to two seconds, 2.4px per second after, 200px at most", () => {
+    expect([1, 2, 3, 12, 60, null].map(voiceBubbleWidth)).toEqual([54, 54, 61.2, 82.8, 198, 54]);
+    expect(voiceBubbleWidth(120)).toBe(200);
   });
 
   it("shows a placeholder for view-once messages but leaves the same words typed by a person alone", () => {
@@ -197,7 +194,7 @@ describe("MessageContent", () => {
       onOpenRecord: vi.fn(),
     });
 
-    expect(element).toMatchObject({ props: { children: "比心" } });
+    expect(JSON.stringify(element)).toContain("比心");
   });
 
   it("renders Douyin emoji codes as inline images and keeps unknown codes as text", () => {
@@ -206,9 +203,36 @@ describe("MessageContent", () => {
       onOpenRecord: vi.fn(),
     }) as { props: { children: Array<string | { props: { accessibilityLabel: string; source: { uri: string } } }> } };
 
-    const [emoji, ...rest] = element.props.children;
+    const text = (element as unknown as { props: { children: { props: { children: typeof element.props.children } } } }).props.children;
+    const [emoji, ...rest] = text.props.children;
     expect(emoji).toMatchObject({ props: { accessibilityLabel: "[宕机]", source: { uri: expect.stringMatching(/^https:\/\//u) } } });
     expect(rest).toEqual(["哈哈", "[自创代码]"]);
   });
 });
 
+describe("Douyin message timeline", () => {
+  const at = (id: string, time: string, sender = "friend", type: ChatMessage["type"] = "text") => ({ ...message(id, "c", time, id, type), senderId: sender });
+
+  it("puts a time line only when five minutes passed, and an avatar only on the first of a run", () => {
+    const a = at("a", "2026-08-03T10:00:00Z"), b = at("b", "2026-08-03T10:04:59Z"), c = at("c", "2026-08-03T10:10:00Z"), d = at("d", "2026-08-03T10:10:30Z", "self");
+    expect(chatMessageLayout(undefined, a, b)).toEqual({ showTime: true, showAvatar: true, largeMargin: false });
+    expect(chatMessageLayout(a, b, c)).toEqual({ showTime: false, showAvatar: false, largeMargin: true });
+    expect(chatMessageLayout(b, c, d)).toEqual({ showTime: true, showAvatar: true, largeMargin: true });
+    expect(chatMessageLayout(c, d, undefined)).toEqual({ showTime: false, showAvatar: true, largeMargin: false });
+    expect(chatMessageLayout(at("s", "2026-08-03T10:00:00Z", "friend", "system"), b, undefined).showAvatar).toBe(true);
+  });
+
+  it("writes times the way Douyin's chat does", () => {
+    const now = new Date(2026, 11, 1, 18, 0).getTime();
+    const local = (...parts: [number, number, number, number, number]) => new Date(...parts).toISOString();
+    expect(formatChatTimeTip(local(2026, 11, 1, 17, 58), now)).toBe("刚刚");
+    expect(formatChatTimeTip(local(2026, 11, 1, 17, 30), now)).toBe("30分钟前");
+    expect(formatChatTimeTip(local(2026, 11, 1, 9, 5), now)).toBe("09:05");
+    expect(formatChatTimeTip(local(2026, 10, 30, 23, 1), now)).toBe("昨天 23:01");
+    expect(formatChatTimeTip(local(2026, 10, 29, 12, 0), now)).toBe("前天");
+    expect(formatChatTimeTip(local(2026, 10, 26, 12, 0), now)).toBe("周四");
+    expect(formatChatTimeTip(local(2026, 9, 3, 12, 0), now)).toBe("10/03");
+    expect(formatChatTimeTip(local(2025, 0, 9, 12, 0), now)).toBe("2025/01/09");
+    expect(formatChatTimeTip(null, now)).toBe("");
+  });
+});

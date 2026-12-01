@@ -259,9 +259,8 @@ const blocks: string[] = [
   rule(sel("c-dhead"), "background-color:transparent!important;border-bottom-color:rgba(254,255,252,.1)!important;min-height:84px!important"),
   rule(sel("c-dtitle"), serif(26, 1.15)),
   rule(sel("c-ro"), `${pill("rgba(134,198,230,.45)")};padding:0 10px!important;height:26px!important`),
-  rule(sel("c-bubble in"), `${glass({ edge: 0.2, base: 0.46, radius: 18 })};border-top-left-radius:6px!important`),
-  rule(sel("c-bubble own"), `background-color:rgba(65,161,207,.16)!important;background-image:none!important;border:1px solid rgba(65,161,207,.5)!important;border-radius:18px!important;border-top-right-radius:6px!important;box-shadow:0 0 24px -8px rgba(65,161,207,.6)!important`),
-  rule(sel("c-system"), `${pill("rgba(246,241,228,.18)", "rgba(7,10,18,.4)")};align-self:center!important;padding:5px 12px!important;text-transform:none;letter-spacing:.06em!important;white-space:normal`),
+  // 消息区照抖音私信的深色：不套玻璃，c-im 自己是不透明的 #161823；头像不加光边
+  rule(sel("c-im", ' [data-ws~="c-avatar"]'), "border-width:0!important;box-shadow:none!important"),
   rule(sel("c-composer"), "background-color:rgba(7,10,18,.42)!important;border-top-color:rgba(254,255,252,.1)!important"),
   rule(sel("c-input"), `${pill("rgba(254,255,252,.2)", "rgba(7,10,18,.45)")};border-radius:22px!important;padding-left:16px!important;padding-right:16px!important`),
   rule(sel("c-send"), `${pill("rgba(246,241,228,.22)")};border-radius:50%!important`),

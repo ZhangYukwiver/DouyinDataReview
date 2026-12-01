@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { normalizeChatPayload } from "./chatNormalizer.mjs";
-import { normalizeVoiceResource, transcribeVoiceMessage, transcribeVoiceMessages, VOICE_RECOGNITION_PATH } from "./chatVoice.mjs";
+import { createCipheriv, randomBytes } from "node:crypto";
+import { decryptVoiceAudio, fetchVoiceAudio, normalizeVoiceResource, transcribeVoiceMessage, transcribeVoiceMessages, VOICE_RECOGNITION_PATH } from "./chatVoice.mjs";
 import { directApiFixture, imResponse } from "./fixtures/directClient.mjs";
 import { protoNumber as n, protoString as s, protoMessage as m } from "./directProto.mjs";
 import { CollectorStore } from "./store.mjs";
@@ -99,4 +100,45 @@ describe("Douyin voice transcription", () => {
       expect(collector.snapshot.chatMessages[0]).toMatchObject({ text: "明天见。", voiceTranscription: { status: "done" } });
     } finally { await api.close(); }
   });
+
+  it("keeps only Douyin CDN audio addresses for playback", () => {
+    const urls = ["https://sf26-sign.douyinstatic.com/a?x-expires=1", "http://sf9-sign.douyinstatic.com/b", "https://evil.example/c", "https://p3.douyinpic.com/d"];
+    expect(normalizeVoiceResource({ ...resource, urls }).urls).toEqual([urls[0], urls[3]]);
+    expect(normalizeVoiceResource(resource).urls).toBeUndefined();
+  });
+
+  it("decrypts AES-GCM voice files the way Douyin's player does and leaves plain ones alone", () => {
+    const key = randomBytes(32), iv = randomBytes(12), audio = Buffer.from("ftyp-fake-aac-bytes");
+    const cipher = createCipheriv("aes-256-gcm", key, iv);
+    const sealed = Buffer.concat([iv, cipher.update(audio), cipher.final(), cipher.getAuthTag()]);
+    expect(decryptVoiceAudio(sealed, key.toString("hex"))).toEqual(audio);
+    expect(decryptVoiceAudio(audio, "")).toBe(audio);
+    expect(() => decryptVoiceAudio(sealed, randomBytes(32).toString("hex"))).toThrow(expect.objectContaining({ code: "voice_audio_invalid" }));
+  });
+
+  it("tries the next CDN address and refuses a redirect off Douyin", async () => {
+    const ok = { ok: true, url: "https://sf9-sign.douyinstatic.com/b", headers: new Headers(), arrayBuffer: async () => new TextEncoder().encode("aac").buffer };
+    const fetch = vi.fn().mockResolvedValueOnce({ ok: false, headers: new Headers() }).mockResolvedValueOnce({ ...ok, url: "https://evil.example/x" }).mockResolvedValueOnce(ok);
+    const voice = { urls: ["https://sf26-sign.douyinstatic.com/a", "https://sf3-sign.douyinstatic.com/c", "https://sf9-sign.douyinstatic.com/b"] };
+    expect((await fetchVoiceAudio(voice, { fetch })).toString()).toBe("aac");
+    expect(fetch).toHaveBeenCalledTimes(3);
+    await expect(fetchVoiceAudio({ urls: [] }, { fetch })).rejects.toMatchObject({ code: "voice_audio_unavailable" });
+  });
+
+  it("re-reads the page around an old voice that was stored without an audio address", async () => {
+    const collector = new DouyinCollector({ dataDirectory: "/unused-voice-test", store: {} });
+    const local = { ...message, conversationId: "0:1:123:456", sentAt: "2026-11-07T10:50:29.852Z" };
+    collector.snapshot = { chatMessages: [local] };
+    const fresh = { ...local, voiceResource: { ...resource, urls: ["https://sf26-sign.douyinstatic.com/a"] } };
+    const messages = vi.fn(async () => ({ messages: [fresh] }));
+    collector.ensureDirectApi = vi.fn(async () => ({ chatClient: { conversations: new Map(), messages } }));
+    expect(await collector.resolveChatVoice({ messageId: id })).toBe(local);
+    expect(local.voiceResource.urls).toEqual(fresh.voiceResource.urls);
+    expect(messages).toHaveBeenCalledWith(expect.objectContaining({ conversationId: local.conversationId, before: String(BigInt(Date.parse(local.sentAt) + 1) * 1000n),
+      known: { id: local.conversationId, type: 1, shortId } }), expect.anything());
+    // 有了地址就不再去抖音
+    await collector.resolveChatVoice({ messageId: id });
+    expect(messages).toHaveBeenCalledTimes(1);
+  });
 });
+
