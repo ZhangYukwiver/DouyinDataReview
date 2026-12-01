@@ -169,7 +169,7 @@ export function ExploreWorkspace({ connection, accountId = null, onOpenSettings,
     const candidate = query.trim();
     if (!candidate) return;
     const profileMatch = /^https:\/\/(?:www\.)?douyin\.com\/user\/([\w-]+)/u.exec(candidate);
-    const videoMatch = /^https:\/\/(?:www\.)?douyin\.com\/(?:video|note)\/(\d+)/u.exec(candidate);
+    const videoMatch = /^https:\/\/(?:www\.)?douyin\.com\/(?:video|note|article)\/(\d+)/u.exec(candidate);
     if (profileMatch?.[1]) void load({ kind: "profile", id: profileMatch[1] }, "profile");
     else if (videoMatch?.[1] || /^\d{15,30}$/u.test(candidate)) void load({ kind: "detail", id: videoMatch?.[1] ?? candidate }, "detail");
     else void load({ kind: mode, query: candidate }, "results");

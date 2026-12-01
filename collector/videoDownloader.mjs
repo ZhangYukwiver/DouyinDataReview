@@ -39,7 +39,7 @@ const IMAGE_HOSTS = ["douyinpic.com"];
 const MUSIC_HOSTS = ["douyinstatic.com"];
 
 const DETAIL_PATH_PATTERN = /\/aweme\/v1\/web\/aweme\/detail\//iu;
-const VIDEO_ID_PATTERN = /\/(?:video|note|share\/(?:video|note|item))\/(\d+)/iu;
+const VIDEO_ID_PATTERN = /\/(?:video|note|article|share\/(?:video|note|item))\/(\d+)/iu;
 
 export class VideoDownloadError extends Error {
   constructor(code, message, { retryable = true } = {}) {
@@ -81,7 +81,7 @@ export function normalizeDouyinVideoUrl(value) {
   const pathname = url.pathname.replace(/\/+$/u, "") || "/";
   const shortHost = /^(?:v|m)\.douyin\.com$/iu.test(url.hostname)
     || /^(?:v|m)\.iesdouyin\.com$/iu.test(url.hostname);
-  const concretePath = /^\/(?:video|note|share\/(?:video|note|item))\/\d+/iu.test(pathname);
+  const concretePath = /^\/(?:video|note|article|share\/(?:video|note|item))\/\d+/iu.test(pathname);
   const modalVideo = url.hostname.endsWith("douyin.com")
     && /^\/$/u.test(pathname)
     && /^\d+$/u.test(url.searchParams.get("modal_id") ?? "");
@@ -174,9 +174,25 @@ export function extractDouyinAlbum(payload) {
     return url ? [{ url, ...(live ? { live } : {}) }] : [];
   });
   if (!images.length) return null;
-  const music = [...list(detail.music?.play_url?.url_list), ...list(detail.video?.play_addr?.url_list)]
-    .find((url) => isHttpsUrlOn(url, MUSIC_HOSTS)) ?? null;
-  return { images, music };
+  return { images, music: musicOf(detail) };
+}
+
+const musicOf = (detail) => [...list(detail?.music?.play_url?.url_list), ...list(detail?.video?.play_addr?.url_list)]
+  .find((url) => isHttpsUrlOn(url, MUSIC_HOSTS)) ?? null;
+
+/**
+ * 抖音文章（aweme_type 163，/article/<id>）：正文是 article_info.article_content 里的 Markdown，
+ * video.play_addr 只是背景音乐。不是文章返回 null。
+ */
+export function extractDouyinArticle(payload) {
+  const detail = payload?.aweme_detail ?? payload;
+  const info = detail?.article_info;
+  let content;
+  try { content = JSON.parse(info?.article_content ?? ""); } catch { return null; }
+  const markdown = typeof content?.markdown === "string" ? content.markdown.replace(/<br\s*\/?>/giu, "\n").trim().slice(0, 200_000) : "";
+  if (!markdown) return null;
+  const title = String(info.article_title || detail.desc || "").trim().slice(0, 200);
+  return { article: { title, markdown, minutes: numberOrZero(info.read_time) || null }, music: musicOf(detail) };
 }
 
 function isLikelyMediaUrl(value, contentType = "") {
@@ -473,9 +489,10 @@ async function discoverDirectVideo(api, sourceUrl, { signal, onEvidence, quality
   const metadata = extractDouyinMetadata(payload, canonicalUrl);
   const candidates = collectDouyinMediaCandidates(payload);
   const album = extractDouyinAlbum(payload);
-  const media = album ? null : selectDouyinMediaCandidate(candidates, quality, mode);
-  if (!media && !album) throw new VideoDownloadError("media_not_found", "作品接口没有返回可播放的媒体地址。");
-  return { sourceUrl: normalizeDouyinVideoUrl(sourceUrl), canonicalUrl, ...metadata, media, ...album, candidates };
+  const article = album ? null : extractDouyinArticle(payload);
+  const media = album || article ? null : selectDouyinMediaCandidate(candidates, quality, mode);
+  if (!media && !album && !article) throw new VideoDownloadError("media_not_found", "作品接口没有返回可播放的媒体地址。");
+  return { sourceUrl: normalizeDouyinVideoUrl(sourceUrl), canonicalUrl, ...metadata, media, ...album, ...article, candidates };
 }
 
 export async function discoverDouyinVideo(context, sourceUrl, {
@@ -953,6 +970,7 @@ export async function downloadDouyinVideo({
   if (typeof mode !== "string" || !Object.hasOwn(downloadModes, mode)) throw new VideoDownloadError("invalid_mode", "请选择支持的下载方式。", { retryable: false });
   const parsed = await discoverDouyinVideo(context, sourceUrl, { pageTimeoutMs, mediaWaitMs, signal, onEvidence, quality, mode });
   signal?.throwIfAborted();
+  if (parsed.article) throw new VideoDownloadError("not_video", "这是抖音文章，没有视频可以下载。", { retryable: false });
   let fileName = makeVideoFileName({
     title: parsed.title,
     videoId: parsed.videoId,
@@ -981,6 +999,8 @@ export async function resolveDouyinStream({ context, sourceUrl, signal, pageTime
   const referer = parsed.canonicalUrl || "https://www.douyin.com/";
   // 图文的图片和配乐浏览器能直接加载；实况照片的短视频要带抖音来源才给，由 /stream?live=序号 转发
   if (parsed.images) return { images: parsed.images, music: parsed.music, referer };
+  // 文章：正文和背景音乐都交给播放器直接显示、加载
+  if (parsed.article) return { article: parsed.article, music: parsed.music };
   return { url: parsed.media.url, referer, cookie: await fetchCookieHeader(context, parsed.media.url) };
 }
 

@@ -14,6 +14,7 @@ import {
   isAllowedMediaUrl,
   makeVideoFileName,
   normalizeDouyinVideoUrl,
+  resolveDouyinStream,
   selectDouyinMediaCandidate,
   VideoDownloadError,
 } from "./videoDownloader.mjs";
@@ -134,6 +135,20 @@ describe("media candidate selection", () => {
     expect(low.fileName).toBe(`示例-${videoId}-540p.mp4`);
     expect(await readFile(high.filePath)).toEqual(bytes("/high.mp4"));
     expect(await readFile(low.filePath)).toEqual(bytes("/low.mp4"));
+  });
+
+  it("plays a Douyin article (/article/<id>, aweme_type 163) as its Markdown text with the background music", async () => {
+    // 真实文章的形状：没有画面，video.play_addr 是背景音乐，正文在 article_info.article_content 这段 JSON 字符串里
+    const music = "https://sf11-cdn-tos.douyinstatic.com/obj/tos-cn-ve-2774/bgm";
+    const request = vi.fn(async () => ({ aweme_detail: { aweme_id: "7714138905959877923", aweme_type: 163, desc: "压缩极限", video: { duration: 0, play_addr: { url_list: [music] } },
+      article_info: { article_title: "压缩极限 当知识成为密码本", read_time: 6, article_content: JSON.stringify({ markdown: "第一段\n\n<br/>\n\n# 小标题\n\n**重点**" }) } } }));
+    const context = { directApi: true, request };
+    const sourceUrl = "https://www.douyin.com/article/7714138905959877923";
+    expect(await resolveDouyinStream({ context, sourceUrl })).toEqual({
+      article: { title: "压缩极限 当知识成为密码本", markdown: "第一段\n\n\n\n\n# 小标题\n\n**重点**", minutes: 6 }, music,
+    });
+    expect(request).toHaveBeenCalledWith("/aweme/v1/web/aweme/detail/", expect.objectContaining({ query: { aweme_id: "7714138905959877923" } }));
+    await expect(downloadDouyinVideo({ context, sourceUrl, outputDirectory: tmpdir() })).rejects.toMatchObject({ code: "not_video" });
   });
 
   it("takes an image post as all of its pictures and zips every one, live clips included", async () => {

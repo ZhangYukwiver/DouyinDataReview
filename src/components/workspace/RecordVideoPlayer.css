@@ -18,6 +18,18 @@
 .rv-album { position: absolute; inset: 0 0 48px; cursor: pointer; }
 .rv-album img, .rv-album video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .rv-album img[hidden] { display: none; }
+/* 抖音文章：画面区里一栏正文，右边给操作栏留位置 */
+.rv-article { position: absolute; inset: 0 0 48px; overflow-y: auto; overscroll-behavior: contain; padding: 72px 96px 48px 32px; user-select: text; cursor: auto; background: #12151c; outline: none; }
+.rv-article article { max-width: 680px; margin: 0 auto; color: #ffffffe0; font-size: 16px; line-height: 1.85; }
+.rv-article h1 { margin: 0 0 6px; color: #fff; font-size: 26px; line-height: 1.4; }
+.rv-article h2 { margin: 28px 0 8px; color: #fff; font-size: 19px; }
+.rv-article p { margin: 0 0 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.rv-article .rv-article-meta { margin-bottom: 24px; color: #ffffff8c; font-size: 13px; }
+.rv-article .rv-article-li { display: flex; gap: 8px; }
+.rv-article blockquote { margin: 0 0 14px; padding-left: 12px; border-left: 3px solid #ffffff40; color: #ffffffb3; }
+.rv-article hr { border: 0; border-top: 1px solid #ffffff26; margin: 24px 0; }
+.rv-article table { border-collapse: collapse; margin: 0 0 14px; }
+.rv-article td { border: 1px solid #ffffff26; padding: 4px 8px; }
 .rv-album-dots { position: absolute; left: 0; right: 0; top: -7px; display: flex; gap: 3px; }
 .rv-album-dots button { flex: 1; height: 14px; padding: 5px 0; border-radius: 0; background: #ffffff4d content-box; }
 .rv-album-dots button.rv-on { background-color: #fff; }
