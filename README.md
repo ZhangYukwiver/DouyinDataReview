@@ -50,9 +50,9 @@ WorkBuddy 接入需要安装并打开桌面版、保持账号已登录。应用�
 
 在「设置 → 界面风格」选一种，点「打开报告」：内容年志（默认）是十章夜色长卷，海报是墨黑配信号橙的展览海报。报告只用本机已存的记录，不补造缺失数据，也不接外部 AI。
 
-https://github.com/user-attachments/assets/f4dd2420-121d-49b7-ba37-c632c03f10ec
+https://github.com/user-attachments/assets/3a5e2b0d-e89e-4a29-b88a-65c8876a2385
 
-<p align="center"><sub>海报风格的年度回顾，从封面一路滚到落款。视频和截图都是合成示例数据；这是可切换的其中一种视觉风格。</sub></p>
+<p align="center"><sub>多平台版宣传片：跨平台内容库、推荐流控制、解析与知识库，以及刷视频、聊天、报告等功能。画面是合成演示，不含真实数据。</sub></p>
 
 <table>
   <tr><td><img src="docs/screenshots/story-entry.jpg" alt="内容年志 · 入口卡" width="400"/></td><td><img src="docs/screenshots/trace-arrive.jpg" alt="内容年志 · 抵达" width="400"/></td></tr>
