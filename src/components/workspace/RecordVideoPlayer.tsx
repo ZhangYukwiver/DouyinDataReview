@@ -9,6 +9,7 @@ import { SaveContentControl } from "./SaveContentControl";
 import { feedPlatformNames, isPlatformFeedRecord, type FeedComments, type PlatformFeed } from "../../services/platformFeed";
 import { LocalCollectorError, type PlaybackMedia } from "../../services/localCollector";
 import { VideoAnalysisPanel } from "./VideoAnalysisPanel";
+import { parseMarkdown } from "./markdownView";
 import { preparePlatformAnalysis } from "../../services/videoAnalysis";
 import type { RecordDownloadState } from "./LegacyContentWorkspace";
 import { PlaybackContext } from "./PlaybackContext";
@@ -129,6 +130,9 @@ export function RecordVideoPlayer({ record, feedSources, initialTimeMs, records,
     const wheel = (event: WheelEvent) => {
       if (event.ctrlKey || Math.abs(event.deltaX) > Math.abs(event.deltaY) ||
         (event.target as Element).closest("[data-feed-controls],[data-comments-panel],[data-share-panel],[data-analysis-panel]")) return;
+      // 文章先滚正文，滚到头再切下一条
+      const article = (event.target as Element).closest<HTMLElement>("[data-article]");
+      if (article && (event.deltaY > 0 ? article.scrollTop + article.clientHeight < article.scrollHeight - 1 : article.scrollTop > 0)) return;
       event.preventDefault();
       const direction = gesture(event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewer.clientHeight : 1), performance.now());
       if (direction) setIndex((current) => Math.max(0, Math.min(feed.length - 1, current + direction)));
@@ -329,7 +333,9 @@ function Playback({ active, record, source, onLoadVideo, muted, onToggleMute, co
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const src = typeof media === "string" ? media : null;
-  const album = typeof media === "object" ? media : null;
+  const album = media && typeof media === "object" && "images" in media ? media : null;
+  const article = media && typeof media === "object" && "article" in media ? media : null;
+  const music = album?.music ?? article?.music;
   const pickedFor = (record as { pickedFor?: string }).pickedFor;
   const step = (direction: number) => { if (album) setSlide((value) => (value + direction + album.images.length) % album.images.length); };
   const loaderRef = useRef(onLoadVideo);
@@ -393,7 +399,7 @@ function Playback({ active, record, source, onLoadVideo, muted, onToggleMute, co
   const libraryId = platformRecord?.nativeId ?? videoIdOf(record);
   const externalVideo = platformRecord && platformRecord.platform !== "douyin" ? platformRecord : undefined;
   const analysisVideoId = externalVideo?.id ?? analysisVideoIdOf(record);
-  const canAnalyze = analysisVideoId && !album;
+  const canAnalyze = analysisVideoId && !album && !article;
   useEffect(() => { if (!toast) return; const timer = setTimeout(() => setToast(null), 3_500); return () => clearTimeout(timer); }, [toast]);
   useEffect(() => { setAnalysisOpen(false); }, [record.id, accountId, active]);
   const seekAnalysis = (ms: number) => {
@@ -460,13 +466,13 @@ function Playback({ active, record, source, onLoadVideo, muted, onToggleMute, co
   }, [src, active]);
   useEffect(() => { if (error) videoRef.current?.pause(); }, [error]);
   useEffect(() => { if (videoRef.current) videoRef.current.playbackRate = prefs.rate; }, [src, prefs.rate]);
-  // 图文：配乐跟着播放和暂停走，每 4 秒翻一张，最后一张之后回到第一张（和视频循环一样）；划走就回到开头
+  // 图文和文章：配乐跟着播放和暂停走；图文每 4 秒翻一张，最后一张之后回到第一张（和视频循环一样）；划走就回到开头
   useEffect(() => {
-    if (!album) return;
+    if (!album && !article) return;
     if (!active) { setSlide(0); if (audioRef.current) audioRef.current.currentTime = 0; }
     if (active && !paused && !error) void audioRef.current?.play().catch(() => {});
     else audioRef.current?.pause();
-  }, [album, active, paused, error]);
+  }, [album, article, active, paused, error]);
   useEffect(() => {
     if (!album || !active || paused || error) return;
     const timer = setTimeout(() => step(1), 4_000);
@@ -488,7 +494,7 @@ function Playback({ active, record, source, onLoadVideo, muted, onToggleMute, co
     return () => clearTimeout(timeout);
   }, [active, src, readyToPlay, error]);
   const toggle = () => {
-    if (album) { if (!error) setPaused(!paused); return; }
+    if (album || article) { if (!error) setPaused(!paused); return; }
     const video = videoRef.current;
     if (!src || !readyToPlay || error || !video) return;
     if (video.paused) void video.play().catch(() => setError("无法开始播放"));
@@ -499,12 +505,12 @@ function Playback({ active, record, source, onLoadVideo, muted, onToggleMute, co
     <div className="rv-stage" style={active ? undefined : { display: "none" }} data-testid={active ? "video-feed-stage" : undefined} data-loading={!readyToPlay && !error} onKeyDown={(event) => {
       if (event.code === "Space" && !(event.target as Element).closest("button,input,a")) { event.preventDefault(); toggle(); }
     }}>
-      {album ? <div className="rv-album" role="img" aria-label={`${record.title}，第 ${slide + 1} 张，共 ${album.images.length} 张`} onClick={toggle}>
+      {article ? <ArticleBody article={article.article} author={record.author} publishedAt={record.publishedAt} />
+      : album ? <div className="rv-album" role="img" aria-label={`${record.title}，第 ${slide + 1} 张，共 ${album.images.length} 张`} onClick={toggle}>
         {/* 实况照片翻到时放一遍它的短视频（静音，配乐照常），其余只显示图片；图片都先挂上，翻页不用等加载 */}
         {album.images.map((image, i) => image.live && i === slide && active
           ? <video key={`live${i}`} src={image.live} poster={image.url} autoPlay muted playsInline />
           : <img key={i} src={image.url} alt="" hidden={i !== slide} referrerPolicy="no-referrer" draggable={false} />)}
-        {album.music ? <audio ref={audioRef} src={album.music} loop muted={muted} preload="auto" /> : null}
       </div> : <video ref={videoRef} aria-label={`${record.title}，视频播放`} src={src ?? undefined} poster={record.coverUrl ?? undefined}
         loop={!prefs.autoNext || Boolean(previewImage)} playsInline muted={muted} preload="auto" onClick={toggle} tabIndex={0}
         onEnded={() => { if (active && prefs.autoNext && !previewImage) onEnded(); }}
@@ -514,8 +520,9 @@ function Playback({ active, record, source, onLoadVideo, muted, onToggleMute, co
         onTimeUpdate={() => { const at = videoRef.current?.currentTime ?? 0; setElapsed(at); if (active) reached.current = Math.max(reached.current, at); }}
         onDurationChange={() => { const value = videoRef.current?.duration; setDuration(value && Number.isFinite(value) ? value : 0); }}
         onError={() => { if (src) setError("视频无法播放"); }} />}
+      {music ? <audio ref={audioRef} src={music} loop muted={muted} preload="auto" /> : null}
       {(!readyToPlay || error) && record.coverUrl ? <img className="rv-loading-cover" src={record.coverUrl} alt="" referrerPolicy="no-referrer" /> : null}
-      <div className="rv-shade" aria-hidden="true" />
+      {article ? null : <div className="rv-shade" aria-hidden="true" />}
       {!readyToPlay || error ? <div className="rv-message" role={error ? "alert" : "status"} aria-label={error ? undefined : "视频加载中"}>
         {error ? <><p>{error}</p><button className="rv-button" onClick={() => setAttempt((value) => value + 1)}>重试</button>
           {record.url && onOpenRecord ? <button className="rv-text-button" onClick={() => void onOpenRecord(record.url!)}>打开原视频</button> : null}</>
@@ -561,32 +568,33 @@ function Playback({ active, record, source, onLoadVideo, muted, onToggleMute, co
         <button className="rv-icon-button" aria-label="关闭本地整理" onClick={() => setOrganizing(false)}>×</button>
         <SaveContentControl key={accountId + libraryId} connection={commentsConnection} item={{ platform: platformRecord?.platform ?? "douyin", accountId, contentId: libraryId,
           title: record.title, author: record.author, url: record.url, coverUrl: record.coverUrl, mediaType: record.mediaType }} /></section>}
-      <div className="rv-caption">
+      {article ? null : <div className="rv-caption">
         <strong>@{record.author ?? platformName + "用户"}{record.publishedAt ? <small> · {date(record.publishedAt)}</small> : null}</strong>
         {pickedFor ? <span className="rv-picked">来自词条「{pickedFor}」</span> : null}
         <p title={record.title}><Caption text={record.title} /></p>
         {record.music?.title ? <div className="rv-music"><Music2 color="#fff" size={14} /><span>{record.music.title}{record.music.author ? ` · ${record.music.author}` : ""}</span></div> : null}
-      </div>
+      </div>}
       {/* 底部控制栏：顶上一条细进度线，左边播放和时间，右边连播、清屏、倍速、声音、全屏 */}
       <div className="rv-controls" data-feed-controls>
         {album ? <div className="rv-album-dots">{album.images.map((_, i) => <button key={i} aria-label={`第 ${i + 1} 张`} aria-current={i === slide}
           className={i <= slide ? "rv-on" : undefined} onClick={() => setSlide(i)} />)}</div>
-          : <input aria-label="视频进度" type="range" min={0} max={duration || 1} step={0.1} value={Math.min(elapsed, duration || 1)} disabled={!duration}
+          : article ? null : <input aria-label="视频进度" type="range" min={0} max={duration || 1} step={0.1} value={Math.min(elapsed, duration || 1)} disabled={!duration}
             style={{ "--rv-played": `${duration ? Math.min(100, elapsed / duration * 100) : 0}%` } as React.CSSProperties}
             onChange={(event) => { if (videoRef.current) { videoRef.current.currentTime = Number(event.target.value); setElapsed(Number(event.target.value)); } }} />}
         <div className="rv-control-row">
-          <button className="rv-icon-button" aria-label={`${paused ? "播放" : "暂停"}${album ? "图文" : "视频"}`} disabled={!readyToPlay || Boolean(error)} onClick={toggle}>
+          <button className="rv-icon-button" aria-label={`${paused ? "播放" : "暂停"}${album ? "图文" : article ? "配乐" : "视频"}`} disabled={!readyToPlay || Boolean(error)} onClick={toggle}>
             {paused ? <Play color="#fff" fill="#fff" size={18} /> : <Pause color="#fff" fill="#fff" size={18} />}
           </button>
           {album ? <>
             <button className="rv-icon-button" aria-label="上一张" onClick={() => step(-1)}><ChevronLeft color="#fff" size={19} /></button>
             <span aria-live="polite">{slide + 1} / {album.images.length}</span>
             <button className="rv-icon-button" aria-label="下一张" onClick={() => step(1)}><ChevronRight color="#fff" size={19} /></button>
-          </> : <span className="rv-time">{time(elapsed)} <i>/</i> {time(duration)}</span>}
+          </> : article ? <span className="rv-time">{article.article.minutes ? `文章 · 约 ${article.article.minutes} 分钟读完` : "文章"}</span>
+          : <span className="rv-time">{time(elapsed)} <i>/</i> {time(duration)}</span>}
           <span className="rv-control-spacer" />
           <button className="rv-toggle" aria-pressed={prefs.autoNext} onClick={() => onPrefs({ autoNext: !prefs.autoNext })}><i />连播</button>
           <button className="rv-toggle" aria-pressed={prefs.clean} onClick={() => onPrefs({ clean: !prefs.clean })}><i />清屏</button>
-          {album ? null : <button className="rv-text-control" aria-label={`播放速度 ${prefs.rate} 倍，点一下换`} onClick={() => onPrefs({ rate: RATES[(RATES.indexOf(prefs.rate) + 1) % RATES.length]! })}>
+          {album || article ? null : <button className="rv-text-control" aria-label={`播放速度 ${prefs.rate} 倍，点一下换`} onClick={() => onPrefs({ rate: RATES[(RATES.indexOf(prefs.rate) + 1) % RATES.length]! })}>
             {prefs.rate === 1 ? "倍速" : `${prefs.rate}x`}</button>}
           <button className="rv-icon-button" aria-label={muted ? "开启声音" : "静音"} onClick={onToggleMute}>{muted ? <VolumeX color="#fff" size={20} /> : <Volume2 color="#fff" size={20} />}</button>
           <button className="rv-icon-button" aria-label="全屏" onClick={(event) => {
@@ -605,6 +613,24 @@ function Playback({ active, record, source, onLoadVideo, muted, onToggleMute, co
     {active && commentsOpen ? <VideoComments record={record} source={source} connection={commentsConnection} ready={Boolean(media || error)} onClose={onToggleComments} onOpenRecord={onOpenRecord}
       previewImage={previewImage} onPreviewImage={setPreviewImage} /> : null}
   </>;
+}
+
+/** 抖音文章：标题、作者和正文（Markdown 的标题、段落、引用、列表、**加粗**），在画面区里滚着读。 */
+function ArticleBody({ article, author, publishedAt }: { article: { title: string; markdown: string }; author?: string | null; publishedAt?: string | null }) {
+  const blocks = React.useMemo(() => parseMarkdown(article.markdown), [article.markdown]);
+  const inline = (text: string) => text.split(/(\*\*[^*]+\*\*)/u).map((part, i) => /^\*\*[^*]+\*\*$/u.test(part) ? <strong key={i}>{part.slice(2, -2)}</strong> : part);
+  return <div className="rv-article" data-article tabIndex={0} aria-label={`文章：${article.title}`}>
+    <article>
+      <h1>{article.title}</h1>
+      <p className="rv-article-meta">@{author ?? "抖音用户"}{publishedAt ? ` · ${date(publishedAt)}` : ""}</p>
+      {blocks.map((block, i) => block.kind === "h" ? <h2 key={i}>{inline(block.text)}</h2>
+        : block.kind === "hr" ? <hr key={i} />
+        : block.kind === "quote" ? <blockquote key={i}>{inline(block.text)}</blockquote>
+        : block.kind === "li" ? <p key={i} className="rv-article-li"><span>{block.marker}</span>{inline(block.text)}</p>
+        : block.kind === "table" ? <table key={i}><tbody>{block.rows.map((row, r) => <tr key={r}>{row.map((cell, c) => <td key={c}>{inline(cell)}</td>)}</tr>)}</tbody></table>
+        : <p key={i}>{inline(block.text)}</p>)}
+    </article>
+  </div>;
 }
 
 const VideoComments = memo(function VideoComments({ record, source, connection, ready, onClose, onOpenRecord, previewImage, onPreviewImage }: {

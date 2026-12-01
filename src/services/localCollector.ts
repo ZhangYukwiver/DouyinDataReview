@@ -169,11 +169,15 @@ export interface VideoDownloadJob {
   /** Image posts only: pictures and music load directly; `live` marks a motion clip served through the stream. */
   images?: { url: string; live: boolean }[];
   music?: string | null;
+  /** Douyin articles (aweme_type 163) only: the Markdown body, shown instead of a video. */
+  article?: DouyinArticle;
 }
 
 export type ImageAlbum = { images: { url: string; live: string | null }[]; music: string | null };
-/** A video stream URL, or the pictures of an image post. */
-export type PlaybackMedia = string | ImageAlbum;
+export type DouyinArticle = { title: string; markdown: string; minutes: number | null };
+export type ArticleMedia = { article: DouyinArticle; music: string | null };
+/** A video stream URL, the pictures of an image post, or an article's text. */
+export type PlaybackMedia = string | ImageAlbum | ArticleMedia;
 
 export interface VideoDownloadFile {
   blob: Blob;
@@ -913,6 +917,11 @@ function parseVideoDownloadJob(value: unknown): VideoDownloadJob {
     completedAt: optionalString(value.completedAt),
     ...(typeof value.streamKey === "string" ? { streamKey: value.streamKey } : {}),
     ...(images.length ? { images, music: https(value.music) ? value.music : null } : {}),
+    ...(isObject(value.article) && typeof value.article.markdown === "string" ? { article: {
+      title: typeof value.article.title === "string" ? value.article.title : "",
+      markdown: value.article.markdown,
+      minutes: typeof value.article.minutes === "number" ? value.article.minutes : null,
+    }, music: https(value.music) ? value.music : null } : {}),
     ...(evidence.length ? { evidence } : {}),
   };
 }
@@ -1247,6 +1256,7 @@ export async function loadCollectorVideo(
     }
     signal.addEventListener("abort", release, { once: true });
     const stream = `${normalizeCollectorBaseUrl(baseUrl)}/v1/downloads/${encodeURIComponent(job.id)}/stream?key=${encodeURIComponent(job.streamKey)}`;
+    if (job.article) return { article: job.article, music: job.music ?? null };
     return job.images
       ? { images: job.images.map((image, index) => ({ url: image.url, live: image.live ? `${stream}&live=${index}` : null })), music: job.music ?? null }
       : stream;

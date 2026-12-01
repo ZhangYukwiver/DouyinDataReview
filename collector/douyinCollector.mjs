@@ -1022,6 +1022,7 @@ export class DouyinCollector {
         images: job.stream.images.map((image) => ({ url: image.url, live: Boolean(image.live) })),
         music: job.stream.music,
       } : {}),
+      ...(job.stream?.article ? { article: job.stream.article, music: job.stream.music } : {}),
     };
   }
 

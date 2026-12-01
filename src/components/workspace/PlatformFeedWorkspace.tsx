@@ -51,6 +51,7 @@ export function PlatformFeedWorkspace({ connection, accountId, createSource, add
       };
       const name = (record.title || record.nativeId).replace(/[\\/:*?"<>|]/gu, "_").slice(0, 80);
       if (typeof media === "string") saveFile(await blob(media), name + ".mp4");
+      else if ("article" in media) saveFile(new Blob([media.article.markdown], { type: "text/markdown" }), name + ".md");
       else {
         const files = [];
         for (const [index, image] of media.images.entries()) {
