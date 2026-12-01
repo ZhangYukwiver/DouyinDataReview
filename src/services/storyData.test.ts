@@ -67,7 +67,8 @@ const conversations: ChatConversationSummary[] = [
 ];
 const messages: ChatMessage[] = [
   msg("m1", "text"), msg("m2", "text"), msg("m3", "text"), msg("m4", "text"),
-  msg("m5", "image", { mediaUrl: "https://i/1.jpg" }),
+  // a duration on anything but a call (voice messages carry one too) must not count as call time
+  msg("m5", "image", { mediaUrl: "https://i/1.jpg", callDurationSeconds: 30 }),
   msg("m6", "share", { share: { title: "分享视频", author: "某人", coverUrl: "https://c/s.jpg", url: "https://v/1" } }),
   msg("m7", "call", { callDurationSeconds: 120 }),
   msg("m8", "text", { conversationId: "g1", conversationType: "group", conversationName: "读书群" }),

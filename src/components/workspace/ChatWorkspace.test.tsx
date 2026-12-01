@@ -18,7 +18,7 @@ vi.mock("react-native", () => {
 vi.mock("lucide-react-native", () => {
   const Component = () => null;
   return Object.fromEntries([
-    "ChevronLeft", "FileText", "Image", "LockKeyhole", "MessageCircle", "Mic", "MoreHorizontal", "Phone", "Pause", "Play", "RefreshCw", "Search", "Send", "ShieldCheck", "Smile", "UsersRound", "Video", "X",
+    "ChevronLeft", "EyeOff", "FileText", "Image", "LockKeyhole", "MessageCircle", "Mic", "MoreHorizontal", "Phone", "Pause", "Play", "RefreshCw", "Search", "Send", "ShieldCheck", "Smile", "UsersRound", "Video", "X",
   ].map((name) => [name, Component]));
 });
 
@@ -167,6 +167,28 @@ describe("MessageContent", () => {
         source: { uri: sticker.mediaUrl },
       },
     });
+  });
+
+  it("labels a video message as a video, shows voice seconds, and never invents a missing duration", () => {
+    const shown = (type: "video" | "voice" | "call", callDurationSeconds: number | null) => JSON.stringify(MessageContent({
+      message: { ...message(`${type}-1`, "conversation-1", "2026-08-03T10:00:00Z", null, type), callDurationSeconds },
+      onOpenRecord: vi.fn(),
+    }));
+    expect(shown("video", null)).toContain("视频消息");
+    expect(shown("video", null)).not.toMatch(/视频通话|时长未提供/u);
+    expect(shown("voice", 12)).toContain("0:12");
+    expect(shown("voice", null)).not.toContain("时长未提供");
+    expect(shown("call", null)).toContain("时长未提供");
+  });
+
+  it("shows a placeholder for view-once messages but leaves the same words typed by a person alone", () => {
+    const shown = (type: "image" | "video" | "unknown" | "text", text: string) => JSON.stringify(MessageContent({
+      message: message("once-1", "conversation-1", "2026-08-03T10:00:00Z", text, type), onOpenRecord: vi.fn(),
+    }));
+    expect(shown("image", "[仅看一次图片]")).toContain("仅看一次图片");
+    expect(shown("video", "[仅看一次视频]")).not.toContain("视频消息");
+    expect(shown("unknown", "[仅看一次消息]")).toContain("请在抖音里查看");
+    expect(shown("text", "[仅看一次消息]")).not.toContain("请在抖音里查看");
   });
 
   it("keeps the text fallback when a sticker has no media URL", () => {

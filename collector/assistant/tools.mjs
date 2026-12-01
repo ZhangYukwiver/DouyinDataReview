@@ -391,7 +391,7 @@ export const TOOLS = [
           ...(message.text ? { text: message.text } : {}),
           ...(message.type && message.type !== "text" ? { kind: message.type } : {}),
           ...(message.share?.title ? { shared: message.share.title } : {}),
-          ...(message.callDurationSeconds ? { callSeconds: message.callDurationSeconds } : {}),
+          ...(message.callDurationSeconds ? { [message.type === "voice" ? "voiceSeconds" : "callSeconds"]: message.callDurationSeconds } : {}),
         })),
       };
     },

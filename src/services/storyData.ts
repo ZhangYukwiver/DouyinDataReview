@@ -453,7 +453,7 @@ function chatSummary(messages: ChatMessage[], conversations: ChatConversationSum
   const share = friend.find((message) => message.share && (message.share.title || message.share.coverUrl))?.share ?? null;
   return {
     friendMessages: friend.length,
-    callSeconds: friend.reduce((total, message) => total + (typeof message.callDurationSeconds === "number" && Number.isFinite(message.callDurationSeconds) && message.callDurationSeconds > 0 ? message.callDurationSeconds : 0), 0),
+    callSeconds: friend.reduce((total, message) => total + (message.type === "call" && typeof message.callDurationSeconds === "number" && Number.isFinite(message.callDurationSeconds) && message.callDurationSeconds > 0 ? message.callDurationSeconds : 0), 0),
     conversations: conversations.length,
     forms: forms.map(([code, label, test]) => { const count = friend.filter(test).length; return { code, label, count, share: friend.length ? count / friend.length : 0 }; }),
     top: conversations.slice().sort((a, b) => b.messageCount - a.messageCount).slice(0, 3).map((conversation) => ({

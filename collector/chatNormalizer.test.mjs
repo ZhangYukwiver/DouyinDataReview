@@ -696,6 +696,48 @@ describe("friend online status", () => {
   });
 });
 
+describe("Douyin message type codes", () => {
+  const parse = (type_code, content_json) => normalizeChatPayload({ msgs: [{
+    server_id: "7300000000000000001", sender_uid: "9", type_code, created_at: 1_700_000_000_000, content_json,
+  }] }, { conversationId: "0:1:1:9", conversationType: 1 }).messages[0];
+  const image = { url_list: ["https://p3-im.byteimg.com/a.jpeg"] };
+
+  it.each([
+    [1, { tips: "你撤回了一条消息", aweType: 100 }, { type: "system", text: "你撤回了一条消息" }],
+    [1, { aweType: 113 }, { type: "system", text: "有人在聊天中截屏了" }],
+    [1, { aweType: 193, tips: "通话了 3 分 28 秒" }, { type: "call", callDurationSeconds: 208 }],
+    [1001, { locale_resources: [{ text: "{0}邀请{1}加入群聊" }], active_users: [{ nickname: "$&" }], passive_users: [{ nickname: "乙" }, { nickname: "丙" }] }, { type: "system", text: "$&邀请乙、丙加入群聊" }],
+    [1004, { notice_title: "本周", notice_content: "周五聚餐" }, { type: "text", text: "[群公告] 本周：周五聚餐" }],
+    [15, {}, { type: "system", text: "嗨～ 聊聊天吧" }],
+    [5, { url: image, aweType: 502 }, { type: "sticker", mediaUrl: image.url_list[0] }],
+    [5, { url: image, aweType: 505 }, { type: "sticker", mediaUrl: image.url_list[0] }],
+    [51, { url: image, aweType: 5101 }, { type: "sticker", mediaUrl: image.url_list[0] }],
+    [7, { text: "晚上视频通话吗", aweType: 700 }, { type: "text", text: "晚上视频通话吗", callDurationSeconds: null }],
+    [17, { resource_url: { uri: "u" }, duration: 12_900 }, { type: "voice", callDurationSeconds: 12 }],
+    [109, { tkey: "t", skey: "s", aweType: 10900, duration: 400 }, { type: "voice", callDurationSeconds: 1 }],
+    [17, { resource_url: { uri: "u" } }, { type: "voice", callDurationSeconds: null }],
+    [30, { video: { tkey: "v" }, poster: { origin_url_list: image.url_list } }, { type: "video", text: "[视频]" }],
+    [73, { status: 1 }, { type: "call", text: "[通话]", callDurationSeconds: null }],
+    [27, { resource_url: image, aweType: 2702 }, { type: "image", mediaUrl: image.url_list[0] }],
+  ])("type %i %j", (code, content, expected) => {
+    expect(parse(code, content)).toMatchObject(expected);
+  });
+
+  it.each([
+    [91, { resource_url: image }, { type: "image", text: "[仅看一次图片]" }],
+    [92, { video: { tkey: "v" }, poster: { origin_url_list: image.url_list } }, { type: "video", text: "[仅看一次视频]" }],
+    [104, { text: "看完就没的话" }, { type: "unknown", text: "[仅看一次消息]" }],
+  ])("keeps a placeholder for view-once type %i without its content", (code, content, expected) => {
+    const message = parse(code, content);
+    expect(message).toMatchObject({ ...expected, mediaUrl: null, share: null });
+    expect(JSON.stringify(message)).not.toMatch(/看完就没|byteimg/u);
+  });
+
+  it("drops a system notice that has nothing to show", () => {
+    expect(parse(1, { aweType: 100 })).toBeUndefined();
+  });
+});
+
 describe("Douyin's own notices", () => {
   it("keeps a templated notice in a new chat as a system line, not a message you sent", () => {
     const { messages } = normalizeChatPayload({ msgs: [{
