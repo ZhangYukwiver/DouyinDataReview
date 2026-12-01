@@ -63,7 +63,6 @@ import { FirstScreenLogin, type BrowserConnectionPanelProps, type DesktopLogin, 
 import { activeAccount, PlatformAccountList, usePlatformCollect, type SetupPlatforms } from "./PlatformAccountList";
 import { DouyinLoginModal, PlatformQrLoginPanel } from "./PlatformQrLoginCard";
 import {
-  activeAccountLabel,
   appUpdateAction,
   deriveSetup,
   formatDate,
@@ -254,7 +253,6 @@ function LoginModal({ browserLogin, platforms }: Pick<SetupWorkspaceProps, "brow
 }
 
 function SketchSetupWorkspace({
-  accounts,
   archive,
   autoSyncEnabled,
   busy,
@@ -331,9 +329,7 @@ function SketchSetupWorkspace({
 
   const [accountsOpen, setAccountsOpen] = useState(false);
   useEffect(() => { if (!connected) setAccountsOpen(false); }, [connected]);
-  const accountLabel = activeAccountLabel(connected, status, accounts);
   const douyinOn = connected && ["ready", "exporting"].includes(status?.browserSource?.credentials ?? "");
-  const douyin = { name: douyinOn ? accountLabel : "未登录", loggedIn: douyinOn, note: douyinOn ? "已登录，可以读取" : "登录后才能读新记录" };
 
   return (
     <View {...SKETCH_SKIN} onLayout={embedded ? onRootLayout : undefined} testID="setup-workspace" style={styles.root}>
@@ -471,7 +467,7 @@ function SketchSetupWorkspace({
           </View>
         </View>
       </ScrollView>
-      {accountsOpen && connected ? <AccountsDialog douyin={douyin} onClose={() => setAccountsOpen(false)} platforms={platforms} /> : null}
+      {accountsOpen && connected ? <AccountsDialog douyinStatus={status} onClose={() => setAccountsOpen(false)} platforms={platforms} /> : null}
     </View>
   );
 }
@@ -479,14 +475,14 @@ function SketchSetupWorkspace({
 // ---------- 账号面板 ----------
 
 /** 盖在页面上的一张卡：各平台的账号都在里面，切换、添加、备注、退出、删除。登录浮窗另开，先把这张收起来。 */
-function AccountsDialog({ douyin, onClose, platforms }: { douyin: { name: string; loggedIn: boolean; note: string }; onClose: () => void; platforms: SetupPlatforms }) {
+function AccountsDialog({ douyinStatus, onClose, platforms }: { douyinStatus: CollectorStatus | null; onClose: () => void; platforms: SetupPlatforms }) {
   // Modal 管着焦点圈定、Esc 关闭和关掉后把焦点还给账号按钮
   return (
     <Modal animationType="none" onRequestClose={onClose} transparent visible>
       <View style={styles.menuLayer}>
         <Pressable focusable={false} onPress={onClose} style={styles.menuBackdrop} />
         <View accessibilityLabel="平台账号" accessibilityViewIsModal style={styles.menu} testID="account-menu">
-          <PlatformAccountList douyin={douyin} platforms={{ ...platforms, onLogin: (platform) => { onClose(); platforms.onLogin(platform); } }} extra={
+          <PlatformAccountList douyinStatus={douyinStatus} platforms={{ ...platforms, onLogin: (platform) => { onClose(); platforms.onLogin(platform); } }} extra={
             <Pressable accessibilityLabel="关掉账号面板" accessibilityRole="button" onPress={onClose} style={(state) => [styles.menuClose, hovered(state) && styles.menuCloseHover, pointer]}>
               <X color={color.textSecondary} size={16} strokeWidth={1.9} />
             </Pressable>} />

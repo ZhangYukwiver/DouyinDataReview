@@ -3,6 +3,7 @@ import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View } from "rea
 import { cancelBrowserLogin, confirmBrowserLogin, disconnectBrowserLogin, getBrowserLoginQrCode, getBrowserLoginSources, getBrowserVerification, sendBrowserSmsVerify, type BrowserSmsVerify, inspectBrowserLogin, LocalCollectorError, showBrowserLoginWindow,
   type BrowserLoginCandidate, type BrowserLoginSource, type CollectorAccountChange, type CollectorReadPermissions, type CollectorStatus } from "../../services/localCollector";
 import { isDesktopApp } from "../../desktopRuntime";
+import { credentialsExpired } from "./setupModel";
 import { workspaceColors as color } from "./workspaceTheme";
 
 export interface BrowserConnectionPanelProps {
@@ -29,6 +30,8 @@ export interface LoginStartProps {
   label: string;
   busy: boolean;
   disabled: boolean;
+  /** 允许弹窗首次打开时自动显示二维码；导入失败后须由用户重新发起。 */
+  autoStart: boolean;
   /** 已经登录、凭据可用 */
   done: boolean;
   /** 点开了：不再蒙遮罩 */
@@ -62,6 +65,8 @@ export function BrowserConnectionPanel({ visible, baseUrl, token, status, blocke
   const [busy, setBusy] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [appImportFailed, setAppImportFailed] = useState(false);
+  const needsNewQr = credentialsExpired(visible, status) || appImportFailed;
   const [notice, setNotice] = useState<string | null>(null);
   const [qrcode, setQrcode] = useState<{ image: string; hint: string; verify: boolean } | null>(null);
   // 首屏的紧凑版默认只给扫码，Chrome/Edge/Comet 收在一个链接后面
@@ -70,7 +75,7 @@ export function BrowserConnectionPanel({ visible, baseUrl, token, status, blocke
   const [revealed, setRevealed] = useState(false);
   const revealedRef = useRef(false); revealedRef.current = revealed;
   const preloadedRef = useRef(false);
-  const renewRef = useRef(false);
+  const renewRef = useRef<"fresh" | "resume" | null>(null);
   // 登录或导入时后台页面弹了身份验证没有：首屏要换成「去验证」，不能只剩一个转圈
   const [verifying, setVerifying] = useState(false);
   const [sms, setSms] = useState<BrowserSmsVerify | null>(null);
@@ -145,7 +150,7 @@ export function BrowserConnectionPanel({ visible, baseUrl, token, status, blocke
     finally { runningRef.current = false; setBusy(false); onBusyChange(false); }
   }
 
-  // fresh：换个号扫码。采集器会先关掉这个待确认的号，再清登录窗口里的登录状态
+  // fresh 用于重新扫码或换号，只重置应用内登录窗口的会话。
   const connect = (fresh = false, sourceId: BrowserLoginSource["id"] = selected) => run(async () => {
     const controller = new AbortController();
     connectControllerRef.current = controller; setConnecting(true);
@@ -160,30 +165,37 @@ export function BrowserConnectionPanel({ visible, baseUrl, token, status, blocke
     } catch (reason) {
       // 首屏：抖音登录等了 5 分钟过期就自动续一张；上一次连接还没在采集器那边收完尾（刚取消、刚切回首屏）就稍等再来。
       // 点没点开都一样。别的失败没点开过就静悄悄收掉，点「显示二维码」时再加载
-      if (compact && visibleRef.current && reason instanceof LocalCollectorError && ["browser_login_timeout", "collector_busy"].includes(reason.code)) {
-        renewRef.current = true; return;
+      if (compact && visibleRef.current && !controller.signal.aborted && reason instanceof LocalCollectorError && ["browser_login_timeout", "collector_busy"].includes(reason.code)) {
+        renewRef.current = fresh && reason.code === "collector_busy" ? "fresh" : "resume";
+        return;
       }
       if (!controller.signal.aborted && (revealedRef.current || !compact || showOther)) throw reason;
     } finally {
-      if (connectControllerRef.current === controller) connectControllerRef.current = null;
-      // 要续的话「连接中」不落下，二维码那块原地转圈等新码，不闪回按钮
-      if (!renewRef.current) { setConnecting(false); setRevealed(false); }
+      // 续码等待期间保留 controller，关闭弹窗或取消也能中止下一次连接。
+      if (!renewRef.current) {
+        if (connectControllerRef.current === controller) connectControllerRef.current = null;
+        setConnecting(false); setRevealed(false);
+      }
     }
   }).then(async () => {
-    if (!renewRef.current) return;
-    renewRef.current = false;
+    const renewal = renewRef.current;
+    const controller = connectControllerRef.current;
+    if (!renewal || !controller) return;
+    renewRef.current = null;
     await new Promise(resolve => setTimeout(resolve, 1500));
-    if (visibleRef.current && !connectControllerRef.current) void connect();
+    if (connectControllerRef.current !== controller) return;
+    connectControllerRef.current = null;
+    if (visibleRef.current && !controller.signal.aborted) void connect(renewal === "fresh", sourceId);
     else { setConnecting(false); setRevealed(false); }
   });
   useEffect(() => { if (!preload) preloadedRef.current = false; }, [preload]);
   useEffect(() => {
     // 导入失败后保留报错；自动预加载会再次 run()，把错误清掉并闪回“等待同步”。
-    if (!preload || !visible || blocked || error || preloadedRef.current || runningRef.current || candidateRef.current) return;
+    if (!preload || !visible || blocked || error || needsNewQr || preloadedRef.current || runningRef.current || candidateRef.current) return;
     if (selected !== "app" || !sources.some(item => item.id === "app")) return;
     preloadedRef.current = true;
     void connect();
-  }, [preload, visible, blocked, selected, sources, error]);
+  }, [preload, visible, blocked, selected, sources, error, needsNewQr]);
   const confirm = () => run(async () => {
     if (!candidate || (!readPermissions.videos && !readPermissions.chat)) return;
     let change: CollectorAccountChange;
@@ -193,11 +205,13 @@ export function BrowserConnectionPanel({ visible, baseUrl, token, status, blocke
       // Confirmation consumes the server's pending connection even if export
       // fails. Return to connection controls instead of retrying a stale id.
       const previous = candidateRef.current;
+      if (candidate.browser === "app") setAppImportFailed(true);
       candidateRef.current = null; setCandidate(null);
       if (previous) void cancelBrowserLogin(baseUrl, token, previous.id).catch(() => {});
       throw reason;
     }
     candidateRef.current = null; setCandidate(null);
+    setAppImportFailed(false);
     await onChange(change);
   });
   const cancel = () => run(async () => {
@@ -220,7 +234,7 @@ export function BrowserConnectionPanel({ visible, baseUrl, token, status, blocke
     const after = candidate ? (busy ? "会接着导入凭据" : "回到这里确认导入") : "会接着登录";
     return (
       <View style={[styles.panel, styles.panelCompact]} testID="browser-login-panel">
-        {renderStart({ title: "抖音要求身份验证", done: false, busy: false, revealed: false, image: null, verify: true, disabled: false, onStart: openVerifyWindow,
+        {renderStart({ title: "抖音要求身份验证", done: false, busy: false, revealed: false, image: null, verify: true, disabled: false, autoStart: false, onStart: openVerifyWindow,
           label: "点击打开验证窗口", sms, onSms,
           actions: sms ? [{ kind: "window", label: "用其他方式验证", testID: "browser-login-show-window", onPress: openVerifyWindow }] : [],
           detail: sms
@@ -236,10 +250,10 @@ export function BrowserConnectionPanel({ visible, baseUrl, token, status, blocke
     const name = status?.account?.nickname ? `「${status.account.nickname}」` : "";
     return (
       <View style={[styles.panel, styles.panelCompact]} testID="browser-login-panel">
-        {renderStart({ title: "扫码登录抖音", done: loggedIn && !revealed, busy: false, revealed, verify: false, sms: null, onSms, image: waitingForScan ? qrcode?.image ?? null : null,
+        {renderStart({ title: "扫码登录抖音", done: loggedIn && !needsNewQr && !revealed, busy: false, revealed, verify: false, sms: null, onSms, image: waitingForScan ? qrcode?.image ?? null : null,
           disabled: (blocked && !connecting) || !source?.available,
-          // 已登录时点「重新扫码登录」多半是要换号：直接清掉登录窗口出新码，不先弹当前号的确认导入
-          onStart: () => { setRevealed(true); if (!connecting) void connect(loggedIn); },
+          autoStart: visible && status !== null && !error && !needsNewQr,
+          onStart: () => { setRevealed(true); if (!connecting) void connect(loggedIn || needsNewQr); },
           // 「改用别的方式导入」码亮着时也给，不用先取消
           actions: [
             ...(revealed ? [
@@ -249,8 +263,9 @@ export function BrowserConnectionPanel({ visible, baseUrl, token, status, blocke
             ...(sources.length > 1 ? [{ kind: "other" as const, label: "改用 Chrome / Edge / Comet 或抖音桌面端导入", testID: "browser-login-other",
               onPress: () => { connectControllerRef.current?.abort(); setShowOther(true); } }] : []),
           ],
-          label: loggedIn ? "点击重新扫码登录" : "点击显示二维码",
+          label: loggedIn || needsNewQr ? "点击重新扫码登录" : "点击显示二维码",
           detail: revealed ? qrcode?.hint || "打开抖音 App，点左上角的扫一扫，扫完在手机上确认。"
+            : needsNewQr ? "请用要导入的抖音账号扫新码，并在手机上确认。"
             : loggedIn ? `已登录${name}。凭据失效或要调整读取权限时，再扫一次就行。` : "用抖音 App 扫一扫，核对账号后自动开始读取。" })}
         {notice ? <Text accessibilityLiveRegion="polite" style={styles.detail} testID="browser-login-notice">{notice}</Text> : null}
         {error ? <Text accessibilityLiveRegion="polite" style={styles.error} testID="browser-login-error">{error}</Text> : null}
@@ -299,7 +314,7 @@ export function BrowserConnectionPanel({ visible, baseUrl, token, status, blocke
         <View style={styles.actions}>
           <Action label="确认导入" disabled={disabled || (!readPermissions.videos && !readPermissions.chat)} onPress={confirm} testID="browser-login-confirm" />
           <Action label="取消" disabled={disabled} onPress={cancel} testID="browser-login-cancel" />
-          {candidate.browser === "app" ? <Action label="换个号扫码" disabled={disabled} onPress={() => connect(true)} testID="browser-login-switch" /> : null}
+          {candidate.browser === "app" ? <Action label="重新扫码或换号" disabled={disabled} onPress={() => connect(true)} testID="browser-login-switch" /> : null}
         </View>
       </> : <>
         {compact && !showOther ? null : <View accessibilityRole="radiogroup" accessibilityLabel="登录来源浏览器" style={styles.actions}>
@@ -319,7 +334,7 @@ export function BrowserConnectionPanel({ visible, baseUrl, token, status, blocke
           <Text style={styles.detail}>调试权限覆盖整个浏览器；工作台仅访问自己创建的抖音页面和抖音 Cookie。导出后可关闭调试开关，无需安装扩展。</Text>
         </>}
         {compact && waitingForScan ? null : <View style={styles.actions}>
-          <Action label={busy ? "连接处理中…" : inApp ? "扫码登录" : desktopSource ? "读取登录态" : "连接浏览器"} disabled={disabled || !source?.available} onPress={() => connect()} testID="browser-login-connect" />
+          <Action label={busy ? "连接处理中…" : inApp ? (needsNewQr ? "重新扫码登录" : "扫码登录") : desktopSource ? "读取登录态" : "连接浏览器"} disabled={disabled || !source?.available} onPress={() => connect(inApp && needsNewQr)} testID="browser-login-connect" />
           {compact && inApp ? null : <Action label="刷新检测" disabled={disabled} onPress={() => { void refresh(); }} testID="browser-login-refresh" />}
           {status?.browserSource?.connected ? <Action label="断开连接" disabled={disabled} onPress={() => disconnect()} testID="browser-login-disconnect" /> : null}
           {compact && sources.length > 1 ? <Action label={showOther ? "只用扫码" : "改用 Chrome / Edge / Comet"} disabled={disabled}
@@ -368,7 +383,7 @@ export function FirstScreenLogin({ login, status, busy, onConnect, renderStart }
   // 采集器在后台自己连，正常一两秒就好；连不上才让用户点一下重连
   if (!login.token) return (
     <View style={[styles.panel, styles.panelCompact]} testID="first-screen-login">
-      {renderStart({ title: "扫码登录抖音", done: false, busy, disabled: busy, onStart: onConnect, revealed: false, verify: false, sms: null, onSms: () => {}, image: null, actions: [],
+      {renderStart({ title: "扫码登录抖音", done: false, busy, disabled: busy, autoStart: true, onStart: onConnect, revealed: false, verify: false, sms: null, onSms: () => {}, image: null, actions: [],
         label: busy ? "正在连接采集器…" : "点击重新连接采集器",
         detail: busy ? "应用自带的采集器正在启动，连上后就能扫码登录。" : "本机采集器还没连上，点下面重新连接。" })}
     </View>

@@ -4,13 +4,13 @@ import { Ellipsis, LogOut, Pencil, QrCode, Repeat2, Trash2, UserRound, UserRound
 import type { ExploreConnection } from "../../services/explorer";
 import { accountChoiceLabel, accountLabel, platformLabels, withPlatform, workspacePlatforms, workspaceRequest, type LoginPlatform, type WorkspacePlatform, type PlatformAccount, type PlatformDirectory } from "../../services/contentWorkspace";
 import { workspacePacks } from "../../platforms/workspacePacks";
-import { findTwinAccount, formatAccountAddedDay } from "../../services/localCollector";
+import { findTwinAccount, formatAccountAddedDay, type CollectorStatus } from "../../services/localCollector";
 import { canPickLists, canStopCollect, COLLECT_LISTS, collectKey, readPlatformRecords, type CollectPlatform, type CollectState, type PlatformRecords } from "../../services/platformCollect";
 import { useContextMenu, type MenuEntry } from "./ContextMenu";
 import { contentStyles as style, SearchField } from "./ContentWorkspaceControls";
 import { ErrorLine, kit, Loading, SmallButton, Tabs } from "./CreatorKit";
 import { ease } from "./motion";
-import { formatDate } from "./setupModel";
+import { douyinAccountLoginState, formatDate } from "./setupModel";
 import { workspaceColors as color, workspaceFonts as font } from "./workspaceTheme";
 
 const base = "/v1/platform-accounts";
@@ -109,13 +109,12 @@ export function usePlatformCollect(platforms: SetupPlatforms) {
 }
 
 type Row = { platform: LoginPlatform; account: PlatformAccount | null; active: boolean };
-type DouyinState = { name: string; loggedIn: boolean; note: string };
 
 const hovered = (state: unknown) => Boolean((state as { hovered?: boolean }).hovered);
 const pointer = Platform.OS === "web" ? ({ cursor: "pointer" } as object) : null;
 
 /** 自带标题行和滚动：放得下就有多高占多高，放不下在里面滚。extra 是标题右边多放的东西，compact 收紧行距 */
-export function PlatformAccountList({ platforms, douyin, extra, compact }: { platforms: SetupPlatforms; douyin: DouyinState; extra?: React.ReactNode; compact?: boolean }) {
+export function PlatformAccountList({ platforms, douyinStatus, extra, compact }: { platforms: SetupPlatforms; douyinStatus: CollectorStatus | null; extra?: React.ReactNode; compact?: boolean }) {
   const { available, connection, directory, disabled, selected } = platforms;
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -138,13 +137,18 @@ export function PlatformAccountList({ platforms, douyin, extra, compact }: { pla
     return group?.accounts.length ? group.accounts.map(account => ({ platform, account, active: account.id === group.activeId })) : [{ platform, account: null, active: true }];
   });
   const stateOf = ({ platform, account, active }: Row): { name: string; loggedIn: boolean; note: string; busy?: boolean } => {
-    if (platform === "douyin" && active) return { ...douyin, name: account?.note || douyin.name };
     const loggedIn = Boolean(account?.loggedIn);
     const name = account ? accountLabel(account) : "未登录";
     // 同一个号添加了两次时两行长得一样，靠添加日期分清
     const added = account && findTwinAccount(directory[platform]!.accounts, account) ? formatAccountAddedDay(account.createdAt ?? null) : null;
+    if (platform === "douyin") {
+      const current = active ? douyinStatus : null;
+      const state = douyinAccountLoginState(account, current);
+      const nickname = state.loggedIn ? current?.account?.nickname : null;
+      return { ...state, name: account?.note || nickname || name, note: added && !active ? `${added}添加 · ${state.note}` : state.note };
+    }
     if (!active) return { name, loggedIn, note: [added && `${added}添加`, loggedIn ? "已登录" : "未登录"].filter(Boolean).join(" · ") };
-    const collect = platform === "douyin" ? undefined : collectStateOf(platforms, platform);
+    const collect = collectStateOf(platforms, platform);
     return { name: loggedIn ? name : account?.note || "未登录", loggedIn, busy: collect?.busy,
       note: collect?.busy ? collect.note || "正在采集…" : !loggedIn ? "扫码后才能采集" : account?.lastSyncedAt ? `${formatDate(account.lastSyncedAt)} 采集过` : "已登录，还没采集过" };
   };
@@ -184,7 +188,7 @@ export function PlatformAccountList({ platforms, douyin, extra, compact }: { pla
     ...(row.active ? [] : [{ id: "use", label: "切换到此账号", icon: icon(Repeat2), disabled: blocked, onSelect: () => void run(() => activate(row.platform, row.account)) }]),
     { id: "login", label: loggedIn ? "重新登录" : "登录", icon: icon(QrCode), disabled: blocked, onSelect: () => void login(row) },
     ...(row.account && row.platform !== "heybox" ? [{ id: "note", label: "编辑备注", icon: icon(Pencil), onSelect: () => { setRemoving(null); setEditing({ key, note: row.account!.note ?? "" }); } }] : []),
-    ...(row.account && (loggedIn || row.account.uid) ? [{ id: "logout", label: "退出登录", icon: icon(LogOut), disabled: blocked, onSelect: () => void logout(row) }] : []),
+    ...(row.account && (loggedIn || row.account.loggedIn || row.account.uid) ? [{ id: "logout", label: "退出登录", icon: icon(LogOut), disabled: blocked, onSelect: () => void logout(row) }] : []),
     ...(row.account && row.platform !== "heybox" ? [
       { id: "sep", separator: true as const },
       { id: "remove", label: "删除本地资料", icon: icon(Trash2), danger: true, disabled: blocked, onSelect: () => void run(async () => {
