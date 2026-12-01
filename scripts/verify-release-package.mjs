@@ -88,6 +88,8 @@ export async function verifyReleasePackage(resourcesDirectory, { sourceDirectory
     assertPublicPackagePath(entry);
     assert(/^(?:desktop|collector|dist|build|node_modules)(?:\/|$)|^package\.json$|^extension(?:\/filter\.js)?$|^docs(?:\/downloadSources\.mjs)?$/.test(entry), `Unexpected archive path: ${entry}`);
     assert(!entry.startsWith("collector/fixtures/") && !entry.endsWith(".test.mjs"), `Test fixture in package: ${entry}`);
+    assert(!/^collector\/(?:bilibili|kuaishou|heybox|xiaohongshu).*\.mjs$|(?:bilibili|kuaishou|heybox)Pack-[\da-f]+\.js$|platform-.*\.zip$/u.test(entry),
+      `Optional platform implementation in base installer: ${entry}`);
     if (entry.startsWith("node_modules/")) {
       const dependencyRoot = entry.split("/")[1];
       assert(dependencyRoot === "playwright-core" || runtimeDependencyRoots.has(dependencyRoot), `Unexpected runtime dependency: ${entry}`);
@@ -105,7 +107,7 @@ export async function verifyReleasePackage(resourcesDirectory, { sourceDirectory
     "collector/browserConnection.mjs", "collector/readPermissions.mjs", "collector/openBrowserDebugging.ps1", "collector/server.mjs",
     "collector/licenses/abogus-Apache-2.0.txt", "desktop/main.mjs", "desktop/inAppBrowser.mjs", "desktop/feedExtension.mjs",
     "extension/filter.js", // 刷视频和扩展共用的词条匹配，采集器一启动就要加载
-    "desktop/updateProvider.mjs", "docs/downloadSources.mjs",
+    "desktop/updateProvider.mjs", "docs/downloadSources.mjs", "collector/platformPacks.mjs", "build/platform-packs.json",
     "node_modules/ws/index.js",
     "collector/downloadModes.json", "node_modules/mediabunny/dist/modules/src/index.js",
     "node_modules/ws/wrapper.mjs", "node_modules/ws/lib/websocket.js",
@@ -159,6 +161,7 @@ export async function verifyReleasePackage(resourcesDirectory, { sourceDirectory
     assert(relative === "app.asar" || relative === "app-update.yml" || relative === "default_app.asar" || relative === "elevate.exe" || relative === "icon.icns" || relative === "package-type" || relative === "apparmor-profile" || /^[^/]+\.lproj\/(?:locale\.pak|InfoPlist\.strings)$/.test(relative) || relative.startsWith("app.asar.unpacked/") || relative.startsWith("extension/") || relative.startsWith("direct-signer/") || relative.startsWith("media-tools/"), `Unexpected resource: ${relative}`);
     // 推荐流过滤扩展原样带上（浏览器从拷出去的这份加载），不许多出或改动文件
     if (relative.startsWith("extension/")) {
+      assert(!relative.startsWith("extension/bili"), `Optional Bilibili extension in base installer: ${relative}`);
       assert(!relative.endsWith(".test.mjs"), `Test file in package: ${relative}`);
       assert.deepEqual(await readFile(path.join(resources, relative)), await readFile(path.join(sourceDirectory, relative)), `Extension file differs from source: ${relative}`);
     }

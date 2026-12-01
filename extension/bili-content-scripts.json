@@ -1,0 +1,13 @@
+[
+  {
+    "matches": ["https://www.bilibili.com/*"],
+    "js": ["filter.js", "picks.js", "bili.js"],
+    "world": "MAIN",
+    "run_at": "document_start"
+  },
+  {
+    "matches": ["https://www.bilibili.com/*"],
+    "js": ["bridge.js"],
+    "run_at": "document_start"
+  }
+]

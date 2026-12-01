@@ -124,21 +124,13 @@ import { buildDataExportWithVoice, type DataExportSelection } from "./src/servic
 import { readRecordFolders, type RecordFolders } from "./src/services/recordFolders";
 import { CreatorWorkspace } from "./src/components/workspace/CreatorWorkspace";
 import { KnowledgeWorkspace } from "./src/components/workspace/KnowledgeWorkspace";
-import { BilibiliWorkspace } from "./src/components/workspace/BilibiliWorkspace";
-import { BilibiliExploreWorkspace } from "./src/components/workspace/BilibiliDiscovery";
+import { workspacePacks, useWorkspacePack } from "./src/platforms/workspacePacks";
 import { PlatformFeedWorkspace } from "./src/components/workspace/PlatformFeedWorkspace";
 import { createDouyinFeed } from "./src/services/douyinFeed";
-import { createBilibiliFeed } from "./src/services/bilibiliFeed";
-import { createKuaishouFeed } from "./src/services/kuaishouFeed";
-import { BilibiliChatWorkspace, BilibiliCreatorWorkspace } from "./src/components/workspace/BilibiliAccountWorkspace";
 import { collectKey, collectPlatform, COLLECT_LISTS, stopCollect, type CollectPlatform, type CollectState } from "./src/services/platformCollect";
-import { KuaishouLibrary, KuaishouWorkspace } from "./src/components/workspace/KuaishouWorkspace";
-import { KuaishouExploreWorkspace } from "./src/components/workspace/KuaishouDiscovery";
-import { KuaishouCreatorWorkspace } from "./src/components/workspace/KuaishouCreatorWorkspace";
 import { CatalogWorkspace } from "./src/components/workspace/CatalogWorkspace";
 import { activeAccount, PlatformSwitcher, accountPath, type SetupPlatforms } from "./src/components/workspace/PlatformAccountList";
 import { LoginGate, useWorkspaceRead } from "./src/components/workspace/ContentWorkspaceControls";
-import { HeyboxWorkspace } from "./src/components/workspace/HeyboxWorkspace";
 import { isBilibiliSpace, isDouyinSpace, isKuaishouSpace } from "./src/components/workspace/LegacyContentWorkspace";
 import { libraryPlatforms, platformLabels, type AccountGroup, type LoginPlatform, type PlatformDirectory, type WorkspacePlatform, workspaceRequest } from "./src/services/contentWorkspace";
 import { clearCreatorCache, Empty, ErrorLine, Loading, SmallButton } from "./src/components/workspace/CreatorKit";
@@ -363,6 +355,10 @@ function AppContent() {
   const biliEnabled = directoryResult?.value?.bilibiliEnabled === true;
   const heyboxEnabled = directoryResult?.value?.heyboxEnabled === true;
   const kuaishouEnabled = directoryResult?.value?.kuaishouEnabled === true;
+  const biliPack = useWorkspacePack(biliEnabled, workspacePacks.bilibili, directoryRevision);
+  const ksPack = useWorkspacePack(kuaishouEnabled, workspacePacks.kuaishou, directoryRevision);
+  const heyboxPack = useWorkspacePack(heyboxEnabled, workspacePacks.heybox, directoryRevision);
+  const HeyboxWorkspace = heyboxPack.module?.HeyboxWorkspace;
   // 每换一次账号加一，让「自动补读」像刚连上时那样对新账号再跑一次
   const [accountEpoch, setAccountEpoch] = useState(0);
   const sparkRenewing = useSyncExternalStore(sparkRenewJob.subscribe, sparkRenewJob.snapshot)?.running === true;
@@ -2060,9 +2056,10 @@ function AppContent() {
     }
     refreshDirectory();
   };
+  const availablePlatforms = libraryPlatforms.filter((item) => item === "douyin" || (item === "bilibili" ? biliEnabled : item === "kuaishou" ? kuaishouEnabled : heyboxEnabled));
   const setupPlatforms: SetupPlatforms = {
-    available: libraryPlatforms.filter((item) => item === "douyin" || (item === "bilibili" ? biliEnabled : item === "kuaishou" ? kuaishouEnabled : heyboxEnabled)),
-    selected: setupPlatform,
+    available: availablePlatforms,
+    selected: availablePlatforms.includes(setupPlatform) ? setupPlatform : "douyin",
     onSelect: setSetupPlatform,
     connection: workspaceConnection,
     directory: directory ?? null,
@@ -2080,7 +2077,7 @@ function AppContent() {
       statusPollAbortRef.current?.abort();
       await recoverAfterAccountChange(workspaceConnection.baseUrl, workspaceConnection.token, requestId, collectorStatus?.account?.id ?? null);
     },
-    loginTarget,
+    loginTarget: loginTarget && availablePlatforms.includes(loginTarget) ? loginTarget : null,
     onLogin: (platform) => { if (platform) setSetupPlatform(platform); setLoginTarget(platform); },
     collecting,
     onCollect: (platform, lists) => void collect(platform, lists),
@@ -2158,7 +2155,7 @@ function AppContent() {
     />
   ) : null;
   const catalogProps = { connection: workspaceConnection, accounts: directory, onConnect: openSettings, onOpen: openRecord, onLoadVideo: loadRecordVideo,
-    onAiSettings: () => openPreferences("ai"), biliEnabled, kuaishouEnabled, heyboxEnabled, revision: directoryRevision, askRequest: libraryAskRequest };
+    onAiSettings: () => openPreferences("ai"), biliEnabled, kuaishouEnabled, heyboxEnabled, biliPack: biliPack.module, ksPack: ksPack.module, revision: directoryRevision, askRequest: libraryAskRequest };
   const scopedCatalog = (page: "catalog" | "topics" | "knowledge", platform?: "kuaishou") => privacy
     ? <View style={{ padding: 24 }}><Text>隐私模式已开启</Text></View>
     : <CatalogWorkspace key={platform || page} page={page} platform={platform} {...catalogProps} />;
@@ -2172,7 +2169,9 @@ function AppContent() {
     const unavailable = (view: React.ReactNode) => ({
       bilibili: view, bilibiliFeed: view, bilibiliExplore: view, bilibiliChat: view, bilibiliCreator: view,
     });
-    if (!biliEnabled) return isBilibiliSpace(dashboardView) ? unavailable(<Empty text="请连接支持 B 站的本机采集器。" />) : undefined;
+    if (!biliEnabled) return undefined;
+    if (!biliPack.module) return unavailable(biliPack.error ? <ErrorLine text={biliPack.error} onRetry={refreshDirectory} /> : <Loading label="正在加载 B 站" />);
+    const { BilibiliWorkspace, BilibiliExploreWorkspace, BilibiliChatWorkspace, BilibiliCreatorWorkspace, createBilibiliFeed } = biliPack.module;
     if (privacy) return unavailable(<Empty text="隐私模式已开启。" />);
     if (platformSwitching) return unavailable(<Loading label="正在切换 B 站账号" />);
     if (!workspaceConnection || !biliAccountId) return unavailable(waitingForDirectory);
@@ -2194,7 +2193,9 @@ function AppContent() {
     const unavailable = (view: React.ReactNode) => ({
       kuaishou: view, kuaishouFeed: view, kuaishouExplore: view, kuaishouCreator: view,
     });
-    if (!kuaishouEnabled) return isKuaishouSpace(dashboardView) ? unavailable(<Empty text="请连接支持快手的本机采集器。" />) : undefined;
+    if (!kuaishouEnabled) return undefined;
+    if (!ksPack.module) return unavailable(ksPack.error ? <ErrorLine text={ksPack.error} onRetry={refreshDirectory} /> : <Loading label="正在加载快手" />);
+    const { KuaishouLibrary, KuaishouWorkspace, KuaishouExploreWorkspace, KuaishouCreatorWorkspace, createKuaishouFeed } = ksPack.module;
     if (privacy) return unavailable(<Empty text="隐私模式已开启。" />);
     if (platformSwitching) return unavailable(<Loading label="正在切换快手账号" />);
     if (!workspaceConnection || !ksAccountId) return unavailable(waitingForDirectory);
@@ -2231,19 +2232,20 @@ function AppContent() {
           explore={<ExploreWorkspace connection={collectorToken ? { baseUrl: collectorUrl, token: collectorToken } : null} accountId={collectorStatus?.account?.id ?? null} onOpenSettings={openSettings} onOpenRecord={openRecord} onDownloadRecord={(record) => downloadRecord(record, true)} downloadStates={downloadStates} onBatchDownloadActiveChange={setBatchDownloadActive} />}
           creator={<CreatorWorkspace connection={collectorToken ? { baseUrl: collectorUrl, token: collectorToken } : null} onOpenSettings={openSettings} onOpenRecord={openRecord} />}
           catalog={scopedCatalog("catalog")} topics={scopedCatalog("topics")} knowledge={scopedCatalog("knowledge")}
-          allFeed={!feedShown ? undefined : storySrc ? null : privacy ? <Empty text="隐私模式已开启。" />
+          allFeed={!feedShown || !(biliEnabled || kuaishouEnabled) ? undefined : storySrc ? null : privacy ? <Empty text="隐私模式已开启。" />
             : platformSwitching || switchingAccount ? <Loading label="正在切换账号" /> : workspaceConnection && directory ? <PlatformFeedWorkspace
               connection={workspaceConnection} accountId={directory.douyin.activeId || "default"} createSource={createDouyinFeed}
-              additional={[...(biliEnabled && biliAccountId ? [{ createSource: createBilibiliFeed, accountId: biliAccountId }] : []),
-                ...(kuaishouEnabled && ksAccountId ? [{ createSource: createKuaishouFeed, accountId: ksAccountId }] : [])]}
+              additional={[...(biliPack.module && biliAccountId ? [{ createSource: biliPack.module.createBilibiliFeed, accountId: biliAccountId }] : []),
+                ...(ksPack.module && ksAccountId ? [{ createSource: ksPack.module.createKuaishouFeed, accountId: ksAccountId }] : [])]}
               title="全部推荐" onOpenRecord={openRecord} saveFile={triggerBrowserDownload} /> : waitingForDirectory}
           platformSwitcher={space && (directory?.[space]?.accounts.length ?? 0) > 1 && <PlatformSwitcher platform={space} accounts={directory} disabled={switchingAccount || platformSwitching}
             onSelect={id => void chooseAccount(space, id).catch(e => showAlert("无法切换账号", e.message))}
             onManage={() => openAccounts(space)} />}
           douyinKnowledge={<KnowledgeWorkspace connection={workspaceConnection} accountId={collectorStatus?.account?.id ?? null}
             records={workspaceRecords} onOpenSettings={openSettings} onOpenAiSettings={() => openPreferences("ai")} />}
-          heybox={heyboxEnabled || dashboardView === "heybox" ? privacy ? <View style={{ padding: 24 }}><Text>隐私模式已开启</Text></View>
-            : <HeyboxWorkspace connection={workspaceConnection} onOpenSettings={openSettings} onOpen={openRecord} onAccounts={(login) => openAccounts("heybox", login)} /> : undefined}
+          heybox={heyboxEnabled ? privacy ? <Empty text="隐私模式已开启。" /> : HeyboxWorkspace
+            ? <HeyboxWorkspace connection={workspaceConnection} onOpenSettings={openSettings} onOpen={openRecord} onAccounts={(login) => openAccounts("heybox", login)} />
+            : heyboxPack.error ? <ErrorLine text={heyboxPack.error} onRetry={refreshDirectory} /> : <Loading label="正在加载小黑盒" /> : undefined}
           bilibiliViews={biliViews} bilibiliAccount={biliAccount}
           kuaishouViews={ksViews} kuaishouAccount={ksAccount}
           assistant={assistantInstalled ? <AssistantWorkspace connection={collectorToken ? { baseUrl: collectorUrl, token: collectorToken } : null} view={assistantView}
@@ -2335,7 +2337,9 @@ function AppContent() {
         onToggleAutoSync={toggleAutoSync}
         privacy={privacy}
         onTogglePrivacy={() => setPrivacy((value) => !value)}
-        collector={collectorToken ? { baseUrl: collectorUrl, token: collectorToken } : null}
+        collector={workspaceConnection}
+        onPlatformsChanged={refreshDirectory}
+        onConnectCollector={() => void connectCollector({ automaticPairing: true, revealSources: false })}
         connected={collectorToken !== null}
         switchingAccount={switchingAccount}
         onExportData={exportCurrentData}

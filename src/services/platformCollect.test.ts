@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { collectKey, collectPlatform, readPlatformRecords } from "./platformCollect";
 
+vi.mock("../platforms/workspacePacks", () => ({ workspacePacks: {
+  bilibili: async () => ({ api: await import("./bilibili") }),
+  kuaishou: async () => ({ api: await import("./kuaishou") }),
+  heybox: async () => ({ api: await import("./heybox") }),
+} }));
+
 const connection = { baseUrl: "http://127.0.0.1:4765", token: "local-test-token" };
 const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
 afterEach(() => vi.unstubAllGlobals());

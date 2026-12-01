@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { DouyinCollector } from "./douyinCollector.mjs";
 import { ExplorerBridge } from "./explorerBridge.mjs";
 import { startCollectorServer } from "./server.mjs";
+import { installedPlatformPacks } from "./fixtures/installedPlatformPacks.mjs";
 
 const temporaryDirectories = [];
 const runtimes = [];
@@ -35,11 +36,12 @@ async function writeSyntheticRecords(directory) {
   }));
 }
 
-async function startPaired(prefix, prepare) {
+async function startPaired(prefix, prepare, platforms = []) {
   const dataDirectory = await mkdtemp(path.join(tmpdir(), prefix));
   temporaryDirectories.push(dataDirectory);
   await prepare?.(dataDirectory);
-  const runtime = await startCollectorServer({ port: 0, dataDirectory, executablePath: process.execPath });
+  const platformPackOptions = platforms.length ? await installedPlatformPacks(dataDirectory, ...platforms) : undefined;
+  const runtime = await startCollectorServer({ port: 0, dataDirectory, executablePath: process.execPath, platformPackOptions });
   runtimes.push(runtime);
   const paired = await fetch(`${runtime.baseUrl}/v1/pair`, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code: runtime.getPairingCode() }),
@@ -172,7 +174,7 @@ describe("collector accounts", () => {
   });
 
   it("deletes an active platform account by switching first and creates an empty last slot", async () => {
-    const { call } = await startPaired("platform-account-delete-");
+    const { call } = await startPaired("platform-account-delete-", undefined, ["xiaohongshu"]);
     const added = await call("/v1/platform-accounts/xiaohongshu", "POST");
     expect(added.status).toBe(201);
     const secondId = added.body.account.id;

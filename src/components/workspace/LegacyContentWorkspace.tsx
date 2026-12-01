@@ -427,7 +427,7 @@ export function ContentWorkspace({
   };
   const openSide = (side: SideKey) => {
     const previous = lastViewBySide.current[side];
-    if (previous && (!isBilibiliSpace(previous) || bilibiliViews) && (!isKuaishouSpace(previous) || kuaishouViews) && (previous !== "heybox" || heybox)) changeView(previous);
+    if (previous && (!isBilibiliSpace(previous) || bilibiliViews) && (!isKuaishouSpace(previous) || kuaishouViews) && (previous !== "allFeed" || allFeed !== undefined) && (previous !== "heybox" || heybox)) changeView(previous);
     else changeView(side === "feed" && allFeed !== undefined ? "allFeed" : side === "report" ? "summary" : side === "library" ? "watch_history" : side);
   };
 
@@ -439,11 +439,12 @@ export function ContentWorkspace({
   const biliChip = chip("bilibili", "B站", bilibiliViews ? biliSection ?? null : null);
   const ksSection = (Object.keys(KUAISHOU_SIDES) as KuaishouView[]).find(view => KUAISHOU_SIDES[view] === sideKey);
   const ksChip = chip("kuaishou", "快手", kuaishouViews ? ksSection ?? null : null);
+  const optionalChips = [...(bilibiliViews ? [biliChip] : []), ...(kuaishouViews ? [ksChip] : [])];
   const chips: Chip[] | null =
-    sideKey === "catalog" ? [chip("all", "全部", "catalog"), chip("douyin", "抖音", lastLibraryView.current, isLibraryView(activeView)), biliChip, ksChip, ...(heybox ? [chip("heybox", "小黑盒", "heybox")] : [])]
+    sideKey === "catalog" ? [chip("all", "全部", "catalog"), chip("douyin", "抖音", lastLibraryView.current, isLibraryView(activeView)), ...optionalChips, ...(heybox ? [chip("heybox", "小黑盒", "heybox")] : [])]
       : sideKey === "feed" || sideKey === "explore" || sideKey === "chat" || sideKey === "creator"
-        ? [...(sideKey === "feed" && allFeed !== undefined ? [chip("all", "全部", "allFeed")] : []), chip("douyin", "抖音", sideKey === "feed" && feed === undefined ? null : sideKey), biliChip, ksChip]
-        : sideKey === "report" ? [chip("douyin", "抖音", activeView, true), biliChip, ksChip]
+        ? [...(sideKey === "feed" && allFeed !== undefined ? [chip("all", "全部", "allFeed")] : []), chip("douyin", "抖音", sideKey === "feed" && feed === undefined ? null : sideKey), ...optionalChips]
+        : sideKey === "report" ? [chip("douyin", "抖音", activeView, true), ...optionalChips]
           : sideKey === "knowledge" ? [chip("all", "内容库问答", "knowledge"), chip("notes", "视频解析笔记", douyinKnowledge ? "douyinKnowledge" : null)] : null;
   const chipsRow = chips ? (
     <View {...ws("w-libtabs")} accessibilityRole="tablist" style={[styles.libraryTabs, mobile && styles.libraryTabsMobile]} testID="platform-chips">

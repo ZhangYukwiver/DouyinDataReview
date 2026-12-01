@@ -9,7 +9,7 @@ import { startCollectorServer } from "../collector/server.mjs";
 import { createAppUpdateController } from "./appUpdater.mjs";
 import { DesktopUpdateProvider } from "./updateProvider.mjs";
 import { DOWNLOAD_MIRRORS, RELEASE_REPOSITORY } from "../docs/downloadSources.mjs";
-import { syncFeedExtension } from "./feedExtension.mjs";
+import { extensionVersion, syncFeedExtension } from "./feedExtension.mjs";
 import { createInAppBrowserConnector } from "./inAppBrowser.mjs";
 import { startStaticServer } from "./staticServer.mjs";
 import { isVideoDownload, readVideoDownloadDirectory, saveVideoCopies, uniqueSavePath, writeVideoDownloadDirectory } from "./videoDownloads.mjs";
@@ -291,13 +291,15 @@ async function startDesktopRuntime() {
       writeFileSync(path.join(diagnostics, `verify-${Date.now()}.html`), `<!-- ${url.replace(/--/gu, "")} -->\n${html}`, { mode: 0o600 });
     } });
   // 装过扩展的话，应用带了新版本就换进文件夹；文件夹里实际是哪个版本交给采集器，扩展发现比自己新会自己重新加载
-  let feedExtensionVersion = null;
-  if (existsSync(feedExtensionDirectory())) {
-    try { feedExtensionVersion = syncFeedExtension(feedExtensionSource(), feedExtensionDirectory()); } catch { /* 拷不过去就先用旧的那份 */ }
-  }
+  const refreshExtension = asset => {
+    if (existsSync(feedExtensionDirectory())) {
+      try { syncFeedExtension(feedExtensionSource(), feedExtensionDirectory(), asset); } catch (e) { console.warn("推荐流扩展更新失败", e.message); }
+    }
+  };
   const collector = await startCollectorServer({
     port: COLLECTOR_PORT,
-    feedExtensionVersion,
+    feedExtensionVersion: () => extensionVersion(feedExtensionDirectory()),
+    onPlatformPacksChanged: packs => refreshExtension(packs.asset),
     saveExtensionDownload: files => saveVideoCopies(videoDownloadDirectory(), files, savingVideos),
     randomPortFallback: true,
     dataDirectory: path.join(app.getPath("userData"), "collector"),
@@ -307,14 +309,16 @@ async function startDesktopRuntime() {
     browserConnector: (source, options) => (source.inApp ? connectInApp(source, options) : connectExternalBrowser(source)),
   });
   try {
+    refreshExtension(collector.platformPackAsset);
     const rootDirectory = path.join(projectDirectory, "dist");
-    const web = await startStaticServer({ rootDirectory, port: WEB_PORT })
+    const webOptions = { rootDirectory, platformPackAsset: collector.platformPackAsset };
+    const web = await startStaticServer({ ...webOptions, port: WEB_PORT })
       .catch((error) => {
         // Windows 上端口落在 Hyper-V / WinNAT 保留段或被独占时报的是 EACCES，不只 EADDRINUSE；
         // 只认 listen 失败，dist 缺文件（ENOENT）这类错误照常抛出
         if (error?.syscall !== "listen") throw error;
         console.warn(`页面服务固定端口 ${WEB_PORT} 不可用（${error.code}），这次改用随机端口，设置不会跨重启保留`);
-        return startStaticServer({ rootDirectory });
+        return startStaticServer(webOptions);
       });
     return { collector, web };
   } catch (error) {
@@ -380,7 +384,7 @@ async function launch() {
   // 设置页上的扩展图标被拖起来：把扩展文件夹交给系统拖放，用户放进浏览器扩展页就装上了（开发者模式下浏览器认拖进来的文件夹）
   ipcMain.on("desktop:start-extension-drag", (event) => {
     try {
-      syncFeedExtension(feedExtensionSource(), feedExtensionDirectory());
+      syncFeedExtension(feedExtensionSource(), feedExtensionDirectory(), desktopRuntime?.collector.platformPackAsset);
       event.sender.startDrag({ file: feedExtensionDirectory(), icon: nativeImage.createFromPath(path.join(feedExtensionDirectory(), "icon-128.png")).resize({ width: 64 }) });
     } catch { /* 拖不起来就什么都不做 */ }
   });

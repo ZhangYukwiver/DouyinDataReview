@@ -1,9 +1,9 @@
 import type { PersonalRecordType } from "../domain/personalRecords";
-import { cancelBilibiliJob, getBilibiliStatus, startBilibiliSync, type BilibiliListKey } from "./bilibili";
+import type { BilibiliListKey } from "./bilibili";
 import type { LoginPlatform } from "./contentWorkspace";
 import type { ExploreConnection } from "./explorer";
-import { getHeyboxJob, getHeyboxStatus, postHeybox } from "./heybox";
-import { getKuaishouStatus, syncKuaishou, type KuaishouRecordList } from "./kuaishou";
+import type { KuaishouRecordList } from "./kuaishou";
+import { workspacePacks } from "../platforms/workspacePacks";
 
 // 抖音的采集（增量、完整、聊天、自动补读）由 App 自己管；这里是另外三个平台：能采哪几类、怎么发起和停下、本机已有哪些记录。
 
@@ -32,26 +32,41 @@ const pause = (milliseconds: number) => new Promise<void>((resolve) => { setTime
 export async function collectPlatform(connection: ExploreConnection, platform: CollectPlatform, accountId: string, lists: readonly string[],
   onProgress: (message: string) => void, intervalMs = 1_200): Promise<string> {
   if (platform === "kuaishou") {
-    const result = await syncKuaishou(connection, accountId, { lists: lists as KuaishouRecordList[] });
+    const { api } = await workspacePacks.kuaishou();
+    const result = await api.syncKuaishou(connection, accountId, { lists: lists as KuaishouRecordList[] });
     const counts = COLLECT_LISTS.kuaishou.flatMap((list) => (result.lists[list.id] ? [`${list.label} ${result.lists[list.id]!.count}`] : []));
     return [`已采集 ${counts.join(" · ") || "0 条"}`, ...result.warnings].join("。");
   }
-  const bilibili = platform === "bilibili";
-  const read = async (): Promise<Job> => (bilibili ? await getBilibiliStatus(connection, accountId) : await getHeyboxJob(connection)).job;
-  let job = await read();
-  if (!running(job)) job = (bilibili ? await startBilibiliSync(connection, accountId, lists as BilibiliListKey[]) : await postHeybox(connection, "sync")).job ?? null;
+  let read: () => Promise<{ job: Job }>;
+  let start: () => Promise<{ job?: Job }>;
+  if (platform === "bilibili") {
+    const { api } = await workspacePacks.bilibili();
+    read = () => api.getBilibiliStatus(connection, accountId);
+    start = () => api.startBilibiliSync(connection, accountId, lists as BilibiliListKey[]);
+  } else {
+    const { api } = await workspacePacks.heybox();
+    read = () => api.getHeyboxJob(connection);
+    start = () => api.postHeybox(connection, "sync");
+  }
+  let { job } = await read();
+  if (!running(job)) job = (await start()).job ?? null;
   while (running(job)) {
     onProgress(job!.message);
     await pause(intervalMs);
-    job = await read();
+    job = (await read()).job;
   }
   if (job?.state === "failed") throw new Error(job.message || "采集失败，请重试。");
   return job?.state === "cancelled" ? "已停止采集。" : job?.message || "采集完成。";
 }
 
 export async function stopCollect(connection: ExploreConnection, platform: CollectPlatform, accountId: string): Promise<void> {
-  if (platform === "bilibili") await cancelBilibiliJob(connection, accountId);
-  else if (platform === "heybox") await postHeybox(connection, "cancel");
+  if (platform === "bilibili") {
+    const { api } = await workspacePacks.bilibili();
+    await api.cancelBilibiliJob(connection, accountId);
+  } else if (platform === "heybox") {
+    const { api } = await workspacePacks.heybox();
+    await api.postHeybox(connection, "cancel");
+  }
 }
 
 export type PlatformRecord = { id: string; title: string; author: string | null; occurredAt: string | null };
@@ -62,7 +77,8 @@ export async function readPlatformRecords(connection: ExploreConnection, platfor
   const records: PlatformRecords = { watch_history: [], liked_videos: [], favorite_videos: [] };
   let updatedAt: string | null = null;
   if (platform === "bilibili") {
-    const { snapshot } = await getBilibiliStatus(connection, accountId, signal);
+    const { api } = await workspacePacks.bilibili();
+    const { snapshot } = await api.getBilibiliStatus(connection, accountId, signal);
     updatedAt = snapshot?.fetchedAt ?? null;
     for (const item of snapshot?.items ?? []) {
       const base = { id: item.bvid, title: item.title, author: item.author ?? null };
@@ -70,14 +86,16 @@ export async function readPlatformRecords(connection: ExploreConnection, platfor
       if (item.sources.includes("favorite")) records.favorite_videos.push({ ...base, occurredAt: item.favoritedAt ?? null });
     }
   } else if (platform === "kuaishou") {
-    const { snapshot } = await getKuaishouStatus(connection, accountId, signal);
+    const { api } = await workspacePacks.kuaishou();
+    const { snapshot } = await api.getKuaishouStatus(connection, accountId, signal);
     updatedAt = snapshot?.fetchedAt ?? null;
     for (const item of snapshot?.items ?? []) for (const list of COLLECT_LISTS.kuaishou) {
       // 快手只给点赞时间，看和收藏的时间接口里没有
       if (item.sources.includes(list.id as KuaishouRecordList)) records[list.record].push({ id: item.photo_id, title: item.title, author: item.author ?? null, occurredAt: list.id === "likes" ? item.likedAt ?? null : null });
     }
   } else {
-    const { snapshot } = await getHeyboxStatus(connection, signal);
+    const { api } = await workspacePacks.heybox();
+    const { snapshot } = await api.getHeyboxStatus(connection, signal);
     updatedAt = snapshot?.fetchedAt ?? null;
     for (const list of COLLECT_LISTS.heybox) for (const item of snapshot?.[list.id as "history" | "favorites"] ?? []) {
       records[list.record].push({ id: item.contentId, title: item.title, author: item.author, occurredAt: item.occurredAt ?? null });

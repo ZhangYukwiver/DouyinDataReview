@@ -16,11 +16,13 @@ import {
 } from "../../services/localCollector";
 import { ease, revealFrom, ws } from "./motion";
 import { RELEASE_NOTES } from "./releaseNotes";
+import { platformLabels, workspaceRequest, type ContentPlatform } from "../../services/contentWorkspace";
+import { useWorkspaceRead } from "./ContentWorkspaceControls";
 import { appUpdateAction, diagnosticText } from "./setupModel";
 import { alpha, palettes, workspaceColors as color, workspaceFonts as font, workspaceRadii as radius } from "./workspaceTheme";
 import type { BrowserConnectionPanelProps } from "./BrowserConnectionPanel";
 
-export type SettingsSection = "appearance" | "reading" | "privacy" | "account" | "data" | "feed" | "ai" | "about";
+export type SettingsSection = "appearance" | "reading" | "privacy" | "account" | "data" | "feed" | "platforms" | "ai" | "about";
 
 export interface SettingsDialogProps {
   visible: boolean;
@@ -39,6 +41,8 @@ export interface SettingsDialogProps {
   /** 连上的采集器：「允许在抖音上操作」存在采集器那边 */
   collector?: { baseUrl: string; token: string } | null;
   connected: boolean;
+  onConnectCollector: () => void;
+  onPlatformsChanged: () => void;
   /** 正在换号：点遮罩不关面板 */
   switchingAccount?: boolean;
   onExportData: () => void;
@@ -73,6 +77,7 @@ const pointer = web ? ({ cursor: "pointer" } as object) : null;
 const SECTIONS: ReadonlyArray<{ key: SettingsSection; title: string }> = [
   { key: "appearance", title: "外观" },
   { key: "reading", title: "读取" },
+  { key: "platforms", title: "平台" },
   { key: "privacy", title: "隐私" },
   { key: "data", title: "数据" },
   { key: "feed", title: "推荐流" },
@@ -153,7 +158,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
               <View style={styles.icon18}><X color={color.textSecondary} size={18} strokeWidth={1.9} /></View>
             </Pressable>
           </View>
-          <View accessibilityRole="tablist" style={styles.tabs}>
+          <View accessibilityRole="tablist" style={[styles.tabs, dialogWidth < 480 && styles.tabsCompact]}>
             {SECTIONS.map(({ key, title }) => {
               const on = key === tab;
               return (
@@ -176,6 +181,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
           <ScrollView contentContainerStyle={styles.body} key={tab} style={styles.scroll} testID={`settings-section-${tab}`}>
             {tab === "appearance" ? <Appearance {...props} contentWidth={contentWidth} />
               : tab === "reading" ? <Reading {...props} openAtLogin={openAtLogin} onToggleOpenAtLogin={toggleOpenAtLogin} quitOnClose={quitOnClose} onToggleQuitOnClose={toggleQuitOnClose} />
+                : tab === "platforms" ? <Platforms {...props} />
                 : tab === "privacy" ? <Privacy {...props} />
                     : tab === "data" ? <Data {...props} />
                       : tab === "feed" ? <><FeedPage {...props} /><FeedFilter {...props} /></>
@@ -189,6 +195,72 @@ export function SettingsDialog(props: SettingsDialogProps) {
 }
 
 // ---------- 各节 ----------
+
+type PackId = Exclude<ContentPlatform, "douyin">;
+type Pack = { id: PackId; status: "available" | "installing" | "installed" | "update" | "removing"; downloadable: boolean };
+const packDetails: Record<PackId, string> = {
+  bilibili: "观看历史、收藏夹和推荐视频", kuaishou: "观看历史、喜欢、收藏和推荐视频",
+  heybox: "浏览历史和收藏", xiaohongshu: "采集接口，可读取笔记和导出收藏",
+};
+const packsPath = "/v1/platform-packs";
+
+function Platforms({ collector, collectorError, installBlocked, appStyle, onPlatformsChanged, onConnectCollector }: SettingsDialogProps) {
+  const [source, setSource] = useState<"github" | "mirror">(() => {
+    try { return localStorage.getItem("platform-pack-source") === "mirror" ? "mirror" : "github"; } catch { return "github"; }
+  });
+  const [revision, refresh] = useState(0);
+  const result = useWorkspaceRead<{ packs: Pack[] }>(collector ?? null, packsPath, revision);
+  const [pending, setPending] = useState<PackId | null>(null);
+  const [error, setError] = useState("");
+  const busyElsewhere = result?.value?.packs.some(p => p.status === "installing");
+  useEffect(() => {
+    if (!busyElsewhere) return;
+    const timer = setInterval(() => refresh(n => n + 1), 1200);
+    return () => clearInterval(timer);
+  }, [busyElsewhere]);
+  const change = async (pack: Pack) => {
+    if (!collector || pending) return;
+    setPending(pack.id); setError("");
+    try {
+      await workspaceRequest(collector, packsPath + "/" + pack.id, pack.status === "installed"
+        ? { method: "DELETE" } : { body: { source } });
+      onPlatformsChanged();
+    } catch (e) { setError(e instanceof Error ? e.message : "操作失败，请重试。"); }
+    finally { setPending(null); refresh(n => n + 1); }
+  };
+  return <>
+    <View style={styles.row}><RowCopy title="抖音" detail="随应用安装" /><Check size={17} color={color.accent} /></View>
+    {!collector ? <View style={styles.row}><RowCopy title="添加平台" detail={collectorError || "连接本机采集器后即可下载。"} />
+      <Button appStyle={appStyle} label={installBlocked ? "正在连接" : "连接本机采集器"} busy={installBlocked} disabled={installBlocked} onPress={onConnectCollector} /></View> : <>
+      <View style={styles.row}><RowCopy title="下载源" />
+        <View accessibilityRole="radiogroup" accessibilityLabel="下载源" style={styles.segment}>
+          {(["github", "mirror"] as const).map(value => <Pressable key={value} accessibilityRole="radio" aria-checked={value === source}
+            accessibilityState={{ checked: value === source }} onPress={() => {
+              setSource(value);
+              try { localStorage.setItem("platform-pack-source", value); } catch { /* 本次会话仍可使用 */ }
+            }} style={[styles.segmentItem, source === value && styles.segmentItemOn, pointer]}>
+            <Text style={[styles.segmentText, source === value && styles.segmentTextOn]}>{value === "github" ? "GitHub" : "镜像站"}</Text>
+          </Pressable>)}
+        </View>
+      </View>
+      {!result ? <ActivityIndicator color={color.accent} /> : result.error ? <View style={styles.row}>
+        <RowCopy title="无法读取平台列表" detail={result.error} /><Button appStyle={appStyle} label="重试" onPress={() => refresh(n => n + 1)} />
+      </View> : result.value?.packs.map(pack => {
+        const working = pending === pack.id || pack.status === "installing";
+        const installed = pack.status === "installed";
+        const label = working ? installed ? "正在移除" : "正在下载安装" : installed ? "移除" : pack.status === "update" ? "下载更新" : "下载并添加";
+        const detail = pack.status === "removing" ? "重启应用后移除，已存资料保留"
+          : pack.status === "update" ? "需重新下载与当前应用匹配的平台包"
+          : !pack.downloadable ? "当前采集器缺少此版本的平台包清单" : (installed ? "已安装 · " : "") + packDetails[pack.id];
+        return <View style={styles.row} key={pack.id}><RowCopy title={platformLabels[pack.id]} detail={detail} />
+          {pack.status !== "removing" && <Button appStyle={appStyle} label={label} accessibilityLabel={label + " " + platformLabels[pack.id]}
+            busy={working} disabled={!!pending || working || !pack.downloadable} icon={installed ? Trash2 : Download} onPress={() => void change(pack)} />}
+        </View>;
+      })}
+      {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
+    </>}
+  </>;
+}
 
 function Appearance({ appStyle, contentWidth, onChangeAppStyle, onChangeStoryStyle, storyStyle }: SettingsDialogProps & { contentWidth: number }) {
   // 三项一行；面板窄到放不下时排成单列。宽度按量到的为准（海报的框线粗，估算会多出几像素把第三张挤下去）
@@ -503,7 +575,7 @@ function FeedPage({ appStyle, feedShown, onToggleFeed, collector }: SettingsDial
         </View>
       </View>
       <View style={styles.row}>
-        <RowCopy detail="装好下面的扩展后，在浏览器的抖音首页和精选推荐、B 站首页推荐中插入相关视频。使用浏览器登录的账号搜索，命中屏蔽词的不插入；搜索失败照常刷推荐。首次升级扩展后请刷新抖音或 B 站页面。" title="网页插入视频" />
+        <RowCopy detail="浏览器扩展可以在抖音首页和精选推荐中插入相关视频。添加 B 站平台后也支持 B 站首页。扩展会用浏览器登录的账号搜索并排除命中屏蔽词的视频，升级后请刷新网页。" title="网页插入视频" />
         <Button appStyle={appStyle} kind={webPicks ? "secondary" : "primary"} label={webPicks ? "关闭" : "开启"}
           disabled={busy || !baseUrl || !token} onPress={() => void save(!webPicks)} testID="settings-web-feed-picks" />
       </View>
@@ -571,7 +643,7 @@ function FeedFilter({ appStyle, collector }: SettingsDialogProps) {
   return (
     <>
       <View style={[styles.row, styles.rowIntro]}>
-        <Text style={styles.detail}>软件里的「刷视频」会排除广告，并按这里的词条和过滤方式处理，不用装扩展。想在 Chrome、Edge 里刷抖音网页时也过滤，就装一次浏览器扩展；装好后 B 站首页推荐也按同样的词条和过滤方式处理。选「隐藏」可过滤带广告标识的视频，不用填写广告关键词；命中词条的视频也会过滤。应用没开时扩展按上次设置照常过滤，记录等应用开着时补传。抖音网页上已经显示的首屏和作品详情只能记录命中，后续加载的推荐列表才会过滤；B 站首页首屏会直接藏掉命中的卡片。升级扩展后请刷新抖音或 B 站页面。</Text>
+        <Text style={styles.detail}>软件里的「刷视频」会排除广告，并按这里的词条和过滤方式处理。安装扩展后，Chrome、Edge 里的抖音网页也会按相同规则过滤。选择「隐藏」可以过滤带广告标识或命中词条的视频。应用关闭时扩展沿用上次设置，下次连接时补传记录。抖音网页首屏和作品详情只记录命中，后续加载的推荐列表才会过滤。添加 B 站平台后，扩展也会隐藏 B 站首页命中的卡片。升级扩展后请刷新网页。</Text>
         {error ? <Text accessibilityLiveRegion="polite" style={styles.error}>{error}</Text> : null}
       </View>
       <View style={[styles.row, styles.rowStacked]}>
@@ -995,6 +1067,7 @@ const styles = StyleSheet.create({
   closeHover: { backgroundColor: color.surfaceMuted },
   // 页签：一排文字，选中的那页下面一道选中色的线，压在标签栏的底线上
   tabs: { flexDirection: "row", gap: 20, paddingHorizontal: 24, borderBottomWidth: 1, borderBottomColor: color.borderSoft },
+  tabsCompact: { gap: 4, paddingHorizontal: 12, justifyContent: "space-between" },
   tab: { paddingTop: 8, paddingBottom: 9, marginBottom: -1, borderBottomWidth: 2, borderBottomColor: "transparent" },
   tabOn: { borderBottomColor: color.accent },
   tabText: { fontFamily: font.body, color: color.textMuted, fontSize: 13.5, lineHeight: 20, fontWeight: "500" },

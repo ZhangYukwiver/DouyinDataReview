@@ -128,7 +128,9 @@ async function refresh() {
   const next = await cacheSettings(value);
   // 应用带了更新的扩展、已经换进了浏览器加载的那个文件夹：重新加载一次就是新版。
   // 同一个版本只试一次：万一是从别的文件夹加载的，重载了还是旧版，不能每分钟重载一回
-  if (typeof value.version === "string" && isNewerVersion(value.version, chrome.runtime.getManifest().version)) {
+  const current = chrome.runtime.getManifest().version;
+  // 第四段表示可选的 B 站脚本；用户移除平台后也要重载基础版。
+  if (typeof value.version === "string" && (isNewerVersion(value.version, current) || current === value.version + ".1")) {
     const { reloadedFor } = await chrome.storage.local.get("reloadedFor");
     if (reloadedFor !== value.version) {
       await chrome.storage.local.set({ reloadedFor: value.version });
