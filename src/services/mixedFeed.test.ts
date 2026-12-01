@@ -35,3 +35,26 @@ describe("三平台混刷", () => {
     expect((await feed.read(first.next!, signal)).items.map(x => x.id)).toEqual(["bilibili:1"]);
   });
 });
+
+describe("慢平台", () => {
+  it("抖音首页要 3 秒、B 站立刻返回时，前十条仍然交替而不是先连发 B 站", async () => {
+    vi.useFakeTimers();
+    try {
+      const fast = source("bilibili", [Array.from({ length: 20 }, (_, i) => String(i))]);
+      const slow = source("douyin", [Array.from({ length: 10 }, (_, i) => String(i))]);
+      const read = slow.read;
+      slow.read = (cursor, s) => new Promise(resolve => setTimeout(() => resolve(read(cursor, s)), 3000));
+      const feed = createMixedFeed([slow, fast], vi.fn());
+      const ids: string[] = [];
+      let next: string | null = "";
+      // 播放器：手里不足 8 条就立刻要下一页
+      while (next !== null && ids.length < 10) {
+        let got: Awaited<ReturnType<typeof feed.read>> | undefined;
+        void feed.read(next, signal).then(page => { got = page; });
+        while (!got) await vi.advanceTimersByTimeAsync(100);
+        ids.push(...got.items.map(item => item.id)); next = got.next;
+      }
+      expect(ids.slice(0, 10).filter(id => id.startsWith("douyin")).length).toBeGreaterThanOrEqual(4);
+    } finally { vi.useRealTimers(); }
+  });
+});
