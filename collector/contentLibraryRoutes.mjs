@@ -128,8 +128,8 @@ export function createContentLibraryRoutes({ library, refresh = async () => unde
         if (!body || typeof body.accountId !== "string" || !body.accountId) throw routeError("invalid_request", "保存内容时需要指定来源账号。");
         const account = await resolveAccount(body.platform, body.accountId);
         if (!account) throw routeError("account_not_found", "没有这个平台账号。", 404);
-        const { platform, contentId, title, author, url: originalUrl, body: contentBody, coverUrl, mediaType } = body;
-        const item = await library.manualSave({ platform, contentId, title, author, url: originalUrl, body: contentBody, coverUrl, mediaType,
+        const { platform, contentId, title, author, url: originalUrl, body: contentBody, coverUrl, mediaType, stats } = body;
+        const item = await library.manualSave({ platform, contentId, title, author, url: originalUrl, body: contentBody, coverUrl, mediaType, stats,
           accountId: account.id, accountName: account.nickname });
         sendJson(response, 200, { item });
         return true;

@@ -37,7 +37,7 @@ export type LibraryItem = {
 export type LibraryTopic = { id: string; name: string; items: string[] };
 export type LibraryAnswer = { answer: string; sources: { entryKey: string; platform: ContentPlatform; title: string; url: string | null; quote: string; citation: string }[] };
 
-export type ManualContent = Pick<LibraryItem, "platform" | "contentId" | "title" | "author" | "url"> & {
+export type ManualContent = Pick<LibraryItem, "platform" | "contentId" | "title" | "author" | "url" | "stats"> & {
   accountId: string; body?: string | null; coverUrl?: string | null; mediaType?: string | null;
 };
 

@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
-import { bilibiliFeedRecordOf, bilibiliPlaybackUrl } from "./bilibiliFeed";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { bilibiliFeedRecordOf, bilibiliPlaybackUrl, createBilibiliFeed } from "./bilibiliFeed";
+
+afterEach(() => vi.unstubAllGlobals());
 
 describe("B 站刷视频适配器", () => {
   it("normalizes recommendation rows into the shared record without a Douyin videoId", () => {
@@ -38,5 +40,19 @@ describe("B 站刷视频适配器", () => {
     expect(bilibiliPlaybackUrl({ durl: [{ url: "https://xy.bilivideo.com/video.mp4", backup_url: ["https://backup.hdslb.com/video.mp4"] }] }))
       .toBe("https://xy.bilivideo.com/video.mp4");
     expect(bilibiliPlaybackUrl({ dash: { video: [] }, durl: [] })).toBeNull();
+  });
+
+  it("fills the recommendation's missing totals from the active video's detail, including zero", async () => {
+    const record = bilibiliFeedRecordOf({ bvid: "BV1abCDefGHi", stat: { view: 1200, like: 33 } })!;
+    const fetch = vi.fn().mockResolvedValue(Response.json({ data: {
+      like: null, collect: null, stat: { view: -1, reply: 4, favorite: 0, share: 2 },
+    } }));
+    vi.stubGlobal("fetch", fetch);
+    const feed = createBilibiliFeed({ baseUrl: "http://127.0.0.1:4765", token: "local" }, "bili-a");
+    expect(record.stats?.collectCount).toBeNull();
+    await expect(feed.marks!(record, new AbortController().signal)).resolves.toEqual({
+      like: null, collect: null, stats: { playCount: 1200, diggCount: 33, commentCount: 4, collectCount: 0, shareCount: 2 },
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 });

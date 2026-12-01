@@ -72,14 +72,19 @@ function sourceUrl(bvid: string, raw: JsonRecord): string {
   return /^https?:\/\/(?:www\.)?bilibili\.com\//u.test(url) ? url : `https://www.bilibili.com/video/${bvid}`;
 }
 
-function statsOf(raw: JsonRecord): PersonalVideoStats {
+function statsOf(raw: JsonRecord, previous?: PersonalVideoStats | null): PersonalVideoStats {
   const stats = objectOf(raw.stat ?? raw.stats);
+  const count = (value: unknown, fallback?: number | null) => {
+    const parsed = numberOf(value);
+    return parsed != null && parsed >= 0 ? parsed : fallback ?? null;
+  };
   return {
-    playCount: numberOf(stats.view ?? raw.view),
-    diggCount: numberOf(stats.like ?? raw.like),
-    commentCount: numberOf(stats.reply ?? stats.comment ?? raw.reply ?? raw.comment),
-    shareCount: numberOf(stats.share ?? raw.share),
-    collectCount: numberOf(stats.favorite ?? stats.fav ?? raw.favorite ?? raw.fav),
+    ...previous,
+    playCount: count(stats.view ?? raw.view, previous?.playCount),
+    diggCount: count(stats.like ?? raw.like, previous?.diggCount),
+    commentCount: count(stats.reply ?? stats.comment ?? raw.reply ?? raw.comment, previous?.commentCount),
+    shareCount: count(stats.share ?? raw.share, previous?.shareCount),
+    collectCount: count(stats.favorite ?? stats.fav ?? raw.favorite ?? raw.fav, previous?.collectCount),
   };
 }
 
@@ -295,7 +300,10 @@ export function createBilibiliFeed(connection: ExploreConnection, accountId: str
     async marks(record, signal) {
       const result = await callBilibiliProtocol(connection, accountId, "marks", { bvid: record.nativeId }, signal);
       const data = objectOf(result.data);
-      return { like: boolOf(data.like), collect: boolOf(data.collect) };
+      return {
+        like: boolOf(data.like), collect: boolOf(data.collect),
+        ...(data.stat ? { stats: statsOf({ stat: data.stat }, record.stats) } : {}),
+      };
     },
     async react(record, action, desired, signal) {
       const input: BilibiliProtocolInputs["interact"] = action === "like"

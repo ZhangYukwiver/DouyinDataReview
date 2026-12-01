@@ -192,6 +192,12 @@ function normalizeEntry(value, fallbackKey = null) {
 function mergeEntry(current, incoming) {
   const next = normalizeEntry({ ...current, ...incoming }, current.key);
   if (!next) return current;
+  let stats = next.stats ?? current.stats;
+  if (current.platform === "bilibili" && current.stats && next.stats) {
+    // A recommendation or an older history snapshot can omit counts already read from the video detail.
+    const measured = Object.entries(next.stats).filter(([, value]) => value != null);
+    stats = { ...next.stats, ...current.stats, ...Object.fromEntries(measured) };
+  }
   return {
     ...current,
     ...next,
@@ -205,7 +211,7 @@ function mergeEntry(current, incoming) {
     durationSeconds: next.durationSeconds ?? current.durationSeconds,
     mediaType: next.mediaType || current.mediaType,
     publishedAt: next.publishedAt || current.publishedAt,
-    stats: next.stats || current.stats,
+    stats,
     topics: [...new Set([...(current.topics ?? []), ...(next.topics ?? [])])].slice(0, 100),
     materials: mergeMaterials(current.materials, next.materials),
     sourceAccounts: mergeAccounts(current.sourceAccounts, next.sourceAccounts),

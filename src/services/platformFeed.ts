@@ -1,4 +1,4 @@
-import type { PersonalVideoRecord } from "../domain/personalRecords";
+import type { PersonalVideoRecord, PersonalVideoStats } from "../domain/personalRecords";
 import type { ExploreOutcome, ExplorePage } from "./explorer";
 import type { PlaybackMedia } from "./localCollector";
 
@@ -19,6 +19,12 @@ export interface FeedComments {
   close(): void;
 }
 
+export interface FeedMarks {
+  like: boolean | null;
+  collect: boolean | null;
+  stats?: PersonalVideoStats;
+}
+
 export interface PlatformFeed {
   platform: FeedPlatform;
   accountId: string;
@@ -26,7 +32,7 @@ export interface PlatformFeed {
   close?(): void;
   read(cursor: string | null, signal: AbortSignal): Promise<{ items: PlatformFeedRecord[]; next: string | null }>;
   media(record: PlatformFeedRecord, signal: AbortSignal): Promise<PlaybackMedia>;
-  marks?(record: PlatformFeedRecord, signal: AbortSignal): Promise<{ like: boolean | null; collect: boolean | null }>;
+  marks?(record: PlatformFeedRecord, signal: AbortSignal): Promise<FeedMarks>;
   react?(record: PlatformFeedRecord, action: "like" | "collect", desired: boolean, signal: AbortSignal): Promise<ExploreOutcome>;
   comments?(record: PlatformFeedRecord): FeedComments;
   seen?(record: PlatformFeedRecord, positionSeconds: number, durationSeconds: number): Promise<void>;

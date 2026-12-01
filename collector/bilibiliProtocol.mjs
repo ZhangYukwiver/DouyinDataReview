@@ -231,11 +231,12 @@ export async function openBilibiliProtocol(context, { signal }) {
     return request(host, route, query, { signed, form: { ...form, csrf, ...(host === MESSAGE ? { csrf_token: csrf } : {}) } });
   }
 
-  async function videoId(video) {
+  async function videoDetail(video) {
     const data = await get("/x/web-interface/view", { bvid: video });
     if (!data?.aid) throw upstream();
-    return id(data.aid, "视频 AV 号");
+    return { aid: id(data.aid, "视频 AV 号"), stat: data.stat };
   }
+  const videoId = async video => (await videoDetail(video)).aid;
 
   async function fetchSubtitle(reference) {
     let url;
@@ -265,7 +266,7 @@ export async function openBilibiliProtocol(context, { signal }) {
     }
   }
 
-  return { mid, get, post, videoId, fetchSubtitle };
+  return { mid, get, post, videoDetail, videoId, fetchSubtitle };
 }
 
 function prepareInteraction(input) {
@@ -397,16 +398,15 @@ const operations = {
   },
   "/marks": input => {
     const video = bvid(input.bvid);
-    return async ({ get, videoId }) => {
-      try {
-        const aid = await videoId(video);
-        const relation = await get("/x/web-interface/archive/relation", { aid, bvid: video });
-        return { like: markValue(relation?.like), collect: markValue(relation?.favorite) };
-      } catch {
-        // A failed read must remain unknown; the player must not infer an
-        // unliked/uncollected state from a missing account response.
-        return { like: null, collect: null };
-      }
+    return async ({ get, videoDetail }) => {
+      const detail = await videoDetail(video).catch(() => null);
+      const relation = detail ? await get("/x/web-interface/archive/relation", {
+        aid: detail.aid, bvid: video,
+      }).catch(() => null) : null;
+      return {
+        like: markValue(relation?.like), collect: markValue(relation?.favorite),
+        ...(detail?.stat ? { stat: detail.stat } : {}),
+      };
     };
   },
   "/playback": input => {
