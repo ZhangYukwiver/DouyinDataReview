@@ -97,9 +97,12 @@ describe("ContentLibraryStore", () => {
         watchedAt: "2026-11-20T10:00:00Z" });
       await store.recordSeen({ platform: "bilibili", accountId: "bili-a", contentId: "BV1WATCHAAA", positionSeconds: 45, durationSeconds: 60 }, { now: "2026-11-29T10:03:00Z" });
       await store.recordSeen({ platform: "bilibili", accountId: "bili-b", contentId: "BV1WATCHAAA", positionSeconds: 12, durationSeconds: 60 }, { now: "2026-11-29T10:02:00Z" });
+      await store.upsert({ platform: "bilibili", contentId: "BV1WATCHAAA", stats: { diggCount: 30, commentCount: 8, collectCount: 9, shareCount: 4 } });
+      await store.upsert({ platform: "bilibili", contentId: "BV1WATCHAAA", stats: { diggCount: 31, commentCount: null, collectCount: 0 } });
       await store.recordSeen({ platform: "kuaishou", accountId: "ks-a", contentId: "3xwatch-local", title: "快手视频", url: "https://www.kuaishou.com/short-video/3xwatch-local", positionSeconds: 12, durationSeconds: 48 }, { now: "2026-11-29T10:01:00Z" });
 
       const biliA = await store.get("bilibili:BV1WATCHAAA", { accountId: "bili-a" });
+      expect(biliA.stats).toEqual({ diggCount: 31, commentCount: 8, collectCount: 0, shareCount: 4 });
       const biliB = await store.get("bilibili:BV1WATCHAAA", { accountId: "bili-b" });
       expect(biliA.sourceAccounts[0]).toMatchObject({ accountId: "bili-a", signals: ["watched"], watchPercent: 75, watchedAt: "2026-11-29T10:03:00.000Z" });
       expect(biliB.sourceAccounts[0]).toMatchObject({ accountId: "bili-b", signals: ["watched"], watchPercent: 20, watchedAt: "2026-11-29T10:02:00.000Z" });

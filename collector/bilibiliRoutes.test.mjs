@@ -103,11 +103,13 @@ describe("bilibili route adapter", () => {
   it("validates before opening a profile and reads through signed, fixed platform routes", async () => {
     const directory = await root();
     let marksAvailable = true;
+    let detailAvailable = true;
+    const stat = { view: 127, like: 8, reply: 4, favorite: 0, share: 2 };
     const context = protocolContext(target => {
       if (target.pathname === "/x/web-interface/nav") return { data: nav };
       if (target.pathname === "/x/web-interface/wbi/search/type") return { data: { result: [] } };
       if (target.pathname === "/x/web-interface/wbi/search/square") return { data: { trending: { list: [] } } };
-      if (target.pathname === "/x/web-interface/view") return { data: { aid: 987 } };
+      if (target.pathname === "/x/web-interface/view") return detailAvailable ? { data: { aid: 987, stat } } : { code: -404 };
       if (target.pathname === "/x/web-interface/archive/relation") return marksAvailable ? { data: { like: true, favorite: false } } : (() => { throw new Error("mark read failed"); })();
       if (target.pathname === "/x/player/wbi/playurl") return { data: { durl: [{ url: "https://xy.bilivideo.com/video.mp4" }] } };
       throw new Error(`unexpected ${target.pathname}`);
@@ -141,8 +143,10 @@ describe("bilibili route adapter", () => {
       });
       const [playbackUrl] = context.request.fetch.mock.lastCall;
       expect(new URL(playbackUrl).searchParams.get("fnval")).toBe("0");
-      expect(await request(routes, "/marks", { bvid: BVID })).toEqual({ status: 200, body: { accountId: "default", data: { like: true, collect: false } } });
+      expect(await request(routes, "/marks", { bvid: BVID })).toEqual({ status: 200, body: { accountId: "default", data: { like: true, collect: false, stat } } });
       marksAvailable = false;
+      expect(await request(routes, "/marks", { bvid: BVID })).toEqual({ status: 200, body: { accountId: "default", data: { like: null, collect: null, stat } } });
+      detailAvailable = false;
       expect(await request(routes, "/marks", { bvid: BVID })).toEqual({ status: 200, body: { accountId: "default", data: { like: null, collect: null } } });
     } finally { await routes.service.close(); await rm(directory, { recursive: true, force: true }); }
   });
