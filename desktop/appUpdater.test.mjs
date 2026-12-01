@@ -109,6 +109,56 @@ describe("desktop app updater", () => {
     expect(controller.getState().phase).toBe("downloading");
   });
 
+  it("offers a manual Windows update immediately when the installed update config is missing", async () => {
+    const updater = new FakeUpdater();
+    const openDownloadPage = vi.fn();
+    const { controller } = controllerFor(updater, { hasUpdateConfig: () => false, openDownloadPage });
+    updater.checkForUpdates.mockImplementationOnce(async () => updater.emit("update-available", { version: "1.3.0" }));
+
+    expect(await controller.check()).toMatchObject({
+      phase: "available", version: "1.3.0", manualDownload: true, message: expect.stringContaining("缺少更新配置"),
+    });
+    expect(openDownloadPage).not.toHaveBeenCalled();
+    await controller.download();
+    expect(openDownloadPage).toHaveBeenCalledWith(DOWNLOAD_PAGE);
+    expect(updater.downloadUpdate).not.toHaveBeenCalled();
+  });
+
+  it("explains how to recover when the config disappears after checking for a Windows update", async () => {
+    const updater = new FakeUpdater();
+    const { controller } = controllerFor(updater, { openDownloadPage: vi.fn() });
+    updater.emit("update-available", { version: "1.3.0" });
+    const error = Object.assign(new Error("cannot open file"), { code: "ENOENT", path: "C:\\app\\resources\\app-update.yml" });
+    updater.downloadUpdate.mockRejectedValueOnce(error);
+
+    expect(await controller.download()).toMatchObject({
+      phase: "error", manualDownload: true, error: "当前安装缺少更新配置，请手动下载新版并覆盖安装。",
+    });
+  });
+
+  it.each(["event", "rejection", "both"])("offers manual download after a download error reported by %s", async (source) => {
+    const updater = new FakeUpdater();
+    const openDownloadPage = vi.fn();
+    const { controller, states } = controllerFor(updater, { openDownloadPage });
+    updater.emit("update-available", { version: "1.3.0" });
+    updater.downloadUpdate.mockImplementationOnce(async () => {
+      updater.emit("download-progress", { percent: 10, bytesPerSecond: 4, transferred: 10, total: 100 });
+      const error = new Error("download interrupted");
+      if (source !== "rejection") updater.emit("error", error);
+      if (source !== "event") throw error;
+    });
+
+    expect(await controller.download()).toMatchObject({
+      phase: "error", version: "1.3.0", manualDownload: true, error: "download interrupted",
+      progress: null, bytesPerSecond: null, transferred: null, total: null,
+    });
+    expect(states.filter(state => state.phase === "error")).toHaveLength(1);
+    expect(openDownloadPage).not.toHaveBeenCalled();
+    await controller.download();
+    expect(openDownloadPage).toHaveBeenCalledWith(DOWNLOAD_PAGE);
+    expect(updater.downloadUpdate).toHaveBeenCalledTimes(1);
+  });
+
   it.each(["darwin", "linux"])("opens the release page instead of downloading on %s", async (platform) => {
     const updater = new FakeUpdater();
     const openDownloadPage = vi.fn();

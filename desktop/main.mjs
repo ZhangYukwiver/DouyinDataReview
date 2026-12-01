@@ -369,6 +369,7 @@ async function launch() {
     isPackaged: app.isPackaged,
     platform: process.platform,
     currentVersion: APP_VERSION,
+    hasUpdateConfig: () => existsSync(path.join(process.resourcesPath, "app-update.yml")),
     emit: (state) => {
       if (state.phase === "error") updateInstallRequested = false;
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("desktop:app-update-state", state);
