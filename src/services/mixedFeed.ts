@@ -4,7 +4,7 @@ import { feedPlatformNames, type PlatformFeed, type PlatformFeedRecord } from ".
 export function createMixedFeed(sources: PlatformFeed[], onWarning: (message: string) => void) {
   const streams = sources.map(source => ({
     source, buffer: [] as PlatformFeedRecord[], cursor: null as string | null,
-    ended: false, failure: "", reading: null as Promise<void> | null, emptyPages: 0, cursors: new Set<string>(), ids: new Set<string>(),
+    ended: false, failure: "", reading: null as Promise<void> | null, emptyPages: 0, served: 0, cursors: new Set<string>(), ids: new Set<string>(),
   }));
   let page = 0;
   const pending = () => streams.some(s => s.buffer.length || (!s.ended && !s.failure));
@@ -42,15 +42,20 @@ export function createMixedFeed(sources: PlatformFeed[], onWarning: (message: st
       }
       const rest = streams.flatMap(s => s.reading ? [s.reading] : []);
       if (rest.length && streams.some(s => s.buffer.length)) {
+        // A platform that is still loading and already behind (e.g. Douyin's first
+        // page vs. an instant Bilibili page) gets a longer wait, otherwise the
+        // player's prefetch drains the fast platform one item at a time.
+        const ahead = Math.max(...streams.map(s => s.served));
+        const lagging = streams.some(s => s.reading && !s.buffer.length && s.served < ahead);
         let timer: ReturnType<typeof setTimeout> | undefined;
-        try { await Promise.race([Promise.all(rest), new Promise<void>(resolve => { timer = setTimeout(resolve, 180); })]); }
+        try { await Promise.race([Promise.all(rest), new Promise<void>(resolve => { timer = setTimeout(resolve, lagging ? 5000 : 180); })]); }
         finally { clearTimeout(timer); }
       }
       signal.throwIfAborted();
       const items: PlatformFeedRecord[] = [];
       // Yield a complete round before refilling the first exhausted source.
       while (streams.some(s => s.buffer.length)) {
-        for (const stream of streams) if (stream.buffer.length) items.push(stream.buffer.shift()!);
+        for (const stream of streams) if (stream.buffer.length) { items.push(stream.buffer.shift()!); stream.served++; }
         if (streams.some(s => !s.buffer.length && !s.ended && !s.failure)) break;
       }
       const failures = streams.map(s => s.failure).filter(Boolean).join("；");
