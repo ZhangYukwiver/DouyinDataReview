@@ -264,5 +264,96 @@ describe("bilibili sync safety", () => {
       expect(attempts).toBeGreaterThanOrEqual(3);
     } finally { await rm(directory, { recursive: true, force: true }); }
   });
+
+  it("reads multiple folders sequentially and retries transient HTTP 412 responses", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "bilibili-throttle-"));
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let folderTwoAttempts = 0;
+    const context = {
+      pages: () => [{
+        goto: async () => {},
+        evaluate: async (_callback, target) => {
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          try {
+            await new Promise(resolve => setTimeout(resolve, 10));
+            if (target.includes("/x/web-interface/nav")) {
+              return { status: 200, body: { code: 0, data: { isLogin: true, mid: 123, uname: "测试账号" } } };
+            }
+            if (target.includes("/fav/folder/created/list-all")) {
+              return { status: 200, body: { code: 0, data: { list: [{ id: 10, title: "A", media_count: 1 }, { id: 20, title: "B", media_count: 1 }] } } };
+            }
+            if (target.includes("media_id=10")) {
+              return { status: 200, body: { code: 0, data: { has_more: false, medias: [{ bvid: "BV1000000001", title: "收藏A" }] } } };
+            }
+            if (target.includes("media_id=20")) {
+              folderTwoAttempts += 1;
+              if (folderTwoAttempts === 1) return { status: 412, body: null };
+              return { status: 200, body: { code: 0, data: { has_more: false, medias: [{ bvid: "BV1000000002", title: "收藏B" }] } } };
+            }
+            throw new Error(`unexpected ${target}`);
+          } finally {
+            inFlight -= 1;
+          }
+        },
+      }],
+      close: async () => {},
+    };
+    try {
+      const service = createBilibili({
+        dataDirectory: directory,
+        openContext: async () => context,
+        requestDelayMs: 5,
+        retryBaseDelayMs: 5,
+      });
+      const started = service.startSync("default", { lists: ["favorites"], expectedMid: "123" });
+      const done = await waitForJob(service, "default", started.id);
+      expect(done.job.state).toBe("done");
+      expect(maxInFlight).toBe(1);
+      expect(folderTwoAttempts).toBe(2);
+      expect(done.snapshot.items.map(item => item.bvid)).toEqual(["BV1000000001", "BV1000000002"]);
+    } finally { await rm(directory, { recursive: true, force: true }); }
+  });
+
+  it("surfaces HTTP 412 rate limiting and diagnostic upstream status instead of hiding them", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "bilibili-errors-"));
+    let mode = "rate_limit";
+    const context = {
+      pages: () => [{
+        goto: async () => {},
+        evaluate: async (_callback, target) => {
+          if (target.includes("/x/web-interface/nav")) {
+            return { status: 200, body: { code: 0, data: { isLogin: true, mid: 123, uname: "测试账号" } } };
+          }
+          if (mode === "rate_limit") return { status: 412, body: { code: -412, message: "请求被拦截" } };
+          return { status: 503, body: null };
+        },
+      }],
+      close: async () => {},
+    };
+    try {
+      const service = createBilibili({
+        dataDirectory: directory,
+        openContext: async () => context,
+        requestDelayMs: 0,
+        retryBaseDelayMs: 5,
+        maxRetries: 1,
+      });
+      const limited = service.startSync("default", { lists: ["history"], expectedMid: "123" });
+      const limitedDone = await waitForJob(service, "default", limited.id);
+      expect(limitedDone.job.state).toBe("failed");
+      expect(limitedDone.job.error).toBe("bilibili_rate_limited");
+      expect(limitedDone.job.message).toContain("HTTP 412");
+
+      mode = "upstream";
+      const broken = service.startSync("default", { lists: ["history"], expectedMid: "123" });
+      const brokenDone = await waitForJob(service, "default", broken.id);
+      expect(brokenDone.job.state).toBe("failed");
+      expect(brokenDone.job.error).toBe("bilibili_upstream_failed");
+      expect(brokenDone.job.message).toContain("/x/v2/history");
+      expect(brokenDone.job.message).toContain("HTTP 503");
+    } finally { await rm(directory, { recursive: true, force: true }); }
+  });
 });
 

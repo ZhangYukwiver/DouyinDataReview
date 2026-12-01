@@ -24,6 +24,9 @@ const MAX_PAGE_SIZE = 40;
 const MAX_FOLDERS = 100;
 const MAX_ITEMS = 10_000;
 const MAX_PAGES = 100;
+const DEFAULT_REQUEST_DELAY_MS = 150;
+const DEFAULT_RETRY_BASE_DELAY_MS = 800;
+const MAX_REQUEST_RETRIES = 2;
 
 const text = (value, limit = 500) => typeof value === "string" ? value.trim().slice(0, limit) : (typeof value === "number" && Number.isFinite(value) ? String(value).slice(0, limit) : "");
 const number = (value) => Number.isFinite(Number(value)) ? Number(value) : null;
@@ -256,23 +259,76 @@ async function writeJson(file, value, signal) {
   }
 }
 
-async function pageJson(page, url, signal) {
+function abortableDelay(milliseconds, signal) {
   signal?.throwIfAborted();
-  const result = await page.evaluate(async target => {
-    const response = await fetch(target, { credentials: "include", headers: { Accept: "application/json" } });
-    const body = await response.json().catch(() => null);
-    return { status: response.status, body };
-  }, url);
-  signal?.throwIfAborted();
-  if (!result?.body || result.status < 200 || result.status >= 300) throw new BilibiliError("bilibili_upstream_failed", "B 站接口暂时没有返回有效数据。", 502);
-  const code = Number(result.body.code ?? 0);
-  if (code === -101 || result.body.data?.isLogin === false) throw new BilibiliError("bilibili_login_required", "B 站账号还没有登录，请先登录后重试。", 409);
-  if (code !== 0) throw new BilibiliError("bilibili_upstream_failed", text(result.body.message, 200) || "B 站接口暂时不可用。", 502);
-  return result.body;
+  if (!milliseconds || milliseconds <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, milliseconds);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
-async function currentAccount(page, signal) {
-  const response = await pageJson(page, `${API_ORIGIN}/x/web-interface/nav`, signal);
+function endpointLabel(url) {
+  try { return new URL(url).pathname; } catch { return ""; }
+}
+
+async function pageJson(page, url, signal, { retryBaseDelayMs = DEFAULT_RETRY_BASE_DELAY_MS, maxRetries = MAX_REQUEST_RETRIES } = {}) {
+  const endpoint = endpointLabel(url);
+  for (let attempt = 0; ; attempt += 1) {
+    signal?.throwIfAborted();
+    const result = await page.evaluate(async target => {
+      const response = await fetch(target, { credentials: "include", headers: { Accept: "application/json" } });
+      const body = await response.json().catch(() => null);
+      return { status: response.status, body };
+    }, url);
+    signal?.throwIfAborted();
+    const status = Number(result?.status ?? 0);
+    const body = result?.body && typeof result.body === "object" ? result.body : null;
+    const code = body?.code == null ? undefined : Number(body.code);
+
+    const rateLimited = status === 412 || status === 429 || [-352, -412, -509].includes(code);
+    const transientUpstream = !rateLimited && (status >= 500 || status === 0 || (!body && status >= 200 && status < 300));
+    if ((rateLimited || transientUpstream) && attempt < maxRetries) {
+      await abortableDelay(retryBaseDelayMs * (attempt + 1), signal);
+      continue;
+    }
+
+    if (rateLimited) {
+      const detail = status === 412 || code === -412
+        ? "B 站触发了请求拦截（HTTP 412），请稍后再试。"
+        : "B 站限制了当前请求，请稍后再试。";
+      throw new BilibiliError("bilibili_rate_limited", detail, 429);
+    }
+    if (status === 401 || code === -101 || body?.data?.isLogin === false) {
+      throw new BilibiliError("bilibili_login_required", "B 站账号还没有登录，请先登录后重试。", 409);
+    }
+    if (status === 403 || [-111, -403].includes(code)) {
+      throw new BilibiliError("bilibili_forbidden", text(body?.message, 200) || "当前 B 站账号无法访问该接口。", 403);
+    }
+    if (!body || status < 200 || status >= 300) {
+      const suffix = [endpoint, status ? `HTTP ${status}` : ""].filter(Boolean).join("，");
+      throw new BilibiliError(
+        "bilibili_upstream_failed",
+        suffix ? `B 站接口暂时没有返回有效数据（${suffix}）。` : "B 站接口暂时没有返回有效数据。",
+        502,
+      );
+    }
+    if (code !== undefined && code !== 0) {
+      throw new BilibiliError("bilibili_upstream_failed", text(body.message, 200) || "B 站接口暂时不可用。", 502);
+    }
+    return body;
+  }
+}
+
+async function currentAccount(page, signal, timing) {
+  const response = await pageJson(page, `${API_ORIGIN}/x/web-interface/nav`, signal, timing);
   const account = normalizeAccount(response, "default");
   if (!account || account.isLogin !== true) throw new BilibiliError("bilibili_login_required", "B 站账号还没有登录，请先登录后重试。", 409);
   return account;
@@ -292,12 +348,12 @@ async function ensurePage(context, url = BILIBILI_ORIGIN) {
   return page;
 }
 
-async function readFolders(page, account, signal) {
+async function readFolders(page, account, signal, timing) {
   const nav = account.mid;
   // `created/list` now returns -400 for web sessions. The page itself uses
   // list-all, which includes the default folder and remains available without
   // a client-side signature.
-  const response = await pageJson(page, `${API_ORIGIN}/x/v3/fav/folder/created/list-all?up_mid=${encodeURIComponent(nav)}&web_location=333.1387`, signal);
+  const response = await pageJson(page, `${API_ORIGIN}/x/v3/fav/folder/created/list-all?up_mid=${encodeURIComponent(nav)}&web_location=333.1387`, signal, timing);
   const rawFolders = Array.isArray(response.data?.list) ? response.data.list : [];
   const expectedCount = number(response.data?.count ?? response.data?.total);
   const folders = rawFolders.map(normalizeFolder).filter(Boolean);
@@ -316,14 +372,16 @@ function pageSignature(rows, selector = value => value) {
   return values.sort().join("|");
 }
 
-async function readFolderItems(page, account, folder, signal) {
+async function readFolderItems(page, account, folder, signal, timing = {}) {
   const result = [];
   const seenPages = new Set();
   let complete = false;
+  const delayMs = timing.requestDelayMs ?? DEFAULT_REQUEST_DELAY_MS;
   for (let pageNumber = 1; pageNumber <= MAX_PAGES; pageNumber += 1) {
     signal?.throwIfAborted();
+    if (pageNumber > 1) await abortableDelay(delayMs, signal);
     const url = `${API_ORIGIN}/x/v3/fav/resource/list?media_id=${encodeURIComponent(folder.id)}&pn=${pageNumber}&ps=${MAX_PAGE_SIZE}&keyword=&order=mtime&type=0&tid=0&platform=web`;
-    const response = await pageJson(page, url, signal);
+    const response = await pageJson(page, url, signal, timing);
     const medias = response.data?.medias;
     if (!Array.isArray(medias) || !medias.length) {
       if (response.data?.has_more === true) throw new BilibiliError("bilibili_pagination_incomplete", "B 站收藏夹分页返回不完整，本次没有覆盖本地快照。", 502);
@@ -345,14 +403,16 @@ async function readFolderItems(page, account, folder, signal) {
   return result;
 }
 
-async function readHistory(page, account, signal) {
+async function readHistory(page, account, signal, timing = {}) {
   const result = [];
   const seenPages = new Set();
   let complete = false;
+  const delayMs = timing.requestDelayMs ?? DEFAULT_REQUEST_DELAY_MS;
   // The endpoint uses pn for the web history page and remains readable without WBI signing.
   for (let pageNumber = 1; pageNumber <= MAX_PAGES; pageNumber += 1) {
     signal?.throwIfAborted();
-    const response = await pageJson(page, `${API_ORIGIN}/x/v2/history?pn=${pageNumber}`, signal);
+    if (pageNumber > 1) await abortableDelay(delayMs, signal);
+    const response = await pageJson(page, `${API_ORIGIN}/x/v2/history?pn=${pageNumber}`, signal, timing);
     const rows = Array.isArray(response.data) ? response.data : [];
     if (!rows.length) {
       complete = true;
@@ -373,10 +433,10 @@ async function readHistory(page, account, signal) {
   return result;
 }
 
-async function readDetail(page, bvid, signal) {
+async function readDetail(page, bvid, signal, timing) {
   const id = normalizeBvid(bvid);
   if (!id) throw new BilibiliError("invalid_request", "请输入有效的 BVID。", 400);
-  const response = await pageJson(page, `${API_ORIGIN}/x/web-interface/view?bvid=${encodeURIComponent(id)}`, signal);
+  const response = await pageJson(page, `${API_ORIGIN}/x/web-interface/view?bvid=${encodeURIComponent(id)}`, signal, timing);
   const item = normalizeItem(response.data, { accountId: "default", source: "manual" });
   if (!item) throw new BilibiliError("bilibili_invalid_item", "B 站没有返回这个视频的有效信息。", 502);
   return { ...item, description: text(response.data?.desc, 10_000), pages: Array.isArray(response.data?.pages) ? response.data.pages.map(pageInfo => ({ cid: pageInfo.cid, part: text(pageInfo.part, 300), durationSeconds: number(pageInfo.duration) })) : [] };
@@ -413,8 +473,10 @@ function mergeSnapshot(snapshot, account, folders, folderItems, history, request
 }
 
 export function createBilibili({ dataDirectory, resolveAccountDirectory = (id) => defaultAccountDirectory(dataDirectory, id), openContext = launchContext,
-  onAccountIdentity = null, onSnapshot = null } = {}) {
+  onAccountIdentity = null, onSnapshot = null,
+  requestDelayMs = DEFAULT_REQUEST_DELAY_MS, retryBaseDelayMs = DEFAULT_RETRY_BASE_DELAY_MS, maxRetries = MAX_REQUEST_RETRIES } = {}) {
   if (!dataDirectory) throw new TypeError("dataDirectory is required");
+  const requestTiming = { requestDelayMs, retryBaseDelayMs, maxRetries };
   const jobs = new Map();
   const operations = new Map();
   const deviceIds = new Map();
@@ -595,20 +657,36 @@ export function createBilibili({ dataDirectory, resolveAccountDirectory = (id) =
   function startSync(accountId = "default", { lists = ["favorites", "history"], expectedMid = null } = {}) {
     const requested = [...new Set(Array.isArray(lists) ? lists : [])].filter(value => value in BILIBILI_LISTS);
     if (!requested.length) throw new BilibiliError("invalid_request", "至少选择收藏夹或观看历史。", 400);
-    return start(accountId, "sync", signal => queued(accountId, async () => {
+    return start(accountId, "sync", (signal, job) => queued(accountId, async () => {
       signal.throwIfAborted();
       const directory = directoryFor(accountId);
       const context = await openContext(profileDirectory(directory), { interactive: false });
       try {
+        job.state = "syncing";
+        job.message = "正在检查 B 站登录状态…";
         const page = await ensurePage(context);
-        const account = { ...(await currentAccount(page, signal)), accountId: safeId(accountId || "default") };
+        const account = { ...(await currentAccount(page, signal, requestTiming)), accountId: safeId(accountId || "default") };
         if (expectedMid && account.mid !== String(expectedMid)) {
           throw new BilibiliError("bilibili_account_mismatch", "当前 B 站登录账号已变化，本次没有覆盖原资料。", 409);
         }
         const previous = await readSnapshot(accountId);
-        const folders = requested.includes("favorites") ? await readFolders(page, account, signal) : previous?.folders ?? [];
-        const folderItems = requested.includes("favorites") ? (await Promise.all(folders.map(folder => readFolderItems(page, account, folder, signal)))).flat() : [];
-        const history = requested.includes("history") ? await readHistory(page, account, signal) : [];
+        let folders = previous?.folders ?? [];
+        const folderItems = [];
+        if (requested.includes("favorites")) {
+          job.message = "正在读取 B 站收藏夹列表…";
+          folders = await readFolders(page, account, signal, requestTiming);
+          for (let index = 0; index < folders.length; index += 1) {
+            if (index > 0) await abortableDelay(requestDelayMs, signal);
+            job.message = `正在读取 B 站收藏夹（${index + 1}/${folders.length}）…`;
+            folderItems.push(...await readFolderItems(page, account, folders[index], signal, requestTiming));
+          }
+        }
+        let history = [];
+        if (requested.includes("history")) {
+          if (requested.includes("favorites")) await abortableDelay(requestDelayMs, signal);
+          job.message = "正在读取 B 站观看历史…";
+          history = await readHistory(page, account, signal, requestTiming);
+        }
         await mkdir(path.dirname(snapshotFile(directory)), { recursive: true, mode: 0o700 });
         const snapshot = mergeSnapshot(previous, account, folders, folderItems, history, requested);
         await writeJson(snapshotFile(directory), snapshot, signal);
@@ -661,9 +739,9 @@ export function createBilibili({ dataDirectory, resolveAccountDirectory = (id) =
   function getDetail(accountId = "default", bvid, { signal, expectedMid = null } = {}) {
     return online(accountId, signal, async (context, requestSignal) => {
       const page = await ensurePage(context);
-      const account = await currentAccount(page, requestSignal);
+      const account = await currentAccount(page, requestSignal, requestTiming);
       verifyMid(account.mid, expectedMid);
-      const detail = await readDetail(page, bvid, requestSignal);
+      const detail = await readDetail(page, bvid, requestSignal, requestTiming);
       return { ...detail, accountId: safeId(accountId || "default"), account };
     });
   }
