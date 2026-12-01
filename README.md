@@ -24,7 +24,7 @@
 
 <p align="center"><a href="https://github.com/ZhangYukwiver/DouyinDataReview/releases/latest">下载桌面版</a> · <a href="https://zhangyukwiver.github.io/DouyinDataReview/">国内下载（加速线路）</a> · <a href="https://zhangyukwiver.github.io/DouyinDataReview/app/">在线体验</a> · <a href="https://zhangyukwiver.github.io/DouyinDataReview/#demo">在线看示例报告</a> · <a href="#面向开发者">从源码运行</a> · <a href="https://github.com/ZhangYukwiver/DouyinDataReview/stargazers">觉得有用就 Star</a></p>
 
-**DouyinDataReview 是一款在本机管理抖音和 B 站资料的开源工作台。** 内容库汇总已保存的作品，知识库可按平台、账号和关键词检索正文、逐字稿和学习笔记。专题可以混放不同平台的资料。抖音平台空间保留刷视频、聊天、直播、创作者中心和年度报告。
+**DouyinDataReview 是一款在本机管理抖音资料的开源工作台，可以按需添加其他平台。** 内容库汇总已保存的作品，知识库可按平台、账号和关键词检索正文、逐字稿和学习笔记。专题可以混放不同平台的资料。抖音平台空间保留刷视频、聊天、直播、创作者中心和年度报告。
 
 抖音空间使用中国版抖音。桌面版提供 Windows x64、macOS Apple Silicon 和 Linux x64 安装包。本项目是独立开发的非官方工具，与抖音、字节跳动及其关联主体不存在隶属、授权、合作或认可关系。完整步骤见[数据导出与年度报告使用指南](https://zhangyukwiver.github.io/DouyinDataReview/guide.html)，给检索工具读的项目事实在 [llms.txt](llms.txt)。
 
@@ -78,8 +78,8 @@ https://github.com/user-attachments/assets/f4dd2420-121d-49b7-ba37-c632c03f10ec
 
    **macOS 首次打开前需在终端执行一次 `xattr -cr "/Applications/DouyinDataReview.app"`，否则会提示应用已损坏；Windows 出现 SmartScreen 时点「更多信息」，再点「仍要运行」。**
 
-2. 打开应用，进入「账号与采集」，抖音、B 站、快手、小黑盒都在这一页登录；选中哪个平台，右边就是哪个平台的记录和采集控制。导入抖音资料时，用抖音 App 扫码，核对昵称，选好读取范围后点「确认导入」。
-3. 工作台默认打开「内容库」。刷视频、探索、内容库、聊天和创作者中心可在页顶切换抖音和 B 站。侧栏底部账号菜单里的「账号与采集」添加或切换平台账号、采集记录，「设置」里调整外观和导出数据。
+2. 桌面版默认只带抖音。在「账号与采集」用抖音 App 扫码，核对昵称和读取范围后点「确认导入」。
+3. 要使用 B 站、快手或小黑盒，打开「设置 → 平台」，选择 GitHub 或镜像站，点对应平台的「下载并添加」。安装后可在「账号与采集」登录，也可在内容库切换到该平台。移除平台在下次启动时生效，账号、记录和专题继续保存在本机。
 
 也可以在「账号与采集」从 Chrome / Edge / macOS Comet 导入登录凭据，或直接读本机抖音电脑客户端的登录态。关掉窗口后应用留在托盘，每 3 小时补读一次，完全退出要在托盘菜单里点「退出」。记录存在本机，升级不会覆盖。
 
@@ -179,7 +179,7 @@ npm run web
 
 ### 小红书收藏和点赞导出
 
-小红书入口已在工作台隐藏，已保存的笔记仍可在内容库和专题里查看。采集器保留以下接口，需要本机装有 Chrome（Windows 也可用 Edge）。登录状态和导出数据按账号保存在本机。
+已保存的小红书笔记仍可在内容库和专题里查看。要使用以下采集接口，在「设置 → 平台」下载小红书采集接口包。本机需要安装 Chrome（Windows 也可用 Edge）。登录状态和导出数据按账号保存在本机。
 
 也可以直接调接口（只接受本机请求，沿用工作台的 Bearer 配对令牌：本机 `GET /v1/pairing-code` 取配对码，再以 `{"code":"配对码"}` 请求 `POST /v1/pair` 拿 `token`）：
 

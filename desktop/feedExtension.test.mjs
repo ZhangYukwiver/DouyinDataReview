@@ -45,4 +45,20 @@ describe("推荐流过滤扩展的拷贝", () => {
     expect((await readdir(target)).sort()).toEqual(["bridge.js", "manifest.json", "page.js"]);
     expect(await readFile(path.join(target, "page.js"), "utf8")).toBe("新");
   });
+
+  it("keeps Bilibili scripts and site access with the installed Bilibili pack", async () => {
+    const source = await extension("1.8.4", { "bili.js": "source-only" });
+    const manifest = { version: "1.8.4", content_scripts: [{ matches: ["https://www.douyin.com/*"] }] };
+    await writeFile(path.join(source, "manifest.json"), JSON.stringify(manifest));
+    const target = await extension("1.8.3", { "bili.js": "old" });
+    const assets = { "extension/bili.js": Buffer.from("downloaded"),
+      "extension/bili-content-scripts.json": Buffer.from(JSON.stringify([{ matches: ["https://www.bilibili.com/*"], js: ["bili.js"] }])) };
+    expect(syncFeedExtension(source, target)).toBe("1.8.4");
+    expect(await readdir(target)).not.toContain("bili.js");
+    expect(syncFeedExtension(source, target, file => assets[file])).toBe("1.8.4.1");
+    expect(await readFile(path.join(target, "bili.js"), "utf8")).toBe("downloaded");
+    expect(syncFeedExtension(source, target)).toBe("1.8.4");
+    expect(JSON.parse(await readFile(path.join(target, "manifest.json"), "utf8"))).toEqual(manifest);
+    expect(await readdir(target)).not.toContain("bili.js");
+  });
 });

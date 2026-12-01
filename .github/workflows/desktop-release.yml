@@ -11,7 +11,39 @@ concurrency:
   group: desktop-${{ github.workflow }}-${{ github.ref }}
 
 jobs:
+  platform-packs:
+    name: Build shared web assets and platform packs
+    runs-on: ubuntu-latest
+    outputs:
+      catalog: ${{ steps.catalog.outputs.catalog }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npm run build:web
+      - id: catalog
+        run: echo "catalog=$(cat build/platform-packs.json)" >> "$GITHUB_OUTPUT"
+      # Metro 的模块编号和分包文件名随构建变化，三个系统共用同一份基础网页、清单和可选包。
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: shared-web
+          path: |
+            dist/
+            build/platform-packs.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: desktop-platform-packs
+          path: build/platform-packs/*.zip
+          if-no-files-found: error
   build:
+    needs: platform-packs
     name: Build ${{ matrix.platform }}
     strategy:
       fail-fast: false
@@ -61,7 +93,9 @@ jobs:
       - run: npm run check:geo
       - run: npm run typecheck
       - run: npm test
-      - run: npm run build:web
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: shared-web
       - run: npm run direct:setup
       - name: Build redistributable Windows media tools
         if: runner.os == 'Windows'
@@ -173,7 +207,7 @@ jobs:
   publish:
     name: Publish verified installers
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, platform-packs]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -192,6 +226,8 @@ jobs:
           merge-multiple: true
       - name: Check update assets and generate SHA-256 checksums
         shell: bash
+        env:
+          PLATFORM_PACK_CATALOG: ${{ needs.platform-packs.outputs.catalog }}
         run: |
           node --input-type=module <<'NODE'
           import assert from 'node:assert/strict';
@@ -207,14 +243,18 @@ jobs:
             `DouyinDataReview-${version}-x86_64.AppImage`,
             `DouyinDataReview-Setup-${version}.exe`,
             `DouyinDataReview-Setup-${version}.exe.blockmap`,
+            ...['bilibili', 'kuaishou', 'heybox', 'xiaohongshu'].map(id => `platform-${id}-${version}.zip`),
             'latest-linux.yml',
             'latest-mac.yml',
             'latest.yml',
           ].sort();
           assert.deepEqual(fs.readdirSync('release-assets').sort(), expected);
+          const catalog = JSON.parse(process.env.PLATFORM_PACK_CATALOG);
+          assert.equal(catalog.version, version);
           const installers = expected.filter(name => /\.(?:dmg|zip|exe|AppImage|deb)$/u.test(name));
           const sums = installers.map(name => {
             const digest = createHash('sha256').update(fs.readFileSync(path.join('release-assets', name))).digest('hex');
+            if (name.startsWith('platform-')) assert.equal(digest, catalog.packs[name.split('-')[1]].sha256, name);
             return `${digest}  ${name}`;
           });
           fs.writeFileSync('release-assets/SHA256SUMS', `${sums.join('\n')}\n`);

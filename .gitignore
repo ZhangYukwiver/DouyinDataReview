@@ -47,3 +47,5 @@ npm-debug.log*
 /build/media-tools/*
 !/build/media-tools/LICENSES.txt
 /build/media-tools-source/
+/build/platform-packs/
+/build/platform-packs.json

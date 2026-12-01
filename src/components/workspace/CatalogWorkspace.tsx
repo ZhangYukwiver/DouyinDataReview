@@ -12,15 +12,15 @@ import { ConnectLibrary, GallerySearch, GalleryTabs, contentStyles as style, Sea
 import { workspaceColors as color } from "./workspaceTheme";
 
 import { useGalleryPages } from "./useGalleryPages";
-import { readBilibiliRecordsPage, type BilibiliRecordsCursor } from "./BilibiliDiscovery";
-import { BilibiliOfficialPlayer, BilibiliVideoDetail } from "./BilibiliVideoDetail";
+import type { BilibiliRecordsCursor } from "./BilibiliDiscovery";
 import { RecordVideoPlayer, type RecordVideoLoader } from "./RecordVideoPlayer";
-import { KuaishouLibraryPlayer } from "./KuaishouLibraryPlayer";
 import { historySource, watchTimeline, type TimelineCard } from "./watchTimeline";
 
 type Page = "catalog" | "topics" | "knowledge";
 type Props = { page: Page; connection: ExploreConnection | null; accounts?: PlatformDirectory; onConnect: () => void;
   platform?: "kuaishou";
+  biliPack?: typeof import("../../platforms/bilibiliPack");
+  ksPack?: typeof import("../../platforms/kuaishouPack");
   onLoadVideo: RecordVideoLoader;
   onOpen: (url: string) => Promise<void>; onAiSettings: () => void; biliEnabled: boolean; kuaishouEnabled?: boolean; heyboxEnabled: boolean; revision: number; askRequest: number };
 const api = "/v1/library";
@@ -31,7 +31,7 @@ const allSignals = [
   { value: "saved", label: signalLabels.saved, icon: BookmarkPlus },
 ];
 
-export function CatalogWorkspace({ page, connection, accounts, onConnect, onOpen, onLoadVideo, onAiSettings, biliEnabled, kuaishouEnabled = true, heyboxEnabled, revision, askRequest, platform }: Props) {
+export function CatalogWorkspace({ page, connection, accounts, onConnect, onOpen, onLoadVideo, onAiSettings, biliPack, ksPack, biliEnabled, kuaishouEnabled, heyboxEnabled, revision, askRequest, platform }: Props) {
   const [layout, setLayout] = useState<LibraryLayout>("grid");
   const [filter, setFilter] = useState<LibraryFilter>(loadLibraryFilter);
   const [catalogSignal, setSignal] = useState("watched");
@@ -62,8 +62,10 @@ export function CatalogWorkspace({ page, connection, accounts, onConnect, onOpen
   }, [askRequest, page, topicId]);
   const topics = useWorkspaceRead<{ topics: LibraryTopic[] }>(connection, api + "/topics", nonce + revision);
   const chosenTopic = topics?.value?.topics.find(t => t.id === topicId);
+  const platformOptions = libraryPlatforms.filter(p => p === "douyin" || (p === "bilibili" ? biliEnabled : p === "kuaishou" ? kuaishouEnabled : heyboxEnabled));
   // 内容库的平台在工作台页顶切换，这一页展示全部资料。
-  const libraryFilter: LibraryFilter = page === "topics" || page === "catalog" ? { platform: "", accountId: "" } : filter;
+  const libraryFilter: LibraryFilter = page === "knowledge" && filter.platform && platformOptions.includes(filter.platform)
+    ? filter : { platform: "", accountId: "" };
   const params = new URLSearchParams({ limit: String(pageSize), offset: String(offset) });
   if (libraryFilter.platform) params.set("platform", libraryFilter.platform);
   if (libraryFilter.accountId) params.set("accountId", libraryFilter.accountId);
@@ -72,7 +74,7 @@ export function CatalogWorkspace({ page, connection, accounts, onConnect, onOpen
   if (query) params.set("query", query);
   const index = useWorkspaceRead<{ items: LibraryItem[]; total: number }>(connection,
     page === "catalog" || selected || (page === "topics" && !topicId) ? null : api + "?" + params, nonce + revision);
-  const onlineAccounts = !platform && biliEnabled && signal === "watched" ? accounts?.bilibili.accounts.filter(a => a.loggedIn) ?? [] : [];
+  const onlineAccounts = !platform && biliPack && signal === "watched" ? accounts?.bilibili.accounts.filter(a => a.loggedIn) ?? [] : [];
   const galleryScope = page === "catalog" && connection
     ? JSON.stringify([connection.baseUrl, connection.token, platform, accounts?.douyin.activeId, onlineAccounts.map(a => [a.id, a.uid]), signal, query, nonce, revision]) : null;
   const catalog = useGalleryPages<TimelineCard, number>(galleryScope, 0, async (start, abort) => {
@@ -85,12 +87,12 @@ export function CatalogWorkspace({ page, connection, accounts, onConnect, onOpen
       return { items: result.items.map(entry => catalogCard(entry, accounts?.douyin.activeId, signal === "watched")),
         total: result.total, next: result.items.length && end < result.total ? end : null };
     };
-    if (!onlineAccounts.length) return readLocal(start);
+    if (!onlineAccounts.length || !biliPack) return readLocal(start);
     if (timeline.current?.abort !== abort) {
       const keyword = query.normalize("NFKC").toLowerCase();
       const sources = onlineAccounts.map(account => historySource<BilibiliRecordsCursor>({}, async cursor => {
         try {
-          const page = await readBilibiliRecordsPage({ connection: connection!, accountId: account.id }, "history", cursor, abort);
+          const page = await biliPack.readBilibiliRecordsPage({ connection: connection!, accountId: account.id }, "history", cursor, abort);
           return { next: page.next, items: page.items.map(card => ({
             ...card, onlineVideo: { accountId: account.id, bvid: card.id }, id: "online:" + account.id + ":" + card.id,
             occurrenceKey: JSON.stringify(["bilibili:" + card.id, card.occurredAt]), info: "B 站 · 看过",
@@ -133,12 +135,7 @@ export function CatalogWorkspace({ page, connection, accounts, onConnect, onOpen
     finally { setBusy(false); }
   };
   if (!connection) return <ConnectLibrary onConnect={onConnect} />;
-  const platformOptions = libraryPlatforms.filter(p =>
-    (p !== "bilibili" || biliEnabled || accounts?.bilibili?.accounts.some(a => a.lastSyncedAt))
-    && (p !== "kuaishou" || kuaishouEnabled || accounts?.kuaishou?.accounts.some(a => a.lastSyncedAt))
-    && (p !== "heybox" || heyboxEnabled),
-  );
-  const filteredAccounts = filter.platform && accounts?.[filter.platform]?.accounts;
+  const filteredAccounts = libraryFilter.platform && accounts?.[libraryFilter.platform]?.accounts;
   const toggleMember = (topic: LibraryTopic, key: string) => mutate(async () => {
     const path = api + "/topics/" + encodeURIComponent(topic.id) + "/items";
     await workspaceRequest(connection, path, { method: topic.items.includes(key) ? "DELETE" : "POST", body: { key } });
@@ -200,7 +197,7 @@ export function CatalogWorkspace({ page, connection, accounts, onConnect, onOpen
       </Panel>
     </>}
     {page === "knowledge" && !selected && <Panel title="检索资料">
-      <Tabs<LibraryFilter["platform"]> value={filter.platform} onChange={platform => changeFilter({ platform, accountId: "" })}
+      <Tabs<LibraryFilter["platform"]> value={libraryFilter.platform} onChange={platform => changeFilter({ platform, accountId: "" })}
         options={[{ value: "", label: "全部平台" }, ...platformOptions.map(value => ({ value, label: platformLabels[value] }))]} />
       {filteredAccounts && <Tabs value={filter.accountId} onChange={accountId => changeFilter({ ...filter, accountId })}
         options={[{ value: "", label: "全部账号" }, ...filteredAccounts.map(a => ({ value: a.id, label: accountChoiceLabel(a, filteredAccounts) }))]} />}
@@ -224,8 +221,8 @@ export function CatalogWorkspace({ page, connection, accounts, onConnect, onOpen
           <RecordVideoPlayer key={item.key} record={playable} title="内容库" onLoadVideo={onLoadVideo} onOpenRecord={onOpen}
             commentsConnection={playable.coverOwner ? connection : null} accountId={playable.coverOwner} />
         </div>}
-        {item.platform === "bilibili" && <BilibiliOfficialPlayer bvid={item.contentId} />}
-        {item.platform === "kuaishou" && Platform.OS === "web" && <KuaishouLibraryPlayer key={item.key} connection={connection} item={item} />}
+        {item.platform === "bilibili" && biliPack && <biliPack.BilibiliOfficialPlayer bvid={item.contentId} />}
+        {item.platform === "kuaishou" && ksPack && Platform.OS === "web" && <ksPack.KuaishouLibraryPlayer key={item.key} connection={connection} item={item} />}
         {item.body && <Text selectable style={kit.body}>{item.body}</Text>}
         {item.materials?.map((material, i) => <View key={i} style={{ gap: 6 }}><Text style={kit.subhead}>{material.title || ({ transcript: "逐字稿", notes: "学习笔记", script: "分镜脚本" }[material.kind] ?? material.kind)}</Text><Text selectable style={kit.body}>{material.text}</Text></View>)}
         <View style={kit.row}>{item.url && <SmallButton label="打开原内容" onPress={() => void onOpen(item.url!)} />}</View>
@@ -253,8 +250,8 @@ export function CatalogWorkspace({ page, connection, accounts, onConnect, onOpen
     </Panel>}
     {question}
   </ScrollView>;
-  return gallery ? <GalleryWithDetail detail={onlineVideo
-    ? <BilibiliVideoDetail connection={connection} {...onlineVideo} onBack={() => setOnlineVideo(undefined)} />
+  return gallery ? <GalleryWithDetail detail={onlineVideo && biliPack
+    ? <biliPack.BilibiliVideoDetail connection={connection} {...onlineVideo} onBack={() => setOnlineVideo(undefined)} />
     : selected ? detailPage : null}>{gallery}</GalleryWithDetail> : detailPage;
 }
 

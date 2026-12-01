@@ -3,7 +3,7 @@ import { ActivityIndicator, type GestureResponderEvent, Image, Platform, Pressab
 import { Ellipsis, LogOut, Pencil, QrCode, Repeat2, Trash2, UserRound, UserRoundPlus } from "lucide-react-native";
 import type { ExploreConnection } from "../../services/explorer";
 import { accountChoiceLabel, accountLabel, platformLabels, withPlatform, workspacePlatforms, workspaceRequest, type LoginPlatform, type WorkspacePlatform, type PlatformAccount, type PlatformDirectory } from "../../services/contentWorkspace";
-import { postHeybox } from "../../services/heybox";
+import { workspacePacks } from "../../platforms/workspacePacks";
 import { findTwinAccount, formatAccountAddedDay } from "../../services/localCollector";
 import { canPickLists, canStopCollect, COLLECT_LISTS, collectKey, readPlatformRecords, type CollectPlatform, type CollectState, type PlatformRecords } from "../../services/platformCollect";
 import { useContextMenu, type MenuEntry } from "./ContextMenu";
@@ -160,7 +160,10 @@ export function PlatformAccountList({ platforms, douyin, extra, compact }: { pla
   };
   const login = ({ platform, account }: Row) => run(async () => { await activate(platform, account); platforms.onLogin(platform); });
   const logout = ({ platform, account, active }: Row) => run(async () => {
-    if (platform === "heybox") { await postHeybox(connection, "logout"); return; }
+    if (platform === "heybox") {
+      const { api } = await workspacePacks.heybox();
+      await api.postHeybox(connection, "logout"); return;
+    }
     await workspaceRequest(connection, accountPath(platform, account!.id) + "/logout", { method: "POST" });
     if (platform === "douyin" && active) await platforms.onDouyinSessionChange();
   });

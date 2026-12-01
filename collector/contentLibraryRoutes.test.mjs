@@ -6,6 +6,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { startCollectorServer } from "./server.mjs";
+import { installedPlatformPacks } from "./fixtures/installedPlatformPacks.mjs";
 
 const runtimes = [];
 const directories = [];
@@ -30,14 +31,15 @@ async function startModel() {
   return { baseUrl: `http://127.0.0.1:${server.address().port}/v1`, apiKey: "test-key", model: "fake" };
 }
 
-async function start() {
+async function start(platforms = []) {
   const directory = await mkdtemp(path.join(tmpdir(), "library-http-"));
   directories.push(directory);
   await writeFile(path.join(directory, "records.json"), JSON.stringify({ schemaVersion: 2, records: {
     watch_history: [{ id: "watch_history:100", videoId: "100", title: "运镜教程", author: "甲", body: "先慢推再平移", url: "https://www.douyin.com/video/100", occurredAt: "2026-01-01" }],
     liked_videos: [], favorite_videos: [],
   }, chatMessages: [], chatConversations: [], warnings: [] }));
-  const runtime = await startCollectorServer({ port: 0, dataDirectory: directory, browserSources: [], desktopSupported: false });
+  const platformPackOptions = platforms.length ? await installedPlatformPacks(directory, ...platforms) : undefined;
+  const runtime = await startCollectorServer({ port: 0, dataDirectory: directory, browserSources: [], desktopSupported: false, platformPackOptions });
   runtimes.push(runtime);
   const pair = await fetch(`${runtime.baseUrl}/v1/pair`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code: runtime.getPairingCode() }) }).then(response => response.json());
   const request = async (pathname, { method = "GET", body } = {}) => {
@@ -49,7 +51,7 @@ async function start() {
 
 describe("content library HTTP routes", () => {
   it("rebuilds from records, saves mixed-platform content, and manages topics", async () => {
-    const { runtime, request } = await start();
+    const { runtime, request } = await start(["bilibili", "xiaohongshu"]);
     const initial = await request("/v1/library?platform=douyin&limit=40");
     expect(initial.status).toBe(200);
     expect(initial.body).toMatchObject({ total: 1, items: [{ key: "douyin:100", platform: "douyin", title: "运镜教程" }] });

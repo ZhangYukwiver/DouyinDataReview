@@ -13,20 +13,10 @@ import {
 } from "react-native";
 import { CircleCheck, ExternalLink, LockKeyhole, QrCode, X } from "lucide-react-native";
 import type { ExploreConnection } from "../../services/explorer";
-import {
-  cancelBilibiliJob,
-  getBilibiliStatus,
-  startBilibiliLogin,
-  type BilibiliJob,
-} from "../../services/bilibili";
-import {
-  cancelKuaishouLogin,
-  getKuaishouStatus,
-  importKuaishouSession,
-  startKuaishouLogin,
-  type KuaishouLoginJob,
-} from "../../services/kuaishou";
-import { getHeyboxJob, postHeybox, qrDataUrl, type HeyboxJob } from "../../services/heybox";
+import type { BilibiliJob } from "../../services/bilibili";
+import type { KuaishouLoginJob } from "../../services/kuaishou";
+import type { HeyboxJob } from "../../services/heybox";
+import { workspacePacks } from "../../platforms/workspacePacks";
 import type { CollectPlatform } from "../../services/platformCollect";
 import { BrowserConnectionPanel, type BrowserConnectionPanelProps } from "./BrowserConnectionPanel";
 import { SmallButton } from "./CreatorKit";
@@ -105,7 +95,7 @@ function normalizeKsJob(job: KuaishouLoginJob | null | undefined): UnifiedQrJob 
 }
 
 // 小黑盒扫完码会在同一个任务里接着读记录：读起来了就算登录好了
-function normalizeHeyboxJob(job: HeyboxJob | null | undefined): UnifiedQrJob | null {
+function normalizeHeyboxJob(job: HeyboxJob | null | undefined, qrDataUrl: (text: string) => string): UnifiedQrJob | null {
   if (!job || job.type !== "login") return null;
   return {
     id: job.id,
@@ -185,17 +175,20 @@ export function PlatformQrLoginPanel({
     let isNowLoggedIn: boolean;
     let name: string | null = null;
     if (platform === "bilibili") {
-      const status = await getBilibiliStatus(connection, accountId);
+      const { api } = await workspacePacks.bilibili();
+      const status = await api.getBilibiliStatus(connection, accountId);
       nextJob = normalizeBiliJob(status.job);
       isNowLoggedIn = status.account?.isLogin === true;
       name = status.account?.uname ?? null;
     } else if (platform === "kuaishou") {
-      const status = await getKuaishouStatus(connection, accountId);
+      const { api } = await workspacePacks.kuaishou();
+      const status = await api.getKuaishouStatus(connection, accountId);
       nextJob = normalizeKsJob(status.job);
       isNowLoggedIn = status.loggedIn === true;
       name = status.nickname ?? status.uid ?? null;
     } else {
-      nextJob = normalizeHeyboxJob((await getHeyboxJob(connection)).job);
+      const { api } = await workspacePacks.heybox();
+      nextJob = normalizeHeyboxJob((await api.getHeyboxJob(connection)).job, api.qrDataUrl);
       isNowLoggedIn = nextJob?.state === "done" || loggedIn;
       name = accountName;
     }
@@ -217,18 +210,21 @@ export function PlatformQrLoginPanel({
     notifiedSuccessRef.current = false;
     try {
       if (platform === "bilibili") {
-        const res = await startBilibiliLogin(connection, accountId, { interactive, replace });
+        const { api } = await workspacePacks.bilibili();
+        const res = await api.startBilibiliLogin(connection, accountId, { interactive, replace });
         if (!mountedRef.current) return;
         ownJobRef.current = true;
         setJob(normalizeBiliJob(res.job));
       } else if (platform === "heybox") {
-        if (replace) await postHeybox(connection, "cancel");
-        const res = await postHeybox(connection, "login");
+        const { api } = await workspacePacks.heybox();
+        if (replace) await api.postHeybox(connection, "cancel");
+        const res = await api.postHeybox(connection, "login");
         if (!mountedRef.current) return;
         ownJobRef.current = true;
-        setJob(normalizeHeyboxJob(res.job));
+        setJob(normalizeHeyboxJob(res.job, api.qrDataUrl));
       } else {
-        const res = await startKuaishouLogin(connection, accountId, {
+        const { api } = await workspacePacks.kuaishou();
+        const res = await api.startKuaishouLogin(connection, accountId, {
           interactive,
           replace,
           fresh: remoteLoggedIn || replace,
@@ -249,11 +245,14 @@ export function PlatformQrLoginPanel({
     const current = activeJobRef.current;
     try {
       if (platform === "bilibili") {
-        await cancelBilibiliJob(connection, accountId, current?.id);
+        const { api } = await workspacePacks.bilibili();
+        await api.cancelBilibiliJob(connection, accountId, current?.id);
       } else if (platform === "heybox") {
-        await postHeybox(connection, "cancel");
+        const { api } = await workspacePacks.heybox();
+        await api.postHeybox(connection, "cancel");
       } else {
-        await cancelKuaishouLogin(connection, accountId, current?.id);
+        const { api } = await workspacePacks.kuaishou();
+        await api.cancelKuaishouLogin(connection, accountId, current?.id);
       }
     } catch {
       // 取消时忽略瞬时错误
@@ -300,7 +299,8 @@ export function PlatformQrLoginPanel({
       if (isJobActive(activeJobRef.current)) {
         await cancelLogin();
       }
-      const account = await importKuaishouSession(connection, accountId, cookieInput.trim(), cookieVerify);
+      const { api } = await workspacePacks.kuaishou();
+      const account = await api.importKuaishouSession(connection, accountId, cookieInput.trim(), cookieVerify);
       if (!mountedRef.current) return;
       setCookieInput("");
       setCookieOpen(false);

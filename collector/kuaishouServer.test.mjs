@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { startCollectorServer } from "./server.mjs";
+import { installedPlatformPacks } from "./fixtures/installedPlatformPacks.mjs";
 
 const cleanups = [];
 afterEach(async () => {
@@ -83,6 +84,7 @@ describe("collector server Kuaishou multi-platform integration", () => {
       dataDirectory,
       desktopSupported: false,
       browserSources: [],
+      platformPackOptions: await installedPlatformPacks(dataDirectory, "kuaishou"),
       kuaishouOptions: {
         requestFactory: mockRequestFactory,
         fetchImpl: async () => new Response(Buffer.from("fake-mp4-bytes"), { status: 200, headers: { "content-type": "video/mp4", "content-length": "14" } }),
@@ -236,6 +238,7 @@ describe("collector server Kuaishou multi-platform integration", () => {
       dataDirectory,
       desktopSupported: false,
       browserSources: [],
+      platformPackOptions: await installedPlatformPacks(dataDirectory, "kuaishou"),
       kuaishouOptions: {
         openLoginContext: async () => fakeContext,
       },

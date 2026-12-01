@@ -47,7 +47,7 @@ function send(response, statusCode, headers, body, headOnly) {
   response.end(headOnly ? undefined : body);
 }
 
-export async function startStaticServer({ rootDirectory, host = "127.0.0.1", port = 0 }) {
+export async function startStaticServer({ rootDirectory, host = "127.0.0.1", port = 0, platformPackAsset }) {
   const absoluteRoot = path.resolve(rootDirectory);
   const indexPath = path.join(absoluteRoot, "index.html");
   const indexBody = await readFile(indexPath);
@@ -67,6 +67,11 @@ export async function startStaticServer({ rootDirectory, host = "127.0.0.1", por
       return;
     }
 
+    if (/^\/_expo\/static\/js\/web\/(?:bilibili|kuaishou|heybox)Pack-[a-f0-9]+\.js$/u.test(pathname) && platformPackAsset) {
+      const body = platformPackAsset(pathname.slice(1));
+      send(response, body ? 200 : 404, { "Cache-Control": "no-store", "Content-Type": CONTENT_TYPES.get(".js") }, body ?? Buffer.alloc(0), headOnly);
+      return;
+    }
     let assetPath;
     try {
       assetPath = resolveAssetPath(absoluteRoot, pathname);
