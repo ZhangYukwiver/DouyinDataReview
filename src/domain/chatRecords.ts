@@ -17,6 +17,8 @@ export interface ChatShare {
   author: string | null;
   coverUrl: string | null;
   url: string | null;
+  /** 作者头像（抖音分享卡左下角那个），旧快照没有 */
+  authorAvatarUrl?: string | null;
 }
 
 /** A video comment forwarded into a conversation; its author is not the sender. */

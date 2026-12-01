@@ -90,6 +90,20 @@ describe("collector accounts", () => {
       expect(transcribe).toHaveBeenCalledWith({ messageId: "123" }, { signal: expect.any(AbortSignal) });
     } finally { transcribe.mockRestore(); }
   });
+  it("serves a decrypted chat voice to the workspace and keeps the account check", async () => {
+    const audio = vi.spyOn(DouyinCollector.prototype, "chatVoiceAudio").mockResolvedValue(Buffer.from("\0\0\0\x18ftypM4A "));
+    try {
+      const { runtime, headers } = await startPaired("voice-audio-route-");
+      const body = JSON.stringify({ messageId: "123", conversationId: "0:1:1:2", sentAt: "2026-11-07T10:50:29.852Z" });
+      const wrong = await fetch(`${runtime.baseUrl}/v1/chat/voice/audio?account=another-account`, { method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body });
+      expect(wrong.status).toBe(409); expect(audio).not.toHaveBeenCalled();
+      const response = await fetch(`${runtime.baseUrl}/v1/chat/voice/audio`, { method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body });
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-type")).toBe("audio/mp4");
+      expect(Buffer.from(await response.arrayBuffer()).subarray(4, 8).toString()).toBe("ftyp");
+      expect(audio).toHaveBeenCalledWith(JSON.parse(body), { signal: expect.any(AbortSignal) });
+    } finally { audio.mockRestore(); }
+  });
   it("keeps each account's login and records apart and switches without deleting anything", async () => {
     const { dataDirectory, runtime, call, headers } = await startPaired("accounts-switch-", async (directory) => {
       await writeSyntheticRecords(directory);

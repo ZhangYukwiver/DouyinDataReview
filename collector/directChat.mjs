@@ -175,8 +175,9 @@ export class DirectChatClient {
     return refreshed;
   }
   /** before：调用方自己拿着的游标（上一页回的 cursor），按它翻、不动这里记的翻页位置；不给就按 older 走这里记的位置 */
-  async messages({ conversationId, older = false, before = null }, { signal } = {}) {
-    let conversation = this.conversations.get(conversationId);
+  // known：会话目录里没有时（没在接收、只拿一页找某条消息）由调用方给出 { type, shortId }
+  async messages({ conversationId, older = false, before = null, known = null }, { signal } = {}) {
+    let conversation = this.conversations.get(conversationId) ?? known;
     if (!conversation) throw new ChatSendError("conversation_unavailable", "当前账号找不到这个会话。", 410);
     if (before !== null && !/^\d{1,30}$/u.test(String(before))) throw new ChatSendError("invalid_request", "翻页位置无效，请重新打开会话。", 400);
     const previous = this.messagePages.get(conversationId);

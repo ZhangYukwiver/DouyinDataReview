@@ -48,7 +48,7 @@ import { readDouyinFolders } from "./douyinFolders.mjs";
 import { DirectApiClient, loadDirectSession, saveDirectSession, sameDirectSession, needsDirectSessionRefresh } from "./directApi.mjs";
 import { readDirectCredentialMaterial, initializeDirectCredentialMaterial, completeDirectCredentialExport, requireDirectCredentials } from "./directCredentials.mjs";
 import { DirectChatClient } from "./directChat.mjs";
-import { transcribeVoiceMessages, VOICE_BATCH_SIZE } from "./chatVoice.mjs";
+import { fetchVoiceAudio, transcribeVoiceMessages, VOICE_BATCH_SIZE } from "./chatVoice.mjs";
 import { BrowserConnectionError } from "./browserConnection.mjs";
 import { writeDesktopTemplate } from "./desktopClient.mjs";
 import { readDesktopSecurity } from "./desktopSecurity.mjs";
@@ -1563,10 +1563,47 @@ export class DouyinCollector {
 
   async transcribeChatVoice(input, options) {
     if (typeof input?.messageId !== "string") throw new ChatSendError("invalid_request", "语音消息标识无效。", 400);
-    const [result] = await this.transcribeChatVoices([input.messageId], options);
+    let [result] = await this.transcribeChatVoices([input.messageId], options);
+    // 群里的语音不存本机：工作台带上会话和时间，回抖音那一页拿转写资料
+    if (result.error === "voice_not_found" && input.conversationId) {
+      const voice = await this.resolveChatVoice(input, options);
+      [result] = await transcribeVoiceMessages(await this.ensureDirectApi(options), [voice], options);
+      if (result.text) Object.assign(voice, { text: result.text, voiceTranscription: { status: "done" } });
+    }
     if (result.error === "voice_not_found") throw new ChatSendError(result.error, result.message, 404);
     if (result.error) throw new DirectHistoryError(result.error, result.message);
     return result;
+  }
+
+  // 语音：本机的好友语音，或者群里现读到的（工作台给会话和发送时间）。旧快照没存音频地址、地址过期了，
+  // 就按发送时间回抖音拿那一页，找到同一条消息换上新的资料（好友语音随下一次存盘写进文件）
+  async resolveChatVoice({ messageId, conversationId, sentAt } = {}, { signal, refresh = false } = {}) {
+    this.assertReadPermission("chat");
+    if (typeof messageId !== "string" || !/^\d{1,30}$/u.test(messageId)) throw new ChatSendError("invalid_request", "语音消息标识无效。", 400);
+    const local = this.snapshot.chatMessages.find(item => item.id === messageId && item.type === "voice" && item.conversationType !== "group");
+    if (local?.voiceResource?.urls && !refresh) return local;
+    const id = local?.conversationId ?? conversationId, time = Date.parse(local?.sentAt ?? sentAt ?? "");
+    if (typeof id !== "string" || !Number.isFinite(time)) throw new ChatSendError("voice_not_found", "本地没有这条语音，请重新读取聊天记录。", 404);
+    const api = await this.ensureDirectApi({ security: true, signal });
+    const client = api.chatClient ||= new DirectChatClient(api);
+    const shortId = local?.voiceResource?.conversationShortId;
+    const known = client.conversations.get(id) ?? (shortId && /^0:1:/u.test(id) ? { id, type: 1, shortId } : null);
+    if (!known) throw new ChatSendError("not_receiving", "先开始接收消息，才能听群里的语音。");
+    const page = await client.messages({ conversationId: id, before: String(BigInt(time + 1) * 1000n), known }, { signal });
+    const fresh = page.messages.find(item => item.id === messageId && item.type === "voice" && item.voiceResource);
+    if (!fresh) throw new ChatSendError("voice_not_found", "抖音那边找不到这条语音了。", 404);
+    if (local) Object.assign(local, { voiceResource: fresh.voiceResource, callDurationSeconds: local.callDurationSeconds ?? fresh.callDurationSeconds ?? null });
+    return local ?? fresh;
+  }
+
+  async chatVoiceAudio(input, { signal } = {}) {
+    const voice = await this.resolveChatVoice(input, { signal });
+    try { return await fetchVoiceAudio(voice.voiceResource, { signal }); }
+    catch (error) {
+      if (error?.code !== "voice_audio_unavailable") throw error;
+      // 存着的地址过期了：拿一次新的再试
+      return fetchVoiceAudio((await this.resolveChatVoice(input, { signal, refresh: true })).voiceResource, { signal });
+    }
   }
 
   async readChatStreaks() {
