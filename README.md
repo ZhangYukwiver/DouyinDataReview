@@ -16,11 +16,9 @@
   </p>
 </div>
 
-<table>
-  <tr><td><img src="docs/screenshots/feed-filter-trace.jpg" alt="推荐流控制 · 词条与处置记录" width="400"/></td><td><img src="docs/screenshots/video-notes-trace.jpg" alt="视频解析 · 带配图的学习笔记" width="400"/></td></tr>
-</table>
+https://github.com/user-attachments/assets/3a5e2b0d-e89e-4a29-b88a-65c8876a2385
 
-<p align="center"><sub>推荐流控制、把视频解析成学习笔记。笔记由作者自己的讲解片解析而来，词条和处置记录是示例数据。</sub></p>
+<p align="center"><sub>多平台版宣传片：跨平台内容库、推荐流控制、解析与知识库，以及刷视频、聊天、报告等功能。画面是合成演示，不含真实数据。</sub></p>
 
 <p align="center"><a href="https://github.com/ZhangYukwiver/DouyinDataReview/releases/latest">下载桌面版</a> · <a href="https://zhangyukwiver.github.io/DouyinDataReview/">国内下载（加速线路）</a> · <a href="https://zhangyukwiver.github.io/DouyinDataReview/app/">在线体验</a> · <a href="https://zhangyukwiver.github.io/DouyinDataReview/#demo">在线看示例报告</a> · <a href="#面向开发者">从源码运行</a> · <a href="https://github.com/ZhangYukwiver/DouyinDataReview/stargazers">觉得有用就 Star</a></p>
 
@@ -49,16 +47,6 @@ WorkBuddy 接入需要安装并打开桌面版、保持账号已登录。应用�
 ## 年度回顾
 
 在「设置 → 界面风格」选一种，点「打开报告」：内容年志（默认）是十章夜色长卷，海报是墨黑配信号橙的展览海报。报告只用本机已存的记录，不补造缺失数据，也不接外部 AI。
-
-https://github.com/user-attachments/assets/3a5e2b0d-e89e-4a29-b88a-65c8876a2385
-
-<p align="center"><sub>多平台版宣传片：跨平台内容库、推荐流控制、解析与知识库，以及刷视频、聊天、报告等功能。画面是合成演示，不含真实数据。</sub></p>
-
-<table>
-  <tr><td><img src="docs/screenshots/story-entry.jpg" alt="内容年志 · 入口卡" width="400"/></td><td><img src="docs/screenshots/trace-arrive.jpg" alt="内容年志 · 抵达" width="400"/></td></tr>
-  <tr><td><img src="docs/screenshots/trace-time.jpg" alt="内容年志 · 二十四小时的天色" width="400"/></td><td><img src="docs/screenshots/trace-kept.jpg" alt="内容年志 · 三张叠在一起的卡" width="400"/></td></tr>
-  <tr><td><img src="docs/screenshots/trace-taste.jpg" alt="内容年志 · 被光照到的名字" width="400"/></td><td><img src="docs/screenshots/trace-sign.jpg" alt="内容年志 · 落款" width="400"/></td></tr>
-</table>
 
 <details>
 <summary>工作台截图：账号与采集、持续报告、内容库、聊天、创作者中心（点击展开）</summary>
