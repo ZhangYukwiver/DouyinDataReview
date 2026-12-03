@@ -59,7 +59,7 @@
     "react-native-web": "^0.21.2",
     "react-native-webview": "13.16.1",
     "toqr": "0.1.1",
-    "ws": "^8.22.0"
+    "ws": "^8.23.1"
   },
   "devDependencies": {
     "@types/matter-js": "^0.20.2",
