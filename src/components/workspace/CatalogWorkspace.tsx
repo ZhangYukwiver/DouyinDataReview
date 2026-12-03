@@ -210,7 +210,8 @@ export function CatalogWorkspace({ page, connection, accounts, onConnect, onOpen
       <View style={kit.row}><SmallButton label="返回列表" onPress={() => { setSelected(""); setActionError(""); }} /></View>
       {item ? <Panel title={item.title || "未命名内容"} subtitle={platformLabels[item.platform]}>
         <Text style={kit.muted}>{[item.author, ...item.sourceAccounts.map(a => {
-          const account = accounts?.[item.platform]?.accounts.find(v => v.id === a.accountId);
+          // 小红书没有账号目录了，旧笔记就用存下来的账号名
+          const account = item.platform === "xiaohongshu" ? undefined : accounts?.[item.platform]?.accounts.find(v => v.id === a.accountId);
           return account ? accountLabel(account) : a.accountName;
         })].filter(Boolean).join(" · ")}</Text>
         {item.platform === "kuaishou" && item.publishedAt && <Text style={kit.muted}>

@@ -1,6 +1,5 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
-import { Clock, X } from "lucide-react-native";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
 import { isDesktopApp } from "../../desktopRuntime";
 import { getBrowserLoginSources, type BrowserLoginSource } from "../../services/localCollector";
 import { readUsageSessions, startUsageBrowser, stopUsageBrowser, usageDurationLabel, usageSourceLabels,
@@ -11,21 +10,8 @@ const reasons: Record<UsageEndReason, string> = { closed: "已关闭", hidden: "
   stopped: "停止记录", disconnected: "连接中断 · 最后确认时间", interrupted: "异常结束 · 最后确认时间" };
 const externalBrowser = (source: BrowserLoginSource): source is BrowserLoginSource & { id: Exclude<UsageSource, "app"> } => ["chrome", "edge", "comet"].includes(source.id);
 
-export function UsageSessionsButton({ connection, compact = false, privacy = false }: { connection: UsageConnection | null; compact?: boolean; privacy?: boolean }) {
-  const [visible, setVisible] = useState(false);
-  return <>
-    <Pressable accessibilityRole="button" accessibilityLabel="使用记录" testID="usage-sessions-open" disabled={!connection}
-      onPress={() => setVisible(true)} style={[styles.open, !connection && styles.disabled]}>
-      <Clock color={color.textSecondary} size={19} />
-      {!compact ? <Text style={styles.buttonText}>使用记录</Text> : null}
-    </Pressable>
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={() => setVisible(false)}>
-      {visible && connection ? <UsageSessionsPanel connection={connection} privacy={privacy} onClose={() => setVisible(false)} /> : null}
-    </Modal>
-  </>;
-}
-
-export function UsageSessionsPanel({ connection, privacy = false, onClose }: { connection: UsageConnection; privacy?: boolean; onClose: () => void }) {
+/** 设置 › 使用记录：今日时长、软件窗口和浏览器网页两个来源、每一段。 */
+export function UsageSessionsPanel({ connection, privacy = false }: { connection: UsageConnection; privacy?: boolean }) {
   const [snapshot, setSnapshot] = useState<UsageSnapshot | null>(null);
   const [sources, setSources] = useState<BrowserLoginSource[]>([]);
   const [selected, setSelected] = useState<Exclude<UsageSource, "app">>("chrome");
@@ -67,13 +53,8 @@ export function UsageSessionsPanel({ connection, privacy = false, onClose }: { c
   const connecting = busy || snapshot?.browser.state === "connecting";
   const dateLabel = (time: number) => privacy ? "已隐藏" : new Date(time).toLocaleString("zh-CN", { hour12: false });
 
-  return <View style={styles.overlay}>
-    <View style={styles.dialog} testID="usage-sessions-panel">
-      <View style={styles.header}>
-        <View style={styles.flex}><Text style={styles.title}>使用记录</Text><Text style={styles.muted}>记录这台电脑每次使用的开始、结束和时长</Text></View>
-        <Pressable accessibilityRole="button" accessibilityLabel="关闭使用记录" onPress={onClose} style={styles.close}><X color={color.textSecondary} size={22} /></Pressable>
-      </View>
-      <ScrollView style={styles.scroll} contentContainerStyle={styles.body}>
+  return <View style={styles.body} testID="usage-sessions-panel">
+      <Text style={styles.muted}>记录这台电脑每次使用软件和抖音网页的开始、结束和时长，只存在本机。</Text>
         <View style={styles.summary}>
           <Text style={styles.muted}>今日记录时长</Text><Text style={styles.total}>{snapshot ? usageDurationLabel(snapshot.today.durationMs) : "—"}</Text>
           <Text style={styles.muted}>重叠时段只计一次 · {snapshot?.today.count ?? 0} 段</Text>
@@ -100,7 +81,7 @@ export function UsageSessionsPanel({ connection, privacy = false, onClose }: { c
               <Text style={styles.actionText}>{recording || connecting ? "停止记录" : "开始记录"}</Text>
             </Pressable>
           </View>
-          <Text style={styles.muted}>每次重新连接需在浏览器允许调试连接。可在「设置 → 读取」开启自动请求。</Text>
+          <Text style={styles.muted}>每次重新连接需在浏览器允许调试连接。下面的「自动连接」能让它自己去请求。</Text>
           <Text style={styles.muted}>完全退出采集程序后停止记录；手动停止后，本次浏览器运行期间不再自动请求。</Text>
           <Text style={styles.muted}>连接前已经打开的页面，从连接时刻开始计时。</Text>
         </View>
@@ -116,19 +97,12 @@ export function UsageSessionsPanel({ connection, privacy = false, onClose }: { c
           <Pressable accessibilityRole="button" disabled={offset === 0} onPress={() => setOffset(Math.max(0, offset - 50))} style={[styles.choice, offset === 0 && styles.disabled]}><Text style={styles.buttonText}>较新记录</Text></Pressable>
           <Pressable accessibilityRole="button" disabled={!snapshot.hasMore} onPress={() => setOffset(offset + 50)} style={[styles.choice, !snapshot.hasMore && styles.disabled]}><Text style={styles.buttonText}>更早记录</Text></Pressable>
         </View> : null}
-      </ScrollView>
-    </View>
   </View>;
 }
 
 const styles = StyleSheet.create({
-  open: { flexDirection: "row", alignItems: "center", gap: 7, minHeight: 38, paddingHorizontal: 10, borderRadius: 8, borderWidth: 1, borderColor: color.borderSoft },
   disabled: { opacity: 0.45 }, buttonText: { color: color.textSecondary, fontSize: 13 },
-  overlay: { flex: 1, backgroundColor: color.scrim, alignItems: "center", justifyContent: "center", padding: 20 },
-  dialog: { width: "100%", maxWidth: 740, maxHeight: "92%", backgroundColor: color.surface, borderRadius: 18, borderWidth: 1, borderColor: color.borderSoft, overflow: "hidden" },
-  header: { flexDirection: "row", alignItems: "center", gap: 16, padding: 22, borderBottomWidth: 1, borderColor: color.borderSoft },
-  title: { color: color.text, fontSize: 22, fontWeight: "700", marginBottom: 5 }, flex: { flex: 1 }, close: { padding: 8 },
-  scroll: { width: "100%", minWidth: 0 }, body: { width: "100%", minWidth: 0, padding: 22, gap: 18 },
+  body: { width: "100%", minWidth: 0, gap: 18, paddingTop: 4 },
   muted: { color: color.textMuted, fontSize: 12, lineHeight: 19, flexShrink: 1, maxWidth: "100%" },
   summary: { backgroundColor: color.surfaceMuted, padding: 18, borderRadius: 12, gap: 5 }, total: { color: color.text, fontSize: 30, fontWeight: "700" },
   section: { gap: 10, width: "100%", minWidth: 0 }, row: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" },

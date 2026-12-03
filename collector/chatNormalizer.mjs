@@ -1,4 +1,6 @@
 import { normalizeVoiceResource, VOICE_MESSAGE_TYPES } from "./chatVoice.mjs";
+import { chatCoverUrl, chatShareFields, isVideoAddress } from "./chatShare.mjs";
+import { normalizeMediaType } from "./normalizer.mjs";
 
 const SUPPORTED_HOSTS = new Set(["imapi.douyin.com", "imapi.snssdk.com"]);
 const SUPPORTED_PATHS = new Set([
@@ -94,7 +96,8 @@ export function isSyntheticChatPlaceholder(value) {
  * share card needs at least one piece of share-specific metadata.
  */
 export function hasChatShareEvidence(value) {
-  return isObject(value) && Boolean(cleanString(value.author) || cleanString(value.coverUrl) || cleanString(value.url));
+  return isObject(value) && Boolean(["video", "photo", "profile", "unavailable"].includes(value.kind)
+    || cleanString(value.author) || cleanString(value.coverUrl) || cleanString(value.url));
 }
 
 function normalizeConversationKind(value) {
@@ -602,65 +605,66 @@ function parseNoticeText(code, content) {
   return code === 1 && Number(content.aweType) === 113 ? cleanString(content.tips) ?? "有人在聊天中截屏了" : null;
 }
 
-function parseShare(content) {
+function parseShare(content, declared = false) {
   if (!isObject(content)) return null;
-  const source = isObject(content.share) ? content.share
-    : isObject(content.share_info) ? content.share_info
-      : isObject(content.shareInfo) ? content.shareInfo
-        : isObject(content.video) ? content.video
-          : isObject(content.item) ? content.item
-            : isObject(content.link) ? content.link
-              : isObject(content.related_share_video) ? content.related_share_video
-              : (content.content_title || content.aweme_title || content.cover_url || content.coverUrl || content.share_url || content.shareUrl || content.url || content.link || content.itemId || content.item_id || content.aweme_id || content.author_name || content.content_name || content.author)
-                ? content
-                : null;
-  if (!source) return null;
-  const coverValue = source.coverUrl ?? source.cover_url ?? source.cover ?? source.image_url ?? source.thumb_url
-    ?? content.coverUrl ?? content.cover_url ?? content.cover;
-  const coverUrl = normalizeImageUrl(coverValue)
-    ?? (isObject(coverValue) ? normalizeImageUrl(
-      coverValue.url_list?.[0] ?? coverValue.origin_url_list?.[0] ?? coverValue.large_url_list?.[0],
-    ) : null);
-  const sourceAuthor = isObject(source.author) ? source.author : null;
+  const envelope = [content.share, content.share_info, content.shareInfo].find(isObject);
+  const itemIdAtRoot = firstString(content.itemId, content.item_id, content.aweme_id);
+  const source = envelope ?? [content.aweme_info, content.aweme_detail, content.item, content.link, content.related_share_video].find(isObject)
+    ?? (itemIdAtRoot ? content : isObject(content.video) ? content.video : content);
+  if (source === content && !declared && !itemIdAtRoot && !content.user_card && !content.share_user
+    && ![content.content_title, content.aweme_title, content.cover_url, content.coverUrl, content.share_url, content.shareUrl,
+      content.url, content.link, content.author_name, content.content_name, content.author].some(Boolean)) return null;
+  const declaredKind = declared || envelope ? source.kind : undefined;
+  const profile = declaredKind === "profile" ? source : source.user_card ?? source.share_user ?? content.user_card ?? content.share_user;
+  if (isObject(profile) && (declaredKind === "profile" || (firstString(profile.uid, profile.sec_uid) && cleanString(profile.nickname)))) {
+    const followers = profile.follower_count;
+    const subtitle = firstString(profile.subtitle) ?? (Number.isSafeInteger(followers) && followers >= 0 ? `粉丝 ${followers}` : null);
+    const buttonText = firstString(profile.buttonText, profile.button_text) ?? (profile.follow_status === 0 ? "关注"
+      : profile.follow_status === 1 || profile.follow_status === 2 ? "已关注" : null);
+    return { kind: "profile", title: firstString(profile.title, profile.nickname), author: null, coverUrl: null,
+      url: normalizeDouyinUrl(profile.url ?? profile.share_url), authorAvatarUrl: imageUrlFromValue([profile.authorAvatarUrl, profile.avatar_thumb, profile.avatar_medium, profile.avatar_larger]),
+      ...chatShareFields({ kind: "profile", subtitle, buttonText }, cleanString) };
+  }
+  const item = source.aweme_info ?? source.aweme_detail ?? source;
+  const itemId = firstString(item.itemId, item.item_id, item.aweme_id, content.itemId, content.item_id, content.aweme_id);
+  const photos = [item.images, item.image_list, item.imageList].find(images => Array.isArray(images) && images.length);
+  const mediaType = itemId ? normalizeMediaType(item) : null;
+  const deleted = mediaType === "video" && (item.status?.is_delete === true || item.status?.is_delete === 1);
+  const kind = deleted ? "unavailable" : declaredKind ?? (mediaType === "image" ? "photo" : mediaType === "video" ? "video" : undefined);
+  const coverUrl = chatCoverUrl([source.coverUrl, source.cover_url, source.cover, item.video?.cover, item.video?.origin_cover,
+    photos, item.video?.dynamic_cover, item.cover, source.image_url, source.thumb_url, content.coverUrl, content.cover_url, content.cover,
+    content.poster], normalizeImageUrl, content.mediaUrl);
+  const sourceAuthor = isObject(item.author) ? item.author : null;
+  const authorAvatar = imageUrlFromValue([source.authorAvatarUrl, content.content_thumb, sourceAuthor?.avatar_thumb]);
   const share = {
-    title: firstString(source.title, source.content_title, source.aweme_title, source.description, source.desc, source.text, source.push_detail, content.content_title, content.aweme_title, content.title, content.description),
+    title: deleted ? null : firstString(source.title, source.content_title, source.aweme_title, source.description, item.desc, source.text, source.push_detail, content.content_title, content.aweme_title, content.title, content.description),
     author: firstString(source.author_name, source.content_name, source.nickname, source.owner_name, source.display_name, typeof source.author === "string" ? source.author : null, sourceAuthor?.nickname, content.content_name, content.author_name, content.author?.nickname, typeof content.author === "string" ? content.author : null),
     coverUrl,
     // 抖音分享卡左下角的作者小头像
-    ...(normalizeImageUrl(content.content_thumb?.url_list?.[0]) ? { authorAvatarUrl: normalizeImageUrl(content.content_thumb.url_list[0]) } : {}),
+    ...(authorAvatar ? { authorAvatarUrl: authorAvatar } : {}),
     url: normalizeDouyinUrl(source.url ?? source.share_url ?? source.shareUrl ?? source.link ?? content.url ?? content.share_url ?? content.shareUrl)
-      ?? (firstString(source.itemId, source.item_id, content.itemId, content.item_id, content.aweme_id)
-        ? `https://www.douyin.com/video/${encodeURIComponent(firstString(source.itemId, source.item_id, content.itemId, content.item_id, content.aweme_id))}`
-        : null),
+      ?? (itemId ? `https://www.douyin.com/video/${encodeURIComponent(itemId)}` : null),
+    ...chatShareFields({ ...source, kind, location: source.location ?? item.poi_info?.poi_name ?? content.poi_info?.poi_name ?? content.poi_name,
+      multiImage: source.multiImage ?? (Array.isArray(photos) ? photos.length > 1 : undefined) }, cleanString),
   };
   return hasChatShareEvidence(share) ? share : null;
 }
 
-function parseMediaUrlFromContent(content) {
+function parseMediaUrlFromContent(content, type) {
   if (!isObject(content)) return null;
-  const candidate = [
-    content.mediaUrl,
-    content.media_url,
+  const media = [content.mediaUrl, content.media_url, content.url];
+  const resource = type === "video" ? null : content.resource_url;
+  return chatCoverUrl([
+    type === "image" || type === "sticker" ? media : null,
     content.imageUrl,
     content.image_url,
     content.stickerUrl,
     content.sticker_url,
-    content.url,
-    isObject(content.image) ? content.image.url : null,
-    isObject(content.sticker) ? content.sticker.url : null,
-    isObject(content.cover) ? content.cover.url : null,
-    isObject(content.url) ? content.url.url_list?.[0] : null,
-    isObject(content.resource_url) ? content.resource_url.large_url_list?.[0] : null,
-    isObject(content.resource_url) ? content.resource_url.origin_url_list?.[0] : null,
-    isObject(content.resource_url) ? content.resource_url.medium_url_list?.[0] : null,
-    isObject(content.resource_url) ? content.resource_url.thumb_url_list?.[0] : null,
-    isObject(content.resource_url) ? content.resource_url.url_list?.[0] : null,
-    isObject(content.poster) ? content.poster.origin_url_list?.[0] : null,
-    content.stickers?.[0]?.static_url?.url_list?.[0],
-    content.joker_stickers?.[0]?.static_url?.url_list?.[0],
-  ].find((value) => normalizeImageUrl(value));
-  return normalizeImageUrl(candidate)
-    ?? (isObject(candidate) ? normalizeImageUrl(candidate.url_list?.[0] ?? candidate.origin_url_list?.[0]) : null);
+    content.image, content.sticker, content.cover,
+    content.posterUrl, content.poster, content.video?.cover, content.video?.origin_cover, content.video?.dynamic_cover,
+    resource?.large_url_list, resource?.origin_url_list, resource?.medium_url_list, resource?.thumb_url_list, resource?.url_list,
+    content.stickers?.[0]?.static_url, content.joker_stickers?.[0]?.static_url,
+  ], normalizeImageUrl, media);
 }
 
 // Douyin PC IM identifies SHARE_COMMENT by message type 105. Its payload
@@ -706,7 +710,8 @@ function parseMessageType(typeCode, content) {
   if (codeKind && codeKind !== "system" && cleanString(content.aweType, 50) !== "193") return codeKind;
   if (isCallContent(typeCode, content)) return "call";
   if (codeKind) return codeKind;
-  const parsedShare = parseShare(content);
+  const declaredShare = explicit === "share" || SHARE_TYPES.has(Number(explicit)) || SHARE_TYPES.has(Number(content.aweType ?? content.awe_type));
+  const parsedShare = parseShare(content, declaredShare);
   // String message kinds are authoritative.  Inspecting the content shape
   // first would let an incidental `video`/`poster` property turn an ordinary
   // text payload into a media message.
@@ -720,7 +725,7 @@ function parseMessageType(typeCode, content) {
   if (contentNumeric === 10900) return "voice";
   if (STICKER_TYPES.has(contentNumeric) || content.sticker || content.sticker_url || content.stickerUrl || content.stickers || content.joker_stickers) return "sticker";
   if (IMAGE_TYPES.has(contentNumeric)) return "image";
-  if (SHARE_TYPES.has(contentNumeric) && parsedShare) return "share";
+  if (declaredShare && parsedShare) return "share";
   if (contentNumeric !== null && contentNumeric >= 100_000) return "system";
   // A nested `video`/`poster` payload is the protocol's media-message shape;
   // do not reinterpret it as a share merely because it also has a title.
@@ -728,7 +733,6 @@ function parseMessageType(typeCode, content) {
   if (content.resource_url && content.duration) return "voice";
   if (STICKER_TYPES.has(numeric)) return "sticker";
   if (IMAGE_TYPES.has(numeric)) return "image";
-  if (SHARE_TYPES.has(numeric) && parsedShare) return "share";
   if (numeric !== null && numeric >= 100_000) return "system";
   if (parsedShare) return "share";
   if (parseMediaUrlFromContent(content)) return content.type === "sticker" ? "sticker" : "image";
@@ -866,8 +870,8 @@ function parseMessageObject(value, fallbackConversationId = null, fallbackConver
   }
   const comment = type === "comment" ? parseComment(contentForClassification) : null;
   const share = type === "comment" ? parseCommentVideo(contentForClassification)
-    : type === "share" ? parseShare(contentForClassification) : null;
-  const mediaUrl = parseMediaUrlFromContent(contentForClassification);
+    : type === "share" ? parseShare(contentForClassification, true) : null;
+  const mediaUrl = parseMediaUrlFromContent(contentForClassification, type);
   const messageText = comment ? comment.text : parseNoticeText(Number(rawTypeCode), contentObject) ?? parseText(contentObject) ?? parseText(value);
   const duration = type === "call"
     ? parseCallDuration(contentForClassification) ?? parseCallDuration(value)
@@ -883,6 +887,12 @@ function parseMessageObject(value, fallbackConversationId = null, fallbackConver
   }
   if (text) message.text = text;
   if (mediaUrl) message.mediaUrl = mediaUrl;
+  if (type === "video") {
+    if (mediaUrl) message.posterUrl = mediaUrl;
+    const media = normalizeImageUrl(contentForClassification.mediaUrl ?? contentForClassification.media_url);
+    const playUrl = imageUrlFromValue(contentForClassification.video?.play_addr) ?? (media && isVideoAddress(new URL(media)) ? media : null);
+    if (playUrl) message.mediaUrl = playUrl;
+  }
   if (share) message.share = share;
   if (duration !== null) message.callDurationSeconds = duration;
   if (type === "call" && message.callDurationSeconds === null) {

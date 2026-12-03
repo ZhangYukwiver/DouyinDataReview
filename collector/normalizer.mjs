@@ -329,7 +329,7 @@ function normalizeProgress(item, durationSeconds) {
   return Object.keys(result).length > 0 ? result : null;
 }
 
-function normalizeMediaType(item) {
+export function normalizeMediaType(item) {
   if (item.is_live === true || item.media_type === "live" || item.mediaType === "live") return "live";
   if ([item.images, item.image_list, item.imageList].some(images => Array.isArray(images) && images.length)
     || item.media_type === "image" || item.mediaType === "image") return "image";

@@ -78,6 +78,7 @@ export function createContentLibraryRoutes({ library, refresh = async () => unde
           accountId: url.searchParams.get("accountId") || undefined,
           signal: url.searchParams.get("signal") || undefined,
           topicId: url.searchParams.get("topicId") || undefined,
+          contentType: url.searchParams.get("contentType") || undefined,
           query,
           offset: parseOffset(url.searchParams.get("offset")),
           limit: parseLimit(url.searchParams.get("limit")),

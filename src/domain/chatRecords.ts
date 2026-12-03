@@ -13,6 +13,11 @@ export type ChatMessageType =
 export type ChatConversationKind = "friend" | "group" | "unknown";
 
 export interface ChatShare {
+  kind?: "video" | "photo" | "profile" | "unavailable";
+  location?: string;
+  multiImage?: boolean;
+  subtitle?: string;
+  buttonText?: string;
   title: string | null;
   author: string | null;
   coverUrl: string | null;
@@ -45,6 +50,8 @@ export interface ChatMessage {
   type: ChatMessageType;
   text: string | null;
   mediaUrl: string | null;
+  /** 普通视频私信的封面，独立于可播放文件。 */
+  posterUrl?: string;
   share: ChatShare | null;
   /** Export-time transcription returned by Douyin; `text` holds the result. */
   voiceTranscription?: { status: "done" | "unavailable" | "failed"; reason?: string };
@@ -75,7 +82,7 @@ export interface ChatConversationSummary {
  * video card for an ordinary text message.
  */
 export function hasChatShareEvidence(share: ChatShare | null | undefined): boolean {
-  return Boolean(share?.author || share?.coverUrl || share?.url);
+  return Boolean(share?.kind || share?.author || share?.coverUrl || share?.url);
 }
 
 export function countChatMessages(messages: readonly ChatMessage[], conversations: readonly ChatConversationSummary[] = []): number {

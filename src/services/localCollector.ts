@@ -13,6 +13,7 @@ import { estimateWatchProgress } from "../domain/watchProgress";
 import type downloadQualities from "../../collector/downloadQualities.json";
 import downloadModes from "../../collector/downloadModes.json";
 import { hasChatShareEvidence, type ChatConversationKind, type ChatConversationSummary, type ChatMessage, type ChatMessageType, type ChatShare } from "../domain/chatRecords";
+import { chatCoverUrl, chatShareFields } from "../../collector/chatShare.mjs";
 
 export type CollectorState =
   | "idle"
@@ -495,13 +496,14 @@ function parseChatConversationKind(value: unknown): ChatConversationKind {
   return "unknown";
 }
 
-function parseChatShare(value: unknown): ChatShare | null {
+function parseChatShare(value: unknown, fallbackCover: unknown): ChatShare | null {
   if (!isObject(value)) return null;
   const share: ChatShare = {
     title: cleanRecordString(value.title),
     author: cleanRecordString(value.author),
-    coverUrl: parseImageUrl(value.coverUrl ?? value.cover),
+    coverUrl: chatCoverUrl([value.coverUrl, value.cover], parseImageUrl, fallbackCover),
     url: parseDouyinUrl(value.url),
+    ...chatShareFields(value, cleanRecordString),
   };
   const authorAvatarUrl = parseImageUrl(value.authorAvatarUrl);
   if (authorAvatarUrl) share.authorAvatarUrl = authorAvatarUrl;
@@ -530,7 +532,7 @@ function parseChatMessage(value: unknown): ChatMessage | null {
     value.sender_info,
   ]);
   const rawType = parseChatType(value.type);
-  const share = parseChatShare(value.share);
+  const share = parseChatShare(value.share ?? (rawType === "share" ? {} : null), rawType === "share" ? value.mediaUrl : undefined);
   const shareHasEvidence = hasChatShareEvidence(share);
   const shareIsRenderable = rawType === "share" && shareHasEvidence;
   const rawText = cleanRecordString(value.text, rawType === "voice" ? 16_000 : MAX_RECORD_STRING);
@@ -555,6 +557,10 @@ function parseChatMessage(value: unknown): ChatMessage | null {
     callDurationSeconds: duration,
   };
   if (senderAvatarUrl) message.senderAvatarUrl = senderAvatarUrl;
+  if (type === "video") {
+    const poster = chatCoverUrl(value.posterUrl, parseImageUrl, value.mediaUrl);
+    if (poster) message.posterUrl = poster;
+  }
   if (type === "voice" && isObject(value.voiceTranscription)
     && ["done", "unavailable", "failed"].includes(String(value.voiceTranscription.status))) {
     const reason = cleanRecordString(value.voiceTranscription.reason);

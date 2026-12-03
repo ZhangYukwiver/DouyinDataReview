@@ -2,6 +2,7 @@ import { copyFile, mkdir, open, readFile, rename } from "node:fs/promises";
 import path from "node:path";
 
 import { hasChatShareEvidence, isSyntheticChatPlaceholder } from "./chatNormalizer.mjs";
+import { chatCoverUrl, chatShareFields } from "./chatShare.mjs";
 import { normalizeVoiceResource } from "./chatVoice.mjs";
 import { createEmptyRecords, normalizeRecord } from "./normalizer.mjs";
 
@@ -150,13 +151,15 @@ function normalizeChatMessage(value) {
     ? Math.round(value.callDurationSeconds)
     : null;
   let share = null;
-  if (value.share && typeof value.share === "object" && !Array.isArray(value.share)) {
+  if (rawType === "share" || value.share && typeof value.share === "object" && !Array.isArray(value.share)) {
+    const source = value.share ?? {};
     const candidate = {
-      title: chatString(value.share.title),
-      author: chatString(value.share.author),
-      coverUrl: chatImageUrl(value.share.coverUrl ?? value.share.cover),
-      url: chatDouyinUrl(value.share.url),
-      ...(chatImageUrl(value.share.authorAvatarUrl) ? { authorAvatarUrl: chatImageUrl(value.share.authorAvatarUrl) } : {}),
+      title: chatString(source.title),
+      author: chatString(source.author),
+      coverUrl: chatCoverUrl([source.coverUrl, source.cover], chatImageUrl, rawType === "share" && value.mediaUrl),
+      url: chatDouyinUrl(source.url),
+      ...(chatImageUrl(source.authorAvatarUrl) ? { authorAvatarUrl: chatImageUrl(source.authorAvatarUrl) } : {}),
+      ...chatShareFields(source, chatString),
     };
     if (Object.values(candidate).some(Boolean)) share = candidate;
   }
@@ -192,6 +195,10 @@ function normalizeChatMessage(value) {
     callDurationSeconds: rawDuration,
   };
   if (senderAvatarUrl) result.senderAvatarUrl = senderAvatarUrl;
+  if (type === "video") {
+    const poster = chatCoverUrl(value.posterUrl, chatImageUrl, value.mediaUrl);
+    if (poster) result.posterUrl = poster;
+  }
   if (type === "voice") {
     const resource = normalizeVoiceResource(value.voiceResource);
     if (resource) result.voiceResource = resource;
