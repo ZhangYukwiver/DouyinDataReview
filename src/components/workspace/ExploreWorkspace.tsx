@@ -355,7 +355,8 @@ export function ExploreWorkspace({ connection, accountId = null, onOpenSettings,
     }} /> : null}
     {previewImage && <CommentImagePreview src={previewImage} onClose={() => setPreviewImage(null)} />}
     {analysisId && analysisRecord && connection && !playing && Platform.OS === "web" ? <VideoAnalysisDialog key={`${accountId}-${analysisId}`}
-      accountId={accountId} connection={connection} videoId={analysisId} title={analysisRecord.title} onClose={() => setAnalysisRecord(null)}
+      accountId={accountId} connection={connection} videoId={analysisId} title={analysisRecord.title} durationSeconds={analysisRecord.durationSeconds}
+      mediaType={analysisRecord.mediaType === "image" ? "image" : "video"} platform="douyin" sourceUrl={analysisRecord.url ?? undefined} onClose={() => setAnalysisRecord(null)}
       onSeek={startMs => setPlaying({ record: analysisRecord, startMs })} /> : null}
     {playing && connection ? <RecordVideoPlayer record={playing.record} initialTimeMs={playing.startMs} records={(profile?.items ?? (results?.kind === "videos" ? results.items : [])) as ExploreVideo[]}
       onDownload={onDownloadRecord ? (item) => void onDownloadRecord(item as ExploreVideo) : undefined} downloadStates={downloadStates}

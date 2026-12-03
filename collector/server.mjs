@@ -15,7 +15,7 @@ import { PlatformAccountRegistry } from "./platformAccounts.mjs";
 import { AssistantError, parseAssistantConfig } from "./assistant/chat.mjs";
 import { createAssistant } from "./assistant/index.mjs";
 import { createLocalAi } from "./localAi.mjs";
-import { VideoAnalysis } from "./videoAnalysis.mjs";
+import { loadAnalysisBatch, VideoAnalysis } from "./videoAnalysis.mjs";
 import { EmbeddingModel, KnowledgeBase } from "./knowledgeBase.mjs";
 import { DouyinCollector } from "./douyinCollector.mjs";
 import { BrowserConnectionError, browserDirectories, connectExternalBrowser, listBrowserSources, openBrowserPage } from "./browserConnection.mjs";
@@ -31,7 +31,7 @@ import { CollectorStore } from "./store.mjs";
 import { RecordFolderStore } from "./recordFolders.mjs";
 import { mergeDouyinFolders, pushDouyinFolders } from "./douyinFolders.mjs";
 import { FEED_FILTER_MODES, FEED_FILTER_ORIGINS, FeedFilterStore } from "./feedFilter.mjs";
-import { fetchMediaStream } from "./videoDownloader.mjs";
+import { discoverDouyinVideo, fetchMediaStream } from "./videoDownloader.mjs";
 import downloadQualities from "./downloadQualities.json" with { type: "json" };
 import downloadModes from "./downloadModes.json" with { type: "json" };
 import { saveVideoCopies } from "../desktop/videoDownloads.mjs";
@@ -42,6 +42,7 @@ import { OPTIONAL_PLATFORMS, openPlatformPacks } from "./platformPacks.mjs";
 import { platformFeedAnalysis } from "./platformFeedAnalysis.mjs";
 import { ContentLibraryStore } from "./contentLibrary.mjs";
 import { createContentLibraryRoutes, isContentLibraryPath } from "./contentLibraryRoutes.mjs";
+import { CloudGatewayClient } from "./cloudGateway.mjs";
 
 const DEFAULT_PORT = 4765;
 const MAX_BODY_BYTES = 4 * 1024;
@@ -328,12 +329,14 @@ export async function startCollectorServer({
   const usageAutoConnect = await new UsageAutoConnect(dataDirectory, usageBrowser, { discover: usageBrowserDiscovery }).initialize();
   const accounts = new AccountRegistry(dataDirectory);
   await accounts.load();
+  for (const account of accounts.list().accounts) loadAnalysisBatch(path.join(accounts.directory(account), "video-analysis"));
   // 点赞、收藏、关注、评论要先在设置里打开；所有账号共用这一个开关，默认关
   const writeSettingsFile = path.join(dataDirectory, "write-actions.json");
   let writesEnabled = await readFile(writeSettingsFile, "utf8").then((text) => JSON.parse(text).enabled === true).catch(() => false);
   // 推荐流控制：词条、过滤方式和处置记录所有账号共用；浏览器里由扩展照着做
   const feedFilter = new FeedFilterStore(dataDirectory);
   const localAi = createLocalAi({ dataDirectory });
+  const cloudGateway = new CloudGatewayClient({ dataDirectory });
   // 知识库的本机语义模型所有账号共用，第一次用时下载
   const embeddingModel = new EmbeddingModel({ directory: dataDirectory });
   // 每个账号一个采集器，各用自己目录里的登录态和记录；同一时间只开当前这一个
@@ -361,7 +364,13 @@ export async function startCollectorServer({
       });
       if (changed) assistant.foldersChanged(saved.revision);
     };
-    next.videoAnalysis = new VideoAnalysis({ directory, localAi, download: (id, signal) => next.downloadVideoForAnalysis(id, signal) });
+    next.videoAnalysis = new VideoAnalysis({ directory, localAi, cloudGateway,
+      resolveImages: async ({ sourceUrl, signal }) => {
+        const api = await next.ensureDirectApi({ history: true, signal });
+        const detail = await discoverDouyinVideo(api, sourceUrl, { signal });
+        return (detail.images ?? []).map(image => image.url);
+      },
+      download: (id, signal) => next.downloadVideoForAnalysis(id, signal) });
     next.knowledge = new KnowledgeBase({ analysisRoot: next.videoAnalysis.root, directory, localAi });
     return next;
   };
@@ -407,7 +416,7 @@ export async function startCollectorServer({
     }
     throw Object.assign(new Error("当前平台账号已切换，请重新打开作品。"), { status: 409, code: "account_changed" });
   }
-  const feedAnalysis = platformFeedAnalysis({ activeDirectory: feedAccountDirectory, localAi });
+  const feedAnalysis = platformFeedAnalysis({ activeDirectory: feedAccountDirectory, localAi, cloudGateway });
   let bilibiliAccountLoad;
   const loadBilibiliAccounts = () => bilibiliAccountLoad ??= bilibiliAccounts.load().catch(error => {
     bilibiliAccountLoad = null;
@@ -996,6 +1005,22 @@ export async function startCollectorServer({
       return;
     }
 
+    if (["/v1/cloud/account", "/v1/cloud/estimate", "/v1/cloud/redeem"].includes(url.pathname)) {
+      try {
+        if (url.pathname === "/v1/cloud/account") {
+          if (!["GET", "POST"].includes(request.method)) return sendJson(response, 405, { error: "method_not_allowed" });
+          return sendJson(response, 200, await (request.method === "GET" && url.searchParams.get("peek") === "1"
+            ? cloudGateway.peekAccount() : cloudGateway.refreshAccount()));
+        }
+        if (request.method !== "POST") return sendJson(response, 405, { error: "method_not_allowed" });
+        const body = await readJsonBody(request, 4 * 1024);
+        if (url.pathname === "/v1/cloud/estimate") return sendJson(response, 200, await cloudGateway.estimate(body));
+        return sendJson(response, 200, await cloudGateway.redeem(body?.code, body?.idempotencyKey));
+      } catch (error) {
+        return sendJson(response, error.status ?? 503, { error: error.code ?? "cloud_gateway_error", message: error.message ?? "云端额度请求失败。" });
+      }
+    }
+
     const packRoute = /^\/v1\/platform-packs(?:\/([a-z]+))?$/u.exec(url.pathname);
     if (packRoute) {
       if (!isLoopbackAddress(request.socket.remoteAddress)) return sendJson(response, 403, { error: "loopback_only", message: "请在当前电脑管理平台。" });
@@ -1563,6 +1588,51 @@ export async function startCollectorServer({
           message: error?.code ? error.message : "页面读取失败，请检查抖音浏览器后重试。",
         });
       } finally { response.off("close", abort); }
+    } else if (["/v1/video-analysis/batch/export", "/v1/video-analysis/batch/summary", "/v1/video-analysis/batch/estimate", "/v1/video-analysis/batch/pending"].includes(url.pathname)
+        || /^\/v1\/video-analysis\/collections\/[^/]+\/export$/u.test(url.pathname)) {
+      if (rejectWhileSwitching(response) || rejectStaleAccount(response, url)) return;
+      const target = collector;
+      try {
+        target.assertReadPermission("videos");
+        if (url.pathname.endsWith("/pending")) {
+          if (request.method !== "POST") return sendJson(response, 405, { error: "method_not_allowed" });
+          const body = await readJsonBody(request, 8 * 1024 * 1024);
+          if (rejectWhileSwitching(response) || rejectStaleAccount(response, url)) return;
+          if (target !== collector) return sendJson(response, 409, { error: "account_changed", message: "当前账号已切换，请重新打开收藏夹。" });
+          return sendJson(response, 200, await target.videoAnalysis.pendingDigest(body?.items));
+        }
+        if (url.pathname.endsWith("/estimate")) {
+          if (request.method !== "POST") return sendJson(response, 405, { error: "method_not_allowed" });
+          const body = await readJsonBody(request, 256 * 1024);
+          if (rejectWhileSwitching(response) || rejectStaleAccount(response, url)) return;
+          if (target !== collector) return sendJson(response, 409, { error: "account_changed", message: "当前账号已切换，请重新打开收藏夹。" });
+          return sendJson(response, 200, await target.videoAnalysis.estimateBatch(body));
+        }
+        if (request.method !== "GET") return sendJson(response, 405, { error: "method_not_allowed" });
+        if (url.pathname.endsWith("/summary")) return sendJson(response, 200, { summary: await target.videoAnalysis.batchSummary() });
+        const history = /^\/v1\/video-analysis\/collections\/([^/]+)\/export$/u.exec(url.pathname);
+        const controller = new AbortController();
+        const abort = () => controller.abort();
+        response.once("close", abort);
+        try {
+          const archive = Buffer.from(await target.videoAnalysis.exportBatchZip(history?.[1], controller.signal));
+          response.writeHead(200, { "Content-Type": "application/zip", "Content-Length": archive.length,
+            "Content-Disposition": 'attachment; filename="collection-digest.zip"', "Cache-Control": "no-store" });
+          response.end(archive);
+        } finally { response.off("close", abort); }
+      } catch (error) {
+        if (!response.destroyed && !response.headersSent) sendJson(response, error.status || 500, { error: error.code || "analysis_export_failed", message: error.status ? error.message : "无法导出收藏夹解析结果。" });
+      }
+    } else if (url.pathname.startsWith("/v1/video-analysis/collections/")) {
+      if (request.method !== "GET") return sendJson(response, 405, { error: "method_not_allowed" });
+      if (rejectStaleAccount(response, url)) return;
+      try {
+        collector.assertReadPermission("videos");
+        const id = decodeURIComponent(url.pathname.slice("/v1/video-analysis/collections/".length));
+        sendJson(response, 200, { summary: await collector.videoAnalysis.collectionSummary(id) });
+      } catch (error) {
+        sendJson(response, error.status || 500, { error: error.code || "summary_read_failed", message: error.status ? error.message : "无法读取收藏夹主题综述。" });
+      }
     } else if (url.pathname === "/v1/video-analysis/notes") {
       if (rejectWhileSwitching(response) || rejectStaleAccount(response, url)) return;
       try {
@@ -1578,11 +1648,19 @@ export async function startCollectorServer({
         sendJson(response, error.status || 500, { error: error.code || "analysis_error", message: error.status ? error.message : "无法读取视频笔记。" });
       }
     } else if (url.pathname.startsWith("/v1/video-analysis/")) {
-      const id = url.pathname.slice("/v1/video-analysis/".length);
+      const route = url.pathname.slice("/v1/video-analysis/".length);
+      const estimate = /^([^/]+)\/estimate$/u.exec(route);
+      const id = estimate ? estimate[1] : route;
       const target = collector;
       if (rejectStaleAccount(response, url)) return;
       try {
         target.assertReadPermission("videos");
+        if (estimate) {
+          if (request.method !== "POST") return sendJson(response, 405, { error: "method_not_allowed" });
+          const body = await readJsonBody(request, 8 * 1024);
+          if (rejectStaleAccount(response, url)) return;
+          return sendJson(response, 200, await target.videoAnalysis.estimateSingle(id, body));
+        }
         // /v1/video-analysis/batch 是批量那一队，其余是单条作品
         const batch = id === "batch";
         if (request.method === "GET") sendJson(response, 200, batch ? target.videoAnalysis.batchView() : await target.videoAnalysis.view(id));
@@ -1592,7 +1670,9 @@ export async function startCollectorServer({
           if (rejectWhileSwitching(response) || rejectStaleAccount(response, url)) return;
           if (target !== collector) throw Object.assign(new Error("当前账号已切换，请重新打开作品。"), { code: "account_changed", status: 409 });
           target.assertReadPermission("videos");
-          sendJson(response, 202, batch ? target.videoAnalysis.startBatch(body) : await target.videoAnalysis.start(id, body));
+          if (batch && body?.pause === true) sendJson(response, 200, await target.videoAnalysis.pauseBatch());
+          else if (batch && body?.resume === true) sendJson(response, 202, await target.videoAnalysis.resumeBatch(body.credentials, body.confirmedPoints));
+          else sendJson(response, 202, batch ? target.videoAnalysis.startBatch(body) : await target.videoAnalysis.start(id, body));
         } else sendJson(response, 405, { error: "method_not_allowed" });
       } catch (error) {
         const invalid = error instanceof SyntaxError || error?.message === "body_too_large";

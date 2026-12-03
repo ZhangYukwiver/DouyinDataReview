@@ -29,25 +29,31 @@ async function receiveVideo(request, destination) {
   } finally { await rm(temp, { force: true }); }
 }
 
-export function platformFeedAnalysis({ activeDirectory, localAi }) {
+export function platformFeedAnalysis({ activeDirectory, localAi, cloudGateway }) {
   const instances = new Map();
   return {
     async handle({ request, response, url, sendJson, readJsonBody }) {
-      const [, platform, id, source] = url.pathname.match(/^\/v1\/platform-video-analysis\/(bilibili|kuaishou)\/([\w-]+)(\/source)?$/u) || [];
+      const [, platform, id, action] = url.pathname.match(/^\/v1\/platform-video-analysis\/(bilibili|kuaishou)\/([\w-]+)(?:\/(source|estimate))?$/u) || [];
       try {
         if (!formats[platform]?.validId.test(id)) throw fail(400, "作品编号无效。");
         const directory = await activeDirectory(platform, url.searchParams.get("account"));
         const open = () => { throw fail(409, "请重新打开视频，读取原片后再解析。"); };
-        if (!instances.has(directory)) instances.set(directory, new VideoAnalysis({ directory, localAi, download: open, ...formats[platform] }));
+        if (!instances.has(directory)) instances.set(directory, new VideoAnalysis({ directory, localAi, cloudGateway, download: open, ...formats[platform] }));
         const analyzer = instances.get(directory);
-        if (source && request.method === "GET") return sendJson(response, 200, { present: Boolean(await analyzer.cachedSource(id)) });
-        if (source && request.method === "POST") {
+        if (action === "source" && request.method === "GET") return sendJson(response, 200, { present: Boolean(await analyzer.cachedSource(id)) });
+        if (action === "source" && request.method === "POST") {
           await receiveVideo(request, path.join(analyzer.directory(id), "source.mp4"));
           return sendJson(response, 200, { present: true });
         }
-        if (!source && request.method === "GET") return sendJson(response, 200, await analyzer.view(id));
-        if (!source && request.method === "DELETE") return sendJson(response, 200, await analyzer.cancel(id));
-        if (!source && request.method === "POST") {
+        if (action === "estimate" && request.method === "POST") {
+          const body = await readJsonBody(request, 8192);
+          const current = await activeDirectory(platform, url.searchParams.get("account"));
+          if (current !== directory) throw fail(409, "当前平台账号已切换，请重新打开作品。");
+          return sendJson(response, 200, await analyzer.estimateSingle(id, body));
+        }
+        if (!action && request.method === "GET") return sendJson(response, 200, await analyzer.view(id));
+        if (!action && request.method === "DELETE") return sendJson(response, 200, await analyzer.cancel(id));
+        if (!action && request.method === "POST") {
           const body = await readJsonBody(request, 8192);
           await activeDirectory(platform, url.searchParams.get("account"));
           if (!await analyzer.cachedSource(id)) open();

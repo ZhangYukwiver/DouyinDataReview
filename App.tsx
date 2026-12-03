@@ -125,6 +125,7 @@ import { buildDataExportWithVoice, type DataExportSelection } from "./src/servic
 import { readRecordFolders, type RecordFolders } from "./src/services/recordFolders";
 import { CreatorWorkspace } from "./src/components/workspace/CreatorWorkspace";
 import { KnowledgeWorkspace } from "./src/components/workspace/KnowledgeWorkspace";
+import { CloudCreditsProvider } from "./src/components/workspace/CloudCreditsDialog";
 import { workspacePacks, useWorkspacePack } from "./src/platforms/workspacePacks";
 import { PlatformFeedWorkspace } from "./src/components/workspace/PlatformFeedWorkspace";
 import { createDouyinFeed } from "./src/services/douyinFeed";
@@ -2216,6 +2217,7 @@ function AppContent() {
   })();
 
   return (
+    <CloudCreditsProvider connection={workspaceConnection}>
     <SafeAreaView edges={["top", "bottom"]} style={styles.safeArea}>
       <StatusBar style="light" />
       {/* 采集器页首屏自己就摆着扫码，不用再挂 */}
@@ -2380,6 +2382,7 @@ function AppContent() {
           void downloadRecord(downloadChoice.record, downloadChoice.keepExplore, options);
         }} /> : null}
     </SafeAreaView>
+    </CloudCreditsProvider>
   );
 }
 

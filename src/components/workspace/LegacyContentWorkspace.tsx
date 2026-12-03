@@ -85,7 +85,8 @@ import { chatUid } from "../../../collector/chatRecipient.mjs";
 import { MyCommentsView } from "./MyCommentsView";
 import { RecordVideoPlayer, type RecordVideoLoader } from "./RecordVideoPlayer";
 import { VideoAnalysisBatchDialog, VideoAnalysisDialog } from "./VideoAnalysisPanel";
-import { videoAnalysisBatch } from "../../services/videoAnalysis";
+import { CloudCreditsButton } from "./CloudCreditsDialog";
+import { selectFolderDigest, videoAnalysisBatch, type FolderDigestSelection } from "../../services/videoAnalysis";
 import { LiveRoomPlayer, type LiveTarget } from "./LiveRoomPlayer";
 import { liveRoomIdFrom, readFollowingLive, type LiveFollowing } from "../../services/liveRoom";
 import { analysisVideoIdOf, waitForCollector } from "../../services/videoFeed";
@@ -611,6 +612,7 @@ export function ContentWorkspace({
           <ActiveDays compact={compactSidebar} days={model.activeDays} drawn={ringDrawn} viewRef={ringRef} year={model.year} />
           </View>
           <View style={styles.sidebarFooter}>
+            {commentsConnection && !privacy && <CloudCreditsButton variant="sidebar" compact={compactSidebar} />}
             <Pressable
               accessibilityLabel={`${accountTitle}，${accountNote}，打开菜单`}
               accessibilityRole="button"
@@ -657,6 +659,7 @@ export function ContentWorkspace({
             </>}
           </View>
           <View style={styles.topbarActions}>
+            {commentsConnection && !privacy && <CloudCreditsButton variant="topbar" compact={mobile} />}
             {mobile ? (
               <Pressable
                 {...ws("w-mbtn")}
@@ -1344,19 +1347,30 @@ function RecordsGallery({
     onBatchDownloadActiveChange?.(batchRecords !== null);
     return () => onBatchDownloadActiveChange?.(false);
   }, [batchRecords, onBatchDownloadActiveChange]);
-  // 批量解析：勾选的视频交给采集器排队。弹窗只是看进度的，关掉也接着跑，所以进这页时问一次有没有在跑的，好给出「解析进度」
-  const [analysisBatch, setAnalysisBatch] = useState<{ videoId: string; title: string }[] | null>(null);
+  // 弹窗关掉后队列继续跑，完成时把「解析进度」切回下一批入口
+  const [analysisBatch, setAnalysisBatch] = useState<FolderDigestSelection | null>(null);
   const [analysisBatchRunning, setAnalysisBatchRunning] = useState(false);
+  const [digestLoading, setDigestLoading] = useState(false);
+  const [digestMessage, setDigestMessage] = useState("");
+  const digestRequest = useRef<AbortController | null>(null);
   const batchBaseUrl = commentsConnection?.baseUrl;
   const batchToken = commentsConnection?.token;
   useEffect(() => {
     setAnalysisBatch(null); setAnalysisBatchRunning(false);
-    if (Platform.OS !== "web" || !batchBaseUrl || !batchToken) return;
-    const controller = new AbortController();
-    videoAnalysisBatch({ baseUrl: batchBaseUrl, token: batchToken }, null, controller.signal, accountId)
-      .then((batch) => { if (!controller.signal.aborted) setAnalysisBatchRunning(batch?.status === "running"); }, () => undefined);
-    return () => controller.abort();
   }, [batchBaseUrl, batchToken, accountId]);
+  useEffect(() => {
+    if (Platform.OS !== "web" || !batchBaseUrl || !batchToken || analysisBatch) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    const check = () => void videoAnalysisBatch({ baseUrl: batchBaseUrl, token: batchToken }, null, controller.signal, accountId)
+      .then(batch => {
+        if (controller.signal.aborted) return;
+        setAnalysisBatchRunning(Boolean(batch && batch.status !== "done"));
+        if (batch?.status === "running") timer = setTimeout(check, 1_000);
+      }, () => undefined);
+    check();
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [batchBaseUrl, batchToken, accountId, analysisBatch]);
   useEffect(() => { setSelectMode(null); setSelected(new Set()); setFolderDialog(null); }, [label, privacy]);
   useEffect(() => { setActiveFolder(ALL_FOLDERS); }, [label]);
   // 换了搜索词、换了文件夹就重新选，免得之前选的、现在看不见的那些悄悄留在下载列表里
@@ -1507,15 +1521,54 @@ function RecordsGallery({
   // 喜欢和收藏的时间是上次播放的时间，不是点赞收藏的时间，拿来说「最早一条」会误导
   const earliest = useMemo(() => activeType === "watch_history" ? earliestRecordDate(records) : null, [activeType, records]);
   const candidates = useMemo(() => uniqueDownloadVideos(shownRecords), [shownRecords]);
+  const analysisCandidates = useMemo(() => {
+    const seen = new Set<string>();
+    return shownRecords.filter(record => {
+      const id = analysisVideoIdOf(record);
+      if (!id || !record.url || seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    });
+  }, [shownRecords]);
+  const analysisSelectionKey = (record: PersonalVideoRecord) => videoDownloadKey(record)
+    ?? (record.mediaType === "image" && analysisVideoIdOf(record) ? `image:${analysisVideoIdOf(record)}` : null);
   // 按钮按全部记录决定显不显示：跟着搜索结果来回出现会让搜索框左右跳，多选时还会找不到「退出多选」
   const hasDownloadable = useMemo(() => uniqueDownloadVideos(records).length > 0, [records]);
   // 一万多条逐条解析网址要好几毫秒，没勾的时候（绝大多数时候）别算；换风格、收消息时这页会整页重渲染
   const chosen = useMemo(() => selected.size ? candidates.filter((record) => selected.has(videoDownloadKey(record)!)) : [], [candidates, selected]);
   const chosenRecords = selectMode === "folder" ? shownRecords.filter((record) => selected.has(record.id)) : [];
-  const analyzable = chosen.flatMap((record) => {
-    const videoId = analysisVideoIdOf(record);
-    return videoId ? [{ videoId, title: record.title ?? "" }] : [];
+  const analysisChosen = analysisCandidates.filter(record => {
+    const key = analysisSelectionKey(record);
+    return key && selected.has(key);
   });
+  const analyzable = analysisChosen.flatMap((record) => {
+    const videoId = analysisVideoIdOf(record);
+    return videoId ? [{ videoId, title: record.title ?? "", durationSeconds: record.durationSeconds ?? undefined,
+      mediaType: record.mediaType === "image" ? "image" as const : "video" as const, platform: "douyin" as const, sourceUrl: record.url ?? undefined }] : [];
+  }).slice(0, 100);
+  async function openDigest() {
+    if (!commentsConnection) { onOpenSettings(); return; }
+    const request = new AbortController();
+    digestRequest.current?.abort();
+    digestRequest.current = request;
+    setDigestLoading(true); setDigestMessage("");
+    try {
+      const selection = await selectFolderDigest(commentsConnection, folderRecords.flatMap(record => {
+        const id = analysisVideoIdOf(record);
+        return id && record.url ? [{ videoId: id, title: record.title ?? "", durationSeconds: record.durationSeconds ?? undefined,
+          mediaType: record.mediaType === "image" ? "image" : "video", platform: "douyin", sourceUrl: record.url }] : [];
+      }), accountId, request.signal);
+      if (request.signal.aborted) return;
+      if (selection.pendingCount === 0) { setDigestMessage("本夹已全部解析，待消化 0 条。"); return; }
+      setPlayingRecord(null);
+      setAnalysisBatch(selection);
+    } catch (error) { if (!request.signal.aborted) setDigestMessage(error instanceof Error ? error.message : "无法读取待消化项。"); }
+    finally { if (digestRequest.current === request) { digestRequest.current = null; setDigestLoading(false); } }
+  }
+  useEffect(() => {
+    setDigestMessage(""); setDigestLoading(false);
+    return () => { digestRequest.current?.abort(); digestRequest.current = null; };
+  }, [accountId, folderFilter, label, privacy]);
   // 整理不限条数，常开着连勾几十条：同一条、勾选状态没变就给同一个对象，卡片的 memo 才拦得住，勾一下只重画那一张
   const folderSelections = useRef(new Map<string, RecordSelection>());
   useEffect(() => { folderSelections.current.clear(); }, [selectMode]);
@@ -1539,7 +1592,7 @@ function RecordsGallery({
       }
       return selection;
     }
-    const key = videoDownloadKey(record);
+    const key = analysisSelectionKey(record);
     return {
       checked: Boolean(key && selected.has(key)),
       disabled: !key,
@@ -1598,14 +1651,17 @@ function RecordsGallery({
       <Text style={styles.batchHint}>勾选要整理的视频，再点「移到文件夹」{activeType === "watch_history" ? "；看过多次的视频在文件夹里只显示一次" : ""}。</Text>
     </View> : null}
     {selectMode === "download" ? <View {...ws("w-batch")} style={styles.batchToolbar}>
-      <Text style={styles.batchMeta}>已选 {chosen.length} / {candidates.length} 个可下载视频</Text>
+      <Text style={styles.batchMeta}>已选 {chosen.length} 个可下载视频 · {analysisChosen.filter(record => record.mediaType === "image").length} 篇图文</Text>
       <BatchDownloadRangePicker key={`${folderFilter}:${query}`} candidates={candidates} onSelect={setSelected} />
       <View style={styles.batchActions}>
         <Pressable {...ws("btn")} accessibilityRole="button" onPress={() => setSelected(new Set())} style={styles.batchButton}><Text style={styles.batchButtonText}>清空选择</Text></Pressable>
+        <Pressable {...ws("btn")} accessibilityRole="button" onPress={() => setSelected(new Set(analysisCandidates.map(record => analysisSelectionKey(record)!).filter(Boolean)))} style={styles.batchButton}>
+          <Text style={styles.batchButtonText}>全选可解析内容</Text>
+        </Pressable>
         <Pressable {...ws("btn")} accessibilityRole="button" accessibilityState={{ disabled: analyzable.length === 0 }} disabled={analyzable.length === 0}
-          onPress={() => { if (!commentsConnection) { onOpenSettings(); return; } setPlayingRecord(null); setAnalysisBatch(analyzable); }}
+          onPress={() => { if (!commentsConnection) { onOpenSettings(); return; } setPlayingRecord(null); setAnalysisBatch({ items: analyzable }); }}
           style={[styles.batchButton, analyzable.length === 0 && styles.buttonDisabled]}>
-          <Sparkles size={14} color={color.textSecondary} /><Text style={styles.batchButtonText}>解析所选（{analyzable.length}）</Text>
+          <Sparkles size={14} color={color.textSecondary} /><Text style={styles.batchButtonText}>解析所选（{analyzable.length}{analysisChosen.length > 100 ? "/100" : ""}）</Text>
         </Pressable>
         <Pressable {...ws("btn-solid")} accessibilityRole="button" accessibilityState={{ disabled: chosen.length === 0 }} disabled={chosen.length === 0}
           onPress={() => { if (!commentsConnection) { onOpenSettings(); return; } setPlayingRecord(null); setBatchRecords(chosen); }}
@@ -1613,7 +1669,7 @@ function RecordsGallery({
           <Download size={14} color={color.buttonText} /><Text style={styles.batchPrimaryText}>下载所选（{chosen.length}）</Text>
         </Pressable>
       </View>
-      <Text style={styles.batchHint}>重复作品只选一次，图文、直播和无有效链接的记录会跳过。每个 ZIP 最多 50 个视频、合计 500 MB；解析一次最多 100 条，排队一条一条做。</Text>
+      <Text style={styles.batchHint}>下载会跳过图文、直播和无效链接；图文解析使用本机下载图片加云端 OCR。每个 ZIP 最多 50 个视频、合计 500 MB；解析一次最多 100 条。</Text>
     </View> : null}
     <FlatList
       testID="record-grid"
@@ -1646,12 +1702,18 @@ function RecordsGallery({
             <Download size={15} color={color.textSecondary} /><Text style={styles.batchButtonText}>{selectMode === "download" ? "退出多选" : "批量下载"}</Text>
           </Pressable> : null}
           {/* 和批量下载用同一套勾选；有一批在跑时这个钮改成看进度 */}
-          {Platform.OS === "web" && !privacy && !selectMode && (analysisBatchRunning || hasDownloadable) ? <Pressable {...ws("btn")} accessibilityRole="button"
-            onPress={() => { if (analysisBatchRunning) setAnalysisBatch([]); else { setSelectMode("download"); setSelected(new Set()); } }} style={styles.batchButton}>
+          {Platform.OS === "web" && !privacy && !selectMode && activeType === "favorite_videos" && !live && !analysisBatchRunning && folderRecords.length > 0 ? <Pressable {...ws("btn")} accessibilityRole="button"
+            disabled={digestLoading} onPress={() => void openDigest()} style={styles.batchButton}>
+            <Sparkles size={15} color={color.textSecondary} /><Text style={styles.batchButtonText}>{digestLoading ? "正在筛选待消化项…" : "一键消化本夹"}</Text>
+          </Pressable> : null}
+          {Platform.OS === "web" && !privacy && !selectMode && (analysisBatchRunning || analysisCandidates.length > 0) ? <Pressable {...ws("btn")} accessibilityRole="button"
+            onPress={() => { if (analysisBatchRunning) setAnalysisBatch({ items: [] }); else { setSelectMode("download"); setSelected(new Set()); } }} style={styles.batchButton}>
             <Sparkles size={15} color={color.textSecondary} /><Text style={styles.batchButtonText}>{analysisBatchRunning ? "解析进度" : "批量解析"}</Text>
           </Pressable> : null}
           <LibraryLayoutSwitch layout={layout} onChange={setLayout} />
         </View>
+        {!privacy && activeType === "favorite_videos" && commentsConnection && <CloudCreditsButton variant="trial" />}
+        {digestMessage && !privacy ? <Text accessibilityLiveRegion="polite" style={styles.galleryMeta}>{digestMessage}</Text> : null}
         {inlineFolders && (searching || currentFolder || folderFilter === UNFILED) ? <Text {...ws("mono w-gmeta")} style={[styles.galleryMeta, styles.galleryMetaBelow]}>{galleryMeta}</Text> : null}
         {live && Platform.OS === "web" && !privacy && commentsConnection ? <FollowingLiveRow connection={commentsConnection} onEnter={setLiveTarget} /> : null}
         {folderBar ? (inlineFolders ? null : folderBar) : !list && folderError && onChangeFolders && Platform.OS === "web" && records.length > 0 ? (
@@ -1773,7 +1835,8 @@ function RecordsGallery({
     />
     {analysisId && analysisRecord && commentsConnection && !playingRecord && !privacy ? (
       <VideoAnalysisDialog key={`${accountId}-${analysisId}`} accountId={accountId} connection={commentsConnection} videoId={analysisId}
-        title={analysisRecord.title} onClose={() => setAnalysisRecord(null)}
+        title={analysisRecord.title} durationSeconds={analysisRecord.durationSeconds} mediaType={analysisRecord.mediaType === "image" ? "image" : "video"}
+        platform="douyin" sourceUrl={analysisRecord.url ?? undefined} onClose={() => setAnalysisRecord(null)}
         onSeek={onLoadVideo ? startMs => setPlayingRecord({ record: analysisRecord, startMs }) : undefined} />
     ) : null}
     {Platform.OS === "web" && playingRecord && !privacy && onLoadVideo ? (
@@ -1783,7 +1846,7 @@ function RecordsGallery({
     {liveTarget && Platform.OS === "web" && !privacy ? (
       <LiveRoomPlayer target={liveTarget} connection={commentsConnection ?? null} onClose={() => setLiveTarget(null)} onOpenRecord={onOpenRecord} onOpenSettings={onOpenSettings} />
     ) : null}
-    {analysisBatch && commentsConnection && !privacy ? <VideoAnalysisBatchDialog accountId={accountId} connection={commentsConnection} items={analysisBatch}
+    {analysisBatch && commentsConnection && !privacy ? <VideoAnalysisBatchDialog accountId={accountId} connection={commentsConnection} {...analysisBatch}
       onClose={() => setAnalysisBatch(null)} onRunning={setAnalysisBatchRunning}
       // 排上队了就退出多选：勾选已经用完，「解析进度」的入口也要等退出多选才露出来
       onStarted={() => { setSelectMode(null); setSelected(new Set()); }} /> : null}

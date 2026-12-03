@@ -620,7 +620,8 @@ function Playback({ active, record, source, onLoadVideo, muted, onToggleMute, co
         </div>
       </div>
       {active && analysisOpen && canAnalyze && commentsConnection && <VideoAnalysisPanel key={`${accountId}-${analysisVideoId}`}
-        connection={commentsConnection} accountId={accountId} videoId={analysisVideoId} title={record.title}
+        connection={commentsConnection} accountId={accountId} videoId={analysisVideoId} title={record.title} durationSeconds={duration || record.durationSeconds}
+        mediaType={record.mediaType === "image" ? "image" : "video"} platform="douyin" sourceUrl={record.url ?? undefined}
         prepareSource={externalVideo ? signal => preparePlatformAnalysis(commentsConnection, externalVideo.id, accountId, src, signal) : undefined}
         onSeek={seekAnalysis} onClose={() => setAnalysisOpen(false)} notify={setToast} />}
       {toast ? <p className="rv-toast" role="status">{toast}</p> : null}

@@ -170,6 +170,13 @@
 .rv-library-analysis .rv-study-article nav button { color: var(--ws-accent-action); }
 /* 批量解析的进度：状态 / 标题和说明 / 查看或重试 */
 .rv-analysis-batch-note { margin-left: 0; }
+.rv-analysis-credit-quote { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; font-variant-numeric: tabular-nums; }
+.rv-analysis-credit-quote[data-shortfall="true"] { padding: 7px 10px; border-radius: 8px; background: var(--ws-amber-soft, #fbf1e2); color: var(--ws-amber, #a6620a); }
+.rv-analysis-credit-quote .rv-text-button { padding: 2px 0; text-decoration: underline; color: inherit; }
+.rv-analysis-batch-progress { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 12px; color: var(--ws-text-secondary); }
+.rv-analysis-batch-progress progress { flex: 1; min-width: 120px; height: 8px; accent-color: var(--ws-accent-action); }
+.rv-analysis-ledger { margin-left: 0; font-variant-numeric: tabular-nums; }
+.rv-collection-title { margin: 0; font: 500 20px/1.4 var(--ws-font-body); color: var(--ws-text); overflow-wrap: anywhere; }
 .rv-analysis-batch li { grid-template-columns: 44px minmax(0,1fr) auto; align-items: start; }
 .rv-analysis-batch li > span { padding-top: 1px; color: var(--ws-text-muted); font-size: 11px; white-space: nowrap; }
 .rv-analysis-batch li[data-status="completed"] > span { color: var(--ws-signal); }

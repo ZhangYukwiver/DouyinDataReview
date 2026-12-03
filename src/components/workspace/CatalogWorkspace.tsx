@@ -305,6 +305,7 @@ function ScopedQuestion({ connection, label, scope, onOpenItem, onAiSettings }: 
   const ask = async () => {
     if (!question.trim() || busy) return;
     const config = loadAssistantConfig();
+    if (config.runtime === "cloud") { setError("云端只支持固定的视频精析任务。资料问答请切换到自配接口或本机 CLI。"); return; }
     if (!assistantConfigReady(config)) { onAiSettings(); return; }
     const current = new AbortController();
     controller.current = current; setBusy(true); setError(""); setResult(undefined);

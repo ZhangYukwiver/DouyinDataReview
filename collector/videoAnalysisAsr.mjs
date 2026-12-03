@@ -34,7 +34,7 @@ export class VideoAnalysisAsrError extends Error {
   }
 }
 
-const validEngine = (engine) => engine === "bcut" || engine === "qwen";
+const validEngine = (engine) => engine === "bcut" || engine === "qwen" || engine === "cloud";
 
 function checkSignal(signal) {
   if (signal?.aborted) {
@@ -363,21 +363,26 @@ function createOperationSignal(signal) {
   };
 }
 
-export async function transcribeAudio({ engine = "bcut", audioPath, signal, onProgress, ...options } = {}) {
+export async function transcribeAudio({ engine = "bcut", audioPath, signal, onProgress, cloudGateway, durationSeconds, taskId, ...options } = {}) {
   if (!validEngine(engine)) throw new VideoAnalysisAsrError("invalid_engine", "不支持的转写引擎。", { retryable: false });
   if (typeof audioPath !== "string" || !audioPath.trim()) throw new VideoAnalysisAsrError("invalid_audio", "缺少待转写的音频文件。", { retryable: false });
   checkSignal(signal);
   const operation = createOperationSignal(signal);
   try {
-    const result = engine === "bcut"
-      ? await transcribeBcut(audioPath, { ...options, signal: operation.signal, onProgress })
-      : await transcribeQwen(audioPath, { ...options, signal: operation.signal, onProgress });
+    const result = engine === "cloud"
+      ? await cloudGateway?.transcribeAudio({ audioPath, durationSeconds, taskId, idempotencyKey: options.idempotencyKey, signal: operation.signal })
+      : engine === "bcut"
+        ? await transcribeBcut(audioPath, { ...options, signal: operation.signal, onProgress })
+        : await transcribeQwen(audioPath, { ...options, signal: operation.signal, onProgress });
+    if (!Array.isArray(result)) throw new VideoAnalysisAsrError("cloud_gateway_unavailable", "云端 ASR 客户端尚未就绪。", { retryable: false });
+    report(onProgress, "complete", { message: engine === "cloud" ? "云端 ASR 转写完成。" : "转写完成。" });
     return result;
   } catch (error) {
     if (signal?.aborted) throw signal.reason ?? error;
     if (operation.signal.aborted && operation.signal.reason instanceof VideoAnalysisAsrError) throw operation.signal.reason;
-    if (error instanceof VideoAnalysisAsrError || error?.name === "AbortError") throw error;
-    throw new VideoAnalysisAsrError("asr_failed", `${engine === "bcut" ? "必剪" : "Qwen3-ASR"} 转写失败：${error?.message ?? "未知错误"}`, { retryable: true, cause: error });
+    if (engine === "cloud" || error instanceof VideoAnalysisAsrError || error?.name === "AbortError") throw error;
+    const label = engine === "bcut" ? "必剪" : engine === "cloud" ? "云端 ASR" : "Qwen3-ASR";
+    throw new VideoAnalysisAsrError("asr_failed", `${label} 转写失败：${error?.message ?? "未知错误"}`, { retryable: true, cause: error });
   } finally {
     operation.cleanup();
   }

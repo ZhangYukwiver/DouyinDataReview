@@ -46,7 +46,7 @@ export const videoIdOf = (record: PersonalVideoRecord) => record.videoId || /\/(
 
 export function analysisVideoIdOf(record: PersonalVideoRecord) {
   const id = videoIdOf(record);
-  return record.mediaType !== "image" && record.mediaType !== "live" && id && /^\d{1,24}$/u.test(id) ? id : null;
+  return record.mediaType !== "live" && id && /^\d{1,24}$/u.test(id) ? id : null;
 }
 
 /** Own only this player's comment tab; never close search/profile sessions. */

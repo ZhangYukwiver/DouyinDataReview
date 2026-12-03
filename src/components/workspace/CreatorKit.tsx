@@ -116,10 +116,11 @@ export function ErrorLine({ text, onRetry }: { text: string; onRetry?: () => voi
 }
 
 /** done：刚做完（已保存、已复制）时图标换成对勾弹出、迸一圈小点。 */
-export function SmallButton({ label, onPress, disabled = false, done = false, children }: { label: string; onPress: () => void; disabled?: boolean; done?: boolean; children?: React.ReactNode }) {
-  return <Pressable {...ws("btn")} accessibilityRole="button" accessibilityLabel={label} disabled={disabled} onPress={onPress} style={[styles.smallButton, disabled && { opacity: 0.45 }]}>
+export function SmallButton({ label, onPress, disabled = false, done = false, primary = false, children }: { label: string; onPress: () => void; disabled?: boolean; done?: boolean; primary?: boolean; children?: React.ReactNode }) {
+  return <Pressable {...ws(primary ? "btn primary" : "btn")} accessibilityRole="button" accessibilityLabel={label} disabled={disabled} onPress={onPress}
+    style={[styles.smallButton, primary && { backgroundColor: color.accentAction, borderColor: color.accentAction }, disabled && { opacity: 0.45 }]}>
     {done ? <View {...fx({ motion: "pop" })} style={styles.doneMark}><View {...fx({ motion: "burst" })} style={styles.burst} /><Check size={14} color={color.accent} strokeWidth={2.6} /></View> : children}
-    <Text style={styles.smallButtonText}>{label}</Text>
+    <Text style={[styles.smallButtonText, primary && { color: "#fff" }]}>{label}</Text>
   </Pressable>;
 }
 
