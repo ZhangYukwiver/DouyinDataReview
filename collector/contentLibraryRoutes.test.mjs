@@ -51,7 +51,7 @@ async function start(platforms = []) {
 
 describe("content library HTTP routes", () => {
   it("rebuilds from records, saves mixed-platform content, and manages topics", async () => {
-    const { runtime, request } = await start(["bilibili", "xiaohongshu"]);
+    const { runtime, request } = await start(["bilibili"]);
     const initial = await request("/v1/library?platform=douyin&limit=40");
     expect(initial.status).toBe(200);
     expect(initial.body).toMatchObject({ total: 1, items: [{ key: "douyin:100", platform: "douyin", title: "运镜教程" }] });
@@ -66,7 +66,7 @@ describe("content library HTTP routes", () => {
     }, chatMessages: [], chatConversations: [], warnings: [] }));
     expect((await request("/v1/library?platform=douyin&limit=1")).body.items[0].title).toBe("运镜教程（更新）");
 
-    const note = { platform: "xiaohongshu", accountId: "default", contentId: "note-1", title: "布光笔记", author: "乙", body: "柔光补光", url: "https://www.xiaohongshu.com/explore/note-1" };
+    const note = { platform: "bilibili", accountId: "default", contentId: "BV1NOTE00001", title: "布光笔记", author: "乙", body: "柔光补光", url: "https://www.bilibili.com/video/BV1NOTE00001" };
     expect((await request("/v1/library/save", { method: "POST", body: { ...note, accountId: "missing" } })).status).toBe(404);
     const saved = await request("/v1/library/save", { method: "POST", body: { ...note, sourceAccounts: [{ accountId: "missing" }] } });
     expect(saved.status).toBe(200);
@@ -75,9 +75,9 @@ describe("content library HTTP routes", () => {
     expect(created.status).toBe(201);
     const topicId = created.body.topic.id;
     expect((await request(`/v1/library/topics/${encodeURIComponent(topicId)}/items`, { method: "POST", body: { key: "douyin:100" } })).status).toBe(200);
-    expect((await request(`/v1/library/topics/${encodeURIComponent(topicId)}/items`, { method: "POST", body: { key: "xiaohongshu:note-1" } })).status).toBe(200);
+    expect((await request(`/v1/library/topics/${encodeURIComponent(topicId)}/items`, { method: "POST", body: { key: "bilibili:BV1NOTE00001" } })).status).toBe(200);
     const scoped = await request(`/v1/library?topicId=${encodeURIComponent(topicId)}&limit=40`);
-    expect(scoped.body.items.map(item => item.key).sort()).toEqual(["douyin:100", "xiaohongshu:note-1"]);
+    expect(scoped.body.items.map(item => item.key).sort()).toEqual(["bilibili:BV1NOTE00001", "douyin:100"]);
 
     const detail = await request(`/v1/library/items/${encodeURIComponent("douyin:100")}`);
     expect(detail.body.item.title).toBe("运镜教程（更新）");

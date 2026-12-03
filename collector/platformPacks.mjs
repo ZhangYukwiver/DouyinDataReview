@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { unzipSync } from "fflate";
 import { DOWNLOAD_MIRRORS, RELEASE_REPOSITORY } from "../docs/downloadSources.mjs";
 
-export const OPTIONAL_PLATFORMS = ["bilibili", "kuaishou", "heybox", "xiaohongshu"];
+export const OPTIONAL_PLATFORMS = ["bilibili", "kuaishou", "heybox"];
 export const packFilename = (id, version) => `platform-${id}-${version}.zip`;
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 const error = (status, message) => Object.assign(new Error(message), { status });

@@ -2,6 +2,7 @@ import type { PersonalVideoStats } from "../domain/personalRecords";
 import type { ExploreConnection } from "./explorer";
 import { collectorFetch } from "./localCollector";
 
+// 小红书已下线采集，只为内容库里已存的笔记保留名字
 export const platformLabels = { douyin: "抖音", xiaohongshu: "小红书", bilibili: "B 站", kuaishou: "快手", heybox: "小黑盒" } as const;
 export type ContentPlatform = keyof typeof platformLabels;
 /** 「登录抖音」「登录 B 站」：平台名是西文开头的前面空一格 */
@@ -15,7 +16,7 @@ export type PlatformAccount = {
 };
 export type AccountGroup = { activeId: string | null; accounts: PlatformAccount[] };
 // 小黑盒一次只登录一个号：登录和采集跟别的平台在同一页，但不能添加、切换
-export type PlatformDirectory = Record<Exclude<ContentPlatform, "heybox">, AccountGroup> & { heybox?: AccountGroup };
+export type PlatformDirectory = Record<Exclude<ContentPlatform, "heybox" | "xiaohongshu">, AccountGroup> & { heybox?: AccountGroup };
 export const accountLabel = (a: PlatformAccount) => a.note || a.nickname || (a.uid ? `用户 ${a.uid}` : a.id === "default" ? "默认账号" : `账号 ${a.id.slice(-4)}`);
 export function accountChoiceLabel(account: PlatformAccount, group: PlatformAccount[]) {
   const name = accountLabel(account);

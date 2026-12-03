@@ -243,7 +243,7 @@ jobs:
             `DouyinDataReview-${version}-x86_64.AppImage`,
             `DouyinDataReview-Setup-${version}.exe`,
             `DouyinDataReview-Setup-${version}.exe.blockmap`,
-            ...['bilibili', 'kuaishou', 'heybox', 'xiaohongshu'].map(id => `platform-${id}-${version}.zip`),
+            ...['bilibili', 'kuaishou', 'heybox'].map(id => `platform-${id}-${version}.zip`),
             'latest-linux.yml',
             'latest-mac.yml',
             'latest.yml',

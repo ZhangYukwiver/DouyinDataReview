@@ -31,7 +31,7 @@ it("installs only a verified selected platform, restores it offline and keeps ac
   const accounts = "/v1/platform-accounts";
   let call = await start();
   expect(await (await call(accounts)).json()).toMatchObject({ bilibiliEnabled: false, kuaishouEnabled: false, heyboxEnabled: false });
-  for (const id of ["bilibili", "kuaishou", "heybox", "xiaohongshu"]) {
+  for (const id of ["bilibili", "kuaishou", "heybox"]) {
     expect((await call("/v1/" + id)).status).toBe(404);
     expect((await readdir(directory)).includes(id)).toBe(false);
   }

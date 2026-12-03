@@ -34,7 +34,7 @@ async function main() {
   for (const id of OPTIONAL_PLATFORMS) {
     const files = {};
     const chunks = names.filter(name => name.startsWith(id + "Pack-") && name.endsWith(".js"));
-    assert.equal(chunks.length, id === "xiaohongshu" ? 0 : 1, "Unexpected workspace bundles for " + id);
+    assert.equal(chunks.length, 1, "Unexpected workspace bundles for " + id);
     for (const name of chunks) files[web + "/" + name] = await readFile(path.join(bundles, name));
     if (id === "bilibili") {
       for (const file of ["extension/bili.js", "extension/bili-content-scripts.json"]) files[file] = await readFile(path.join(root, file));

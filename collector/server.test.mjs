@@ -188,17 +188,17 @@ describe("collector accounts", () => {
   });
 
   it("deletes an active platform account by switching first and creates an empty last slot", async () => {
-    const { call } = await startPaired("platform-account-delete-", undefined, ["xiaohongshu"]);
-    const added = await call("/v1/platform-accounts/xiaohongshu", "POST");
+    const { call } = await startPaired("platform-account-delete-", undefined, ["bilibili"]);
+    const added = await call("/v1/platform-accounts/bilibili", "POST");
     expect(added.status).toBe(201);
     const secondId = added.body.account.id;
-    expect((await call(`/v1/platform-accounts/xiaohongshu/${secondId}/activate`, "POST")).status).toBe(200);
+    expect((await call(`/v1/platform-accounts/bilibili/${secondId}/activate`, "POST")).status).toBe(200);
 
-    const removedActive = await call(`/v1/platform-accounts/xiaohongshu/${secondId}`, "DELETE");
+    const removedActive = await call(`/v1/platform-accounts/bilibili/${secondId}`, "DELETE");
     expect(removedActive.status).toBe(200);
-    expect(removedActive.body).toMatchObject({ platform: "xiaohongshu", activeId: "default", accounts: [{ id: "default" }] });
+    expect(removedActive.body).toMatchObject({ platform: "bilibili", activeId: "default", accounts: [{ id: "default" }] });
 
-    const removedLast = await call("/v1/platform-accounts/xiaohongshu/default", "DELETE");
+    const removedLast = await call("/v1/platform-accounts/bilibili/default", "DELETE");
     expect(removedLast.status).toBe(200);
     expect(removedLast.body.accounts).toHaveLength(1);
     expect(removedLast.body.activeId).not.toBe("default");

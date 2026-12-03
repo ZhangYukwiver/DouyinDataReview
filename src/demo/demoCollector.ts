@@ -363,7 +363,7 @@ function libraryDemo(method: string, path: string, query: URLSearchParams, body:
 
 function answer(method: string, path: string, query: URLSearchParams, body: unknown): unknown {
   if (path === "/v1/platform-accounts") return { platforms: { douyin: { ...ACCOUNTS, accounts: ACCOUNTS.accounts.map(a => ({ ...a, loggedIn: false, lastSyncedAt: SAMPLE_AT.toISOString() })) },
-    xiaohongshu: { activeId: null, accounts: [] }, bilibili: { activeId: null, accounts: [] }, kuaishou: { activeId: null, accounts: [] } } };
+    bilibili: { activeId: null, accounts: [] }, kuaishou: { activeId: null, accounts: [] } } };
   if (path === "/v1/library" || path.startsWith("/v1/library/")) return libraryDemo(method, path, query, body);
   if (path === "/v1/creator/read" && method === "POST") return answerCreatorRead(body);
   if (path === "/v1/health") return { ok: true, version: 1 };
