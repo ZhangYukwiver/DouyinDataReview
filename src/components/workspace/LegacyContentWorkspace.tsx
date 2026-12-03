@@ -117,7 +117,6 @@ import { isDesktopApp } from "../../desktopRuntime";
 import { BadgeWall } from "./AchievementShelf";
 import { noteAchievementWorks, countAchievement, unlockAchievement } from "./achievements";
 import { ReportDashboard } from "./ReportDashboard";
-import { UsageSessionsButton } from "./UsageSessionsPanel";
 import { buildReportModel } from "./ReportWorkspace";
 import { alpha, workspaceColors as color, workspaceFonts as font, workspaceRadii as radius } from "./workspaceTheme";
 import { ease, fx, useCountUp, useDraw, useInView, ws } from "./motion";
@@ -641,7 +640,6 @@ export function ContentWorkspace({
             </>}
           </View>
           <View style={styles.topbarActions}>
-            <UsageSessionsButton connection={commentsConnection ?? null} compact={mobile} privacy={privacy} />
             {mobile ? (
               <Pressable
                 {...ws("w-mbtn")}

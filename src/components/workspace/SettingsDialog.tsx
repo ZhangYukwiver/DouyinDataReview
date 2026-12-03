@@ -7,6 +7,7 @@ import { canDragDesktopExtension, getDesktopOpenAtLogin, getDesktopQuitOnClose, 
 import { APP_STYLES, loadAppStyleFonts, loadFeedWords, saveFeedWords, STORY_STYLES, type AppStyle, type StoryStyle } from "../../services/appStyle";
 import { readFeedPreferences } from "../../services/feedPreferences";
 import { usageAutoSettings, type UsageAutoSettings } from "../../services/usageSessions";
+import { UsageSessionsPanel } from "./UsageSessionsPanel";
 import { DEFAULT_ASSISTANT_CONFIG, getMcpClient, isLocalAiRuntime, loadAssistantConfig, loadVideoModelConfig, mcpCommands, saveAssistantConfig, saveVideoModelConfig, type AssistantConfig, type McpClient, type VideoModelConfig } from "../../services/assistant";
 import { AiRuntimeField } from "./AiRuntimeField";
 import {
@@ -22,7 +23,7 @@ import { appUpdateAction, diagnosticText } from "./setupModel";
 import { alpha, palettes, workspaceColors as color, workspaceFonts as font, workspaceRadii as radius } from "./workspaceTheme";
 import type { BrowserConnectionPanelProps } from "./BrowserConnectionPanel";
 
-export type SettingsSection = "appearance" | "reading" | "privacy" | "account" | "data" | "feed" | "platforms" | "ai" | "about";
+export type SettingsSection = "appearance" | "reading" | "privacy" | "account" | "data" | "feed" | "platforms" | "usage" | "ai" | "about";
 
 export interface SettingsDialogProps {
   visible: boolean;
@@ -81,6 +82,7 @@ const SECTIONS: ReadonlyArray<{ key: SettingsSection; title: string }> = [
   { key: "privacy", title: "隐私" },
   { key: "data", title: "数据" },
   { key: "feed", title: "推荐流" },
+  { key: "usage", title: "使用记录" },
   { key: "ai", title: "AI" },
   { key: "about", title: "关于" },
 ];
@@ -185,6 +187,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
                 : tab === "privacy" ? <Privacy {...props} />
                     : tab === "data" ? <Data {...props} />
                       : tab === "feed" ? <><FeedPage {...props} /><FeedFilter {...props} /></>
+                        : tab === "usage" ? <Usage {...props} />
                         : tab === "ai" ? <Assistant {...props} />
                       : <About {...props} />}
           </ScrollView>
@@ -332,7 +335,7 @@ function Appearance({ appStyle, contentWidth, onChangeAppStyle, onChangeStorySty
   );
 }
 
-function Reading({ autoSyncEnabled, onToggleAutoSync, onToggleOpenAtLogin, openAtLogin, onToggleQuitOnClose, quitOnClose, browserConnection, collector, appStyle }: SettingsDialogProps & { openAtLogin: boolean | null; onToggleOpenAtLogin: () => void; quitOnClose: boolean | null; onToggleQuitOnClose: () => void }) {
+function Reading({ autoSyncEnabled, onToggleAutoSync, onToggleOpenAtLogin, openAtLogin, onToggleQuitOnClose, quitOnClose, browserConnection }: SettingsDialogProps & { openAtLogin: boolean | null; onToggleOpenAtLogin: () => void; quitOnClose: boolean | null; onToggleQuitOnClose: () => void }) {
   const videosAllowed = browserConnection?.status?.readPermissions?.videos !== false;
   return (
     <>
@@ -361,9 +364,16 @@ function Reading({ autoSyncEnabled, onToggleAutoSync, onToggleOpenAtLogin, openA
           <Toggle label="关闭窗口时退出应用" onPress={onToggleQuitOnClose} testID="settings-quit-on-close" value={quitOnClose} />
         </View>
       ) : null}
-      <AutoUsageSettings collector={collector} appStyle={appStyle} />
     </>
   );
+}
+
+function Usage({ collector, appStyle, privacy }: SettingsDialogProps) {
+  if (!collector) return <View style={styles.row}><RowCopy title="使用记录" detail="先连接本机采集器，才能看和记录使用时段。" /></View>;
+  return <>
+    <UsageSessionsPanel connection={collector} privacy={privacy} />
+    <AutoUsageSettings collector={collector} appStyle={appStyle} />
+  </>;
 }
 
 function AutoUsageSettings({ collector, appStyle }: Pick<SettingsDialogProps, "collector" | "appStyle">) {
@@ -405,7 +415,7 @@ function AutoUsageSettings({ collector, appStyle }: Pick<SettingsDialogProps, "c
           testID={`settings-usage-browser-${source.id}`}
           onPress={() => { void save({ ...settings, browser: source.id as UsageAutoSettings["browser"] }); }} />)}
       </View>
-      <Text style={styles.detail}>需先在浏览器开启远程调试。连接前无法判断打开了哪个网页，因此浏览器启动时就可能请求。拒绝或手动停止后，本次浏览器运行期间不再自动请求；也可到「使用记录」手动重试。</Text>
+      <Text style={styles.detail}>需先在浏览器开启远程调试。连接前无法判断打开了哪个网页，因此浏览器启动时就可能请求。拒绝或手动停止后，本次浏览器运行期间不再自动请求；也可以在上面手动开始记录。</Text>
     </View> : null}
     {error ? <Text accessibilityRole="alert" style={styles.detail}>{error}</Text> : null}
   </>;
