@@ -15,6 +15,7 @@ import { installDemoCollector } from "./src/demo/demoCollector";
 // 在线体验版（npm run build:demo）：用合成数据冒充本机采集器
 if (process.env.EXPO_PUBLIC_DEMO === "1" && Platform.OS === "web") installDemoCollector();
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
+import { ChatStudio } from "./src/components/workspace/ChatStudio";
 import {
   ContentWorkspace,
   CredentialBanner,
@@ -2241,6 +2242,9 @@ function AppContent() {
           platformSwitcher={space && (directory?.[space]?.accounts.length ?? 0) > 1 && <PlatformSwitcher platform={space} accounts={directory} disabled={switchingAccount || platformSwitching}
             onSelect={id => void chooseAccount(space, id).catch(e => showAlert("无法切换账号", e.message))}
             onManage={() => openAccounts(space)} />}
+          // 隐私模式下不开演绎台：画面上全是聊天正文和头像
+          studio={Platform.OS === "web" ? (incoming) => privacy ? <Empty text="隐私模式已开启。" />
+            : <ChatStudio connection={workspaceConnection} incoming={incoming} /> : undefined}
           douyinKnowledge={<KnowledgeWorkspace connection={workspaceConnection} accountId={collectorStatus?.account?.id ?? null}
             records={workspaceRecords} onOpenSettings={openSettings} onOpenAiSettings={() => openPreferences("ai")} />}
           heybox={heyboxEnabled ? privacy ? <Empty text="隐私模式已开启。" /> : HeyboxWorkspace

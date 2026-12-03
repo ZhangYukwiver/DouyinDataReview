@@ -55,7 +55,7 @@ export function conversationExportName(name: string | null, extension: "json" | 
 }
 
 export function saveConversationExport(data: ReturnType<typeof buildConversationExport>, selfId: string | null, format: "json" | "txt"): void {
-  const text = format === "json" ? JSON.stringify(data, null, 2) : "\uFEFF" + conversationText(data, selfId);
+  const text = format === "json" ? JSON.stringify(selfId ? { ...data, selfId } : data, null, 2) : "\uFEFF" + conversationText(data, selfId);
   const url = URL.createObjectURL(new Blob([text], { type: format === "json" ? "application/json;charset=utf-8" : "text/plain;charset=utf-8" }));
   try {
     const link = Object.assign(document.createElement("a"), { href: url, download: conversationExportName(data.chatConversations[0]?.name ?? null, format,

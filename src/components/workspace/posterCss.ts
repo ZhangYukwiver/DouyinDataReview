@@ -59,7 +59,8 @@ const NOT_SETUP = ':not([data-testid="setup-workspace"] *)';
 const blocks: string[] = [
   // ---------- 底子：零圆角零阴影，墨黑与新闻纸 ----------
   rule(P, `--pf:${INK};--pb:${PAPER};--ph:${SIG};--pa:${SIG};--ws-swarm:on`),
-  rule(`${P} *${NOT_SETUP}:not([data-ws~="c-im"] *)`, "border-radius:0!important;box-shadow:none!important;text-shadow:none!important"),
+  // 私信消息区和信息演绎台是照抖音画的，不吃零圆角
+  rule(`${P} *${NOT_SETUP}:not([data-ws~="c-im"] *):not(.cs-root *):not(.cs-root)`, "border-radius:0!important;box-shadow:none!important;text-shadow:none!important"),
   rule(`${P} ${NOT_SETUP}::selection`, `background:${SIG};color:${INK}`),
   rule(`${P} :focus-visible${NOT_SETUP}`, `outline:3px solid ${SIG}!important;outline-offset:2px!important`),
   rule(sel("g-ink"), INK_GROUND),

@@ -1,6 +1,7 @@
 import { readFile, stat } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
+import { readDouyinEmojiUrls, selectStudioEmojiUrls, STUDIO_EMOJI_PATH } from "../collector/douyinEmoji.mjs";
 
 const CONTENT_TYPES = new Map([
   [".css", "text/css; charset=utf-8"],
@@ -51,6 +52,8 @@ export async function startStaticServer({ rootDirectory, host = "127.0.0.1", por
   const absoluteRoot = path.resolve(rootDirectory);
   const indexPath = path.join(absoluteRoot, "index.html");
   const indexBody = await readFile(indexPath);
+  let studioEmojiRequest;
+  let studioEmojiRefreshAt = 0;
 
   const server = createServer(async (request, response) => {
     const headOnly = request.method === "HEAD";
@@ -64,6 +67,26 @@ export async function startStaticServer({ rootDirectory, host = "127.0.0.1", por
       pathname = new URL(request.url ?? "/", `http://${request.headers.host ?? host}`).pathname;
     } catch {
       send(response, 400, { "Content-Type": "text/plain; charset=utf-8" }, Buffer.from("Bad Request"), headOnly);
+      return;
+    }
+
+    if (pathname === STUDIO_EMOJI_PATH) {
+      try {
+        if (!studioEmojiRequest || Date.now() >= studioEmojiRefreshAt) {
+          studioEmojiRefreshAt = Date.now() + 3_600_000;
+          studioEmojiRequest = readDouyinEmojiUrls().then(selectStudioEmojiUrls).then(urls => {
+            if (Object.keys(urls).length === 0) throw new Error("清单缺少已核对的表情");
+            return urls;
+          }).catch(error => {
+            studioEmojiRequest = undefined;
+            throw error;
+          });
+        }
+        const urls = await studioEmojiRequest;
+        send(response, 200, { "Cache-Control": "no-store", "Content-Type": CONTENT_TYPES.get(".json") }, Buffer.from(JSON.stringify(urls)), headOnly);
+      } catch {
+        send(response, 502, { "Cache-Control": "no-store", "Content-Type": CONTENT_TYPES.get(".json") }, Buffer.from('{"error":"emoji_list_unavailable"}'), headOnly);
+      }
       return;
     }
 

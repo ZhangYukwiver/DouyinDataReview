@@ -35,6 +35,7 @@ import {
   LibraryBig,
   LayoutDashboard,
   MessageCircle,
+  Clapperboard,
   MessageSquareText,
   Music2,
   PanelLeftClose,
@@ -76,6 +77,9 @@ import type { ExploreConnection } from "../../services/explorer";
 import { DEFAULT_APP_STYLE, DEFAULT_STORY_STYLE, resolveStoryStyle, type AppStyle, type StoryStyle } from "../../services/appStyle";
 import Svg, { Circle } from "react-native-svg";
 import { ChatWorkspace } from "./ChatWorkspace";
+import type { StudioHandoff } from "../../services/chatStudioBridge";
+
+export type StudioIncoming = StudioHandoff & { key: number };
 import { CommentChatContext, type CommentRecipient } from "./CommentChatAvatar";
 import { chatUid } from "../../../collector/chatRecipient.mjs";
 import { MyCommentsView } from "./MyCommentsView";
@@ -128,7 +132,7 @@ type BilibiliView = keyof typeof BILIBILI_SIDES;
 const KUAISHOU_SIDES = { kuaishou: "catalog", kuaishouFeed: "feed", kuaishouExplore: "explore", kuaishouCreator: "creator" } as const;
 type KuaishouView = keyof typeof KUAISHOU_SIDES;
 type PlatformView = BilibiliView | KuaishouView;
-export type WorkspaceViewKey = PersonalRecordType | "live" | "feed_filtered" | "comments" | "summary" | "highlights" | "chat" | "feed" | "allFeed" | "explore" | "creator" | "assistant" | "knowledge" | "sources" | "catalog" | "topics" | "douyinKnowledge" | "heybox" | PlatformView;
+export type WorkspaceViewKey = PersonalRecordType | "live" | "feed_filtered" | "comments" | "summary" | "highlights" | "chat" | "studio" | "feed" | "allFeed" | "explore" | "creator" | "assistant" | "knowledge" | "sources" | "catalog" | "topics" | "douyinKnowledge" | "heybox" | PlatformView;
 export const isBilibiliSpace = (view: WorkspaceViewKey): view is BilibiliView => Object.hasOwn(BILIBILI_SIDES, view);
 export const isKuaishouSpace = (view: WorkspaceViewKey): view is KuaishouView => Object.hasOwn(KUAISHOU_SIDES, view);
 
@@ -141,6 +145,8 @@ export interface ContentWorkspaceProps {
   creator?: React.ReactNode;
   /** AI 助手是可选功能：没装就不传，侧栏也不出这一项 */
   assistant?: React.ReactNode;
+  /** 信息演绎台（聊天下面的页签）：仿抖音私信画面的编辑器；参数是聊天页带过来的会话 */
+  studio?: (incoming: StudioIncoming | null) => React.ReactNode;
   /** 知识库：视频解析的结果都收在这里 */
   knowledge?: React.ReactNode;
   bilibiliViews?: Record<BilibiliView, React.ReactNode>;
@@ -219,6 +225,7 @@ const navItems: NavItem<Exclude<SideKey, "library" | "report">>[] = [
   { id: "feed_filtered", label: "推荐流挡掉的", icon: Funnel, accent: color.green },
   { id: "comments", label: "我的评论", icon: MessageSquareText, accent: color.amber },
   { id: "chat", label: "聊天", icon: MessageCircle, accent: color.cyan },
+  { id: "studio", label: "演绎台", icon: Clapperboard, accent: color.cyan },
   { id: "summary", label: "持续报告", icon: LayoutDashboard, accent: color.green },
   { id: "highlights", label: "变化线索", icon: Star, accent: color.cyan },
 ];
@@ -230,8 +237,10 @@ const isLibraryView = (view: WorkspaceViewKey) => LIBRARY_VIEWS.some(item => ite
 type SideKey = Exclude<WorkspaceViewKey, PlatformView | "heybox" | "allFeed"> | "library" | "report";
 const libraryItems = navItems.filter((item) => isLibraryView(item.id));
 const reportItems = navItems.filter((item) => isReportView(item.id));
+// 演绎台是聊天的附属功能：侧栏只有「聊天」，进去后页顶两个页签
+const chatItems = navItems.filter((item) => item.id === "chat" || item.id === "studio");
 // 刷视频、探索、创作者中心和 AI 助手是工具页：不显示条数、隐私和重新读取
-const toolView = (view: WorkspaceViewKey | SideKey) => ["catalog", "topics", "douyinKnowledge", "feed", "explore", "creator", "assistant", "knowledge"].includes(view);
+const toolView = (view: WorkspaceViewKey | SideKey) => ["catalog", "topics", "douyinKnowledge", "feed", "explore", "creator", "assistant", "knowledge", "studio"].includes(view);
 // 「报告」这一项也不挂条数：条数在它的页签上
 const showsCount = (view: SideKey) => !toolView(view) && view !== "report" && view !== "sources";
 const sideItem = (id: SideKey) => navItems.find((item) => item.id === id)!;
@@ -248,9 +257,9 @@ const sideOf = (view: WorkspaceViewKey): SideKey =>
     : isKuaishouSpace(view) ? KUAISHOU_SIDES[view]
       : view === "allFeed" ? "feed" : isLibraryView(view) || view === "heybox" ? "catalog"
         : isReportView(view) ? "report"
-          : view === "douyinKnowledge" ? "knowledge" : view;
+          : view === "douyinKnowledge" ? "knowledge" : view === "studio" ? "chat" : view;
 export const isDouyinSpace = (view: WorkspaceViewKey) =>
-  isLibraryView(view) || isReportView(view) || ["feed", "explore", "creator", "chat", "douyinKnowledge"].includes(view);
+  isLibraryView(view) || isReportView(view) || ["feed", "explore", "creator", "chat", "studio", "douyinKnowledge"].includes(view);
 
 const webPointer = Platform.OS === "web" ? ({ cursor: "pointer" } as object) : null;
 
@@ -279,7 +288,7 @@ export function ContentWorkspace({
   creator,
   assistant,
   knowledge,
-  bilibiliViews, bilibiliAccount, kuaishouViews, kuaishouAccount, heybox, allFeed, catalog, topics, platformSwitcher, douyinKnowledge,
+  bilibiliViews, bilibiliAccount, kuaishouViews, kuaishouAccount, heybox, allFeed, catalog, topics, platformSwitcher, douyinKnowledge, studio,
   activeView,
   records,
   liveRecords = null,
@@ -382,7 +391,7 @@ export function ContentWorkspace({
   const feedVideos = useFeedFilteredVideos(commentsConnection, activeView === "feed_filtered");
   const myComments = useMyComments(commentsConnection, status?.account?.id, status?.state, activeView === "comments");
   const counts: Record<SideKey, number> = {
-    catalog: 0, topics: 0, douyinKnowledge: 0,
+    catalog: 0, topics: 0, douyinKnowledge: 0, studio: 0,
     sources: 0,
     feed: 0,
     explore: 0,
@@ -442,7 +451,8 @@ export function ContentWorkspace({
   const chips: Chip[] | null =
     sideKey === "catalog" ? [chip("all", "全部", "catalog"), chip("douyin", "抖音", lastLibraryView.current, isLibraryView(activeView)), ...optionalChips, ...(heybox ? [chip("heybox", "小黑盒", "heybox")] : [])]
       : sideKey === "feed" || sideKey === "explore" || sideKey === "chat" || sideKey === "creator"
-        ? [...(sideKey === "feed" && allFeed !== undefined ? [chip("all", "全部", "allFeed")] : []), chip("douyin", "抖音", sideKey === "feed" && feed === undefined ? null : sideKey), ...optionalChips]
+        ? [...(sideKey === "feed" && allFeed !== undefined ? [chip("all", "全部", "allFeed")] : []),
+          chip("douyin", "抖音", sideKey === "feed" && feed === undefined ? null : sideKey, sideKey === "chat" ? activeView === "chat" || activeView === "studio" : undefined), ...optionalChips]
         : sideKey === "report" ? [chip("douyin", "抖音", activeView, true), ...optionalChips]
           : sideKey === "knowledge" ? [chip("all", "内容库问答", "knowledge"), chip("notes", "视频解析笔记", douyinKnowledge ? "douyinKnowledge" : null)] : null;
   const chipsRow = chips ? (
@@ -473,6 +483,12 @@ export function ContentWorkspace({
   useEffect(() => {
     if (activeView !== "chat" || commentChat?.selfUid !== selfUid) setCommentChat(null);
   }, [activeView, selfUid, commentChat]);
+  // 聊天页「演绎台」：把会话交给演绎台再切过去（key 每次不同，同一会话再点也会重新带入）
+  const [studioIncoming, setStudioIncoming] = useState<StudioIncoming | null>(null);
+  const openStudio = (handoff: StudioHandoff) => {
+    setStudioIncoming({ ...handoff, key: Date.now() });
+    changeView("studio");
+  };
   const openCommentChat = (recipient: CommentRecipient) => {
     if (!selfUid) return;
     const direct = `0:1:${selfUid}:${recipient.uid}`;
@@ -530,7 +546,8 @@ export function ContentWorkspace({
 
   // 极简：内容库和报告的页签直接放进顶栏，替掉和选中页签重复的标题，少一行横条
   const tabsInTop = appStyle === "minimal" && !mobile;
-  const hubItems = isLibraryView(activeView) ? libraryItems : reportView ? reportItems : null;
+  const chatHub = studio && !platformActive && sideKey === "chat";
+  const hubItems = isLibraryView(activeView) ? libraryItems : reportView ? reportItems : chatHub ? chatItems : null;
   const libraryTabs = hubItems ? (
     <View {...ws("w-libtabs")} accessibilityRole="tablist" style={[styles.libraryTabs, mobile && styles.libraryTabsMobile]}>
       {hubItems.map((item) => {
@@ -546,11 +563,11 @@ export function ContentWorkspace({
             {...fx({ hover: "tint", ws: on ? "c-filter on" : "c-filter" })}
             onPress={() => changeView(item.id)}
             style={({ pressed }) => [styles.libraryTab, on && { backgroundColor: alpha(item.accent, 0.13) }, pressed && styles.buttonPressed, webPointer]}
-            testID={`${reportView ? "report" : "library"}-tab-${item.id}`}
+            testID={`${reportView ? "report" : chatHub ? "chat" : "library"}-tab-${item.id}`}
           >
             <Icon color={on ? item.accent : color.textMuted} size={15} strokeWidth={on ? 2.4 : 2} />
             <Text numberOfLines={1} style={[styles.libraryTabText, on && styles.libraryTabTextOn]}>{item.label}</Text>
-            <Text {...ws("mono")} style={[styles.libraryTabCount, on && { color: item.accent }]}>{formatCompactNumber(counts[item.id])}</Text>
+            {item.id === "studio" ? null : <Text {...ws("mono")} style={[styles.libraryTabCount, on && { color: item.accent }]}>{formatCompactNumber(counts[item.id])}</Text>}
           </Pressable>
         );
       })}
@@ -665,7 +682,7 @@ export function ContentWorkspace({
                 <Text numberOfLines={1} style={styles.replayButtonText}>{replayLabel}</Text>
               </Pressable>
             ) : null}
-            {(!activeTool || platformActive || ["catalog", "heybox", "topics", "knowledge"].includes(activeView)) ? <Pressable
+            {(!activeTool || platformActive || ["catalog", "heybox", "topics", "knowledge", "studio"].includes(activeView)) ? <Pressable
               accessibilityLabel={privacy ? "关闭隐私模式" : "开启隐私模式"}
               accessibilityRole="switch"
               accessibilityState={{ checked: privacy }}
@@ -717,9 +734,10 @@ export function ContentWorkspace({
         ) : null}
 
         <CommentChatContext.Provider value={selfUid && !platformActive ? { selfUid, connection: commentsConnection ?? null, open: openCommentChat } : null}>
-        {activeView === "allFeed" ? allFeed : biliActive ? bilibiliViews?.[activeView] : ksActive ? kuaishouViews?.[activeView] : activeView === "heybox" ? heybox : activeView === "catalog" ? catalog : activeView === "topics" ? topics : activeView === "douyinKnowledge" ? douyinKnowledge : activeView === "sources" ? sources : activeView === "feed" ? feed : activeView === "explore" ? explore : activeView === "creator" ? creator : activeView === "assistant" ? assistant : activeView === "knowledge" ? knowledge : activeView === "chat" ? (
+        {activeView === "allFeed" ? allFeed : biliActive ? bilibiliViews?.[activeView] : ksActive ? kuaishouViews?.[activeView] : activeView === "heybox" ? heybox : activeView === "catalog" ? catalog : activeView === "topics" ? topics : activeView === "douyinKnowledge" ? douyinKnowledge : activeView === "sources" ? sources : activeView === "feed" ? feed : activeView === "explore" ? explore : activeView === "creator" ? creator : activeView === "assistant" ? assistant : activeView === "knowledge" ? knowledge : activeView === "studio" ? studio?.(studioIncoming) : activeView === "chat" ? (
           <ChatWorkspace
             key={selfUid}
+            onOpenStudio={studio ? openStudio : undefined}
             recipient={commentChat?.selfUid === selfUid ? commentChat : null}
             busy={chatBusy}
             connected={chatConnected}

@@ -2012,9 +2012,10 @@ export async function startCollectorServer({
           message: known ? error.message : malformed ? "语音请求无效。" : audio ? "语音没取到，请稍后重试。" : "语音转写失败，请稍后重试。",
         });
       } finally { clearTimeout(timeout); response.off("close", abort); }
-    } else if ((request.method === "POST" && url.pathname === "/v1/chat/messages") || (request.method === "GET" && url.pathname === "/v1/chat/streaks")) {
+    } else if ((request.method === "POST" && url.pathname === "/v1/chat/messages") || (request.method === "GET" && ["/v1/chat/streaks", "/v1/chat/stickers"].includes(url.pathname))) {
       try {
-        const result = url.pathname.endsWith("/streaks") ? await collector.readChatStreaks() : await collector.readChatMessages(await readJsonBody(request));
+        const result = url.pathname.endsWith("/streaks") ? await collector.readChatStreaks()
+          : url.pathname.endsWith("/stickers") ? await collector.readChatStickers() : await collector.readChatMessages(await readJsonBody(request));
         sendJson(response, 200, result);
       } catch (error) {
         const known = error instanceof ChatSendError || error instanceof DirectHistoryError;

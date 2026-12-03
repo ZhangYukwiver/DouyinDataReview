@@ -48,6 +48,7 @@ import { readDouyinFolders } from "./douyinFolders.mjs";
 import { DirectApiClient, loadDirectSession, saveDirectSession, sameDirectSession, needsDirectSessionRefresh } from "./directApi.mjs";
 import { readDirectCredentialMaterial, initializeDirectCredentialMaterial, completeDirectCredentialExport, requireDirectCredentials } from "./directCredentials.mjs";
 import { DirectChatClient } from "./directChat.mjs";
+import { fetchCustomStickers } from "./chatStickers.mjs";
 import { fetchVoiceAudio, transcribeVoiceMessages, VOICE_BATCH_SIZE } from "./chatVoice.mjs";
 import { BrowserConnectionError } from "./browserConnection.mjs";
 import { writeDesktopTemplate } from "./desktopClient.mjs";
@@ -1608,6 +1609,15 @@ export class DouyinCollector {
 
   async readChatStreaks() {
     return this.chatClientForReading().streaks();
+  }
+
+  // 账号自己收藏的表情包（信息演绎台的表情面板用）。只读，半小时内不重复拉；换账号时整个采集器会重建，缓存跟着清掉
+  async readChatStickers({ signal } = {}) {
+    this.assertReadPermission("chat");
+    if (this.stickerCache && Date.now() - this.stickerCache.at < 1_800_000) return { stickers: this.stickerCache.stickers };
+    const stickers = await fetchCustomStickers(await this.ensureDirectApi({ signal }), { signal });
+    this.stickerCache = { at: Date.now(), stickers };
+    return { stickers };
   }
 
   async getDirectChatClient(options = {}) {

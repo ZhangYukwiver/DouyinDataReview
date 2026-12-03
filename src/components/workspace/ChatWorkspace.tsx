@@ -18,6 +18,7 @@ import {
 import {
   Check,
   ChevronLeft,
+  Clapperboard,
   Flame,
   LockKeyhole,
   MessageCircle,
@@ -62,6 +63,7 @@ import { CHAT_EMOJI } from "../../domain/chatEmoji";
 import { renderEmojiText } from "./emojiText";
 import { SparkCardPreview } from "./SparkCardPreview";
 import { buildConversationExport, saveConversationExport } from "../../services/conversationExport";
+import { studioHandoff, type StudioHandoff } from "../../services/chatStudioBridge";
 import { GroupExportDialog } from "./DataExportDialog";
 import type { CommentRecipient } from "./CommentChatAvatar";
 
@@ -94,6 +96,8 @@ export interface ChatWorkspaceProps {
   videoRecords?: PersonalRecordCollection;
   onOpenRecord: (url: string) => Promise<void>;
   onOpenSettings: () => void;
+  /** 工作台里有演绎台时给：把会话带过去并切到演绎台；不给就不显示按钮 */
+  onOpenStudio?: (handoff: StudioHandoff) => void;
 }
 
 export interface ChatConversationRow {
@@ -241,6 +245,7 @@ export function ChatWorkspace({
   videoRecords,
   onOpenRecord,
   onOpenSettings,
+  onOpenStudio,
 }: ChatWorkspaceProps) {
   const rows = useMemo(() => buildChatConversationRows(messages, conversations, recipient), [conversations, messages, recipient]);
   // Use the authenticated Douyin UID, not the local account directory ID or
@@ -484,6 +489,7 @@ export function ChatWorkspace({
             />
           ) : <ChatDetailPane
             key={selectedForDetail?.id ?? "none"}
+            onOpenStudio={onOpenStudio}
             mobile={mobile}
             onBack={() => setMobileDetail(false)}
             onOpenRecord={onOpenRecord}
@@ -725,6 +731,7 @@ function ChatListEmpty({ busy, hasQuery, onOpenSettings, privacy }: { busy: bool
 
 function ChatDetailPane({
   live,
+  onOpenStudio,
   mobile,
   onBack,
   onOpenRecord,
@@ -753,6 +760,7 @@ function ChatDetailPane({
   sendBlock: string | null;
   /** 这个会话的火花（抖音给的或本机估算的），纪念卡用 */
   spark: Spark | null;
+  onOpenStudio?: (handoff: StudioHandoff) => void;
 }) {
   const messageListRef = useRef<FlatList<ChatMessage>>(null);
   const [cardOpen, setCardOpen] = useState(false);
@@ -818,6 +826,16 @@ function ChatDetailPane({
       setExportError(null);
     } catch (error) { setExportError(error instanceof Error ? error.message : "导出失败，请重试。"); }
   };
+  // 带进信息演绎台：好友用本地消息，群用这次现读到的那批（群消息不存本机）
+  const studioMessages = group ? groupMessages.messages : row.messages;
+  const openStudio = () => {
+    if (!onOpenStudio) return;
+    try {
+      onOpenStudio(studioHandoff({ id: row.id, kind: row.kind, name: row.name, avatarUrl: row.avatarUrl, messageCount: row.messageCount, ownMessageCount: row.ownMessageCount },
+        studioMessages, selfId, { sparkDays: spark?.days ?? 0 }));
+      setExportError(null);
+    } catch (error) { setExportError(error instanceof Error ? error.message : "没能打开演绎台，请重试。"); }
+  };
   const visibleMessages = group ? groupMessages.messages : localMessages;
   const loadOlder = () => {
     const node = messageListRef.current?.getScrollableNode?.();
@@ -863,6 +881,13 @@ function ChatDetailPane({
             <Pressable {...ws("btn small")} accessibilityRole="button" accessibilityLabel="导出群聊记录"
               onPress={() => setGroupExportOpen(true)} style={styles.receptionButton} testID="chat-group-export">
               <Text style={styles.receptionButtonText}>导出记录</Text>
+            </Pressable>
+          ) : null}
+          {Platform.OS === "web" && onOpenStudio && !privacy && studioMessages.length > 0 ? (
+            <Pressable {...ws("btn small")} accessibilityRole="button" accessibilityLabel="在信息演绎台里打开这段聊天"
+              onPress={openStudio} style={({ pressed }) => [styles.receptionButton, pressed && styles.pressed, webPointer]} testID="chat-open-studio">
+              <Clapperboard color={color.textSecondary} size={13} strokeWidth={2} />
+              <Text style={styles.receptionButtonText}>演绎台</Text>
             </Pressable>
           ) : null}
           <View {...ws("stamp-ghost c-ro")} style={styles.readonlyBadge}>

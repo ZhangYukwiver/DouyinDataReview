@@ -1,0 +1,86 @@
+{
+  "schemaVersion": 2,
+  "exportedAt": "2026-01-01T08:00:00.000Z",
+  "source": "collector",
+  "parts": [
+    "chat"
+  ],
+  "updatedAt": null,
+  "records": {
+    "watch_history": [],
+    "liked_videos": [],
+    "favorite_videos": []
+  },
+  "chatConversations": [
+    {
+      "id": "0:1:10:20",
+      "kind": "friend",
+      "name": "样例会话",
+      "messageCount": 3,
+      "ownMessageCount": 0
+    }
+  ],
+  "chatMessages": [
+    {
+      "id": "photo",
+      "conversationId": "0:1:10:20",
+      "conversationType": "friend",
+      "conversationName": "样例会话",
+      "senderId": "20",
+      "senderName": "样例成员",
+      "sentAt": "2026-01-01T08:00:00.000Z",
+      "type": "share",
+      "text": "[分享图文]测试作品",
+      "mediaUrl": "https://p3.douyinpic.com/fixture/photo.webp",
+      "share": {
+        "title": "[分享图文]测试作品",
+        "author": null,
+        "coverUrl": "https://p3.douyinpic.com/fixture/photo.webp",
+        "url": "https://www.douyin.com/video/100"
+      },
+      "callDurationSeconds": null,
+      "senderAvatarUrl": "https://p3.douyinpic.com/fixture/avatar.png"
+    },
+    {
+      "id": "video",
+      "conversationId": "0:1:10:20",
+      "conversationType": "friend",
+      "conversationName": "样例会话",
+      "senderId": "20",
+      "senderName": "样例成员",
+      "sentAt": "2026-01-01T08:00:00.000Z",
+      "type": "share",
+      "text": "[分享视频]测试作品",
+      "mediaUrl": "https://p3.douyinpic.com/fixture/video.webp",
+      "share": {
+        "title": "[分享视频]测试作品",
+        "author": null,
+        "coverUrl": "https://p3.douyinpic.com/fixture/video.webp",
+        "url": "https://www.douyin.com/video/101"
+      },
+      "callDurationSeconds": null,
+      "senderAvatarUrl": "https://p3.douyinpic.com/fixture/avatar.png"
+    },
+    {
+      "id": "generic",
+      "conversationId": "0:1:10:20",
+      "conversationType": "friend",
+      "conversationName": "样例会话",
+      "senderId": "20",
+      "senderName": "样例成员",
+      "sentAt": "2026-01-01T08:00:00.000Z",
+      "type": "share",
+      "text": "测试作品",
+      "mediaUrl": "https://p3.douyinpic.com/fixture/generic~tplv-cover.image",
+      "share": {
+        "title": "测试作品",
+        "author": "示例作者",
+        "coverUrl": "https://p3.douyinpic.com/fixture/generic~tplv-cover.image",
+        "url": "https://www.douyin.com/video/102"
+      },
+      "callDurationSeconds": null,
+      "senderAvatarUrl": "https://p3.douyinpic.com/fixture/avatar.png"
+    }
+  ],
+  "warnings": []
+}
