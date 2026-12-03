@@ -10,6 +10,8 @@ import {
   type KnowledgeAnswer, type KnowledgeHit, type KnowledgeModelState, type KnowledgeView,
 } from "../../services/knowledge";
 import { analysisVideoIdOf } from "../../services/videoFeed";
+import type { VideoAnalysisKind } from "../../services/videoAnalysis";
+import { CollectionSummaryReader, type CollectionSummarySource } from "./CollectionSummaryReader";
 import { Empty, ErrorLine, kit, Loading, SmallButton } from "./CreatorKit";
 import { Markdown } from "./markdownView";
 import { VideoAnalysisDialog } from "./VideoAnalysisPanel";
@@ -19,9 +21,12 @@ import { ws } from "./motion";
 type Props = { connection: ExploreConnection | null; accountId: string | null; records: PersonalRecordCollection; onOpenSettings: () => void; onOpenAiSettings: () => void };
 type Semantic = { phase: "off" | "downloading" | "loading" | "embedding" | "ready" | "failed"; message: string };
 
-const kindLabel = { transcript: "逐字稿", notes: "学习笔记", script: "分镜脚本" } as const;
+const kindLabel: Record<VideoAnalysisKind | "collection-summary", string> = {
+  transcript: "逐字稿", notes: "学习笔记", script: "分镜脚本", ocr: "图文 OCR", "collection-summary": "收藏夹主题综述",
+};
 const mb = (bytes: number) => (bytes / 1024 / 1024).toFixed(1);
 const AI_NOTICE = "先到「设置 → AI」填好模型，再向知识库提问。";
+const CLOUD_NOTICE = "云端只支持固定的视频精析任务。自由问答请切换到自配接口或本机 CLI。";
 const message = (error: unknown, fallback: string) => (error instanceof Error && error.message ? error.message : fallback);
 
 export function KnowledgeWorkspace({ connection: given, accountId, records, onOpenSettings, onOpenAiSettings }: Props) {
@@ -40,7 +45,8 @@ export function KnowledgeWorkspace({ connection: given, accountId, records, onOp
   const [hits, setHits] = useState<KnowledgeHit[] | null>(null);
   const [answer, setAnswer] = useState<(KnowledgeAnswer & { question: string }) | null>(null);
   const [notice, setNotice] = useState("");
-  const [opened, open] = useState<{ videoId: string; title: string } | null>(null);
+  const [opened, open] = useState<{ videoId: string; title: string; sourceUrl?: string; summaryId?: string } | null>(null);
+  const [citation, setCitation] = useState<CollectionSummarySource | null>(null);
   const asking = useRef<AbortController | null>(null);
   const [previousQuestion, setPreviousQuestion] = useState("");
 
@@ -52,6 +58,7 @@ export function KnowledgeWorkspace({ connection: given, accountId, records, onOp
     setHits(null);
     setNotice("");
     setBusy("");
+    open(null); setCitation(null);
     return () => { asking.current?.abort(); };
   }, [connection, accountId]);
 
@@ -64,6 +71,8 @@ export function KnowledgeWorkspace({ connection: given, accountId, records, onOp
     return index;
   }, [records]);
   const titleOf = (item: { videoId: string; title: string }) => item.title || titles.get(item.videoId) || `视频 ${item.videoId}`;
+  const openHit = (hit: KnowledgeHit) => open({ videoId: hit.videoId, title: titleOf(hit), sourceUrl: hit.sourceUrl,
+    ...(hit.kind === "collection-summary" ? { summaryId: hit.videoId.slice("collection-".length) } : {}) });
 
   // 收录了哪些解析、算了多少向量
   useEffect(() => {
@@ -140,6 +149,7 @@ export function KnowledgeWorkspace({ connection: given, accountId, records, onOp
     const text = query.trim();
     if (!text || busy) return;
     const config = loadAssistantConfig();
+    if (config.runtime === "cloud") { setNotice(CLOUD_NOTICE); return; }
     if (!assistantConfigReady(config)) { setNotice(AI_NOTICE); return; }
     const controller = new AbortController();
     asking.current = controller;
@@ -162,6 +172,8 @@ export function KnowledgeWorkspace({ connection: given, accountId, records, onOp
     : semantic.phase === "embedding" ? `正在计算语义向量 ${embedded} 段`
     : semantic.phase === "ready" ? "关键词 + 本机语义混合检索"
     : "";
+  const summaries = view?.documents.filter(doc => doc.kind === "collection-summary") ?? [];
+  const documents = view?.documents.filter(doc => doc.kind !== "collection-summary") ?? [];
 
   return <ScrollView testID="knowledge-workspace" style={styles.root} contentContainerStyle={styles.content}>
     <View style={{ gap: 6 }}>
@@ -183,16 +195,16 @@ export function KnowledgeWorkspace({ connection: given, accountId, records, onOp
         {previousQuestion ? <SmallButton label="新问题" disabled={!!busy} onPress={() => { setPreviousQuestion(""); setQuery(""); setAnswer(null); setNotice(""); }} /> : null}
         {busy === "ask" ? <SmallButton label="停止" onPress={() => asking.current?.abort()} /> : null}
       </View>
-      {notice ? <View style={kit.row}><Text style={[kit.body, { flex: 1 }]}>{notice}</Text>{notice === AI_NOTICE ? <SmallButton label="去设置" onPress={onOpenAiSettings} /> : null}</View> : null}
+      {notice ? <View style={kit.row}><Text style={[kit.body, { flex: 1 }]}>{notice}</Text>{notice === AI_NOTICE || notice === CLOUD_NOTICE ? <SmallButton label="去设置" onPress={onOpenAiSettings} /> : null}</View> : null}
       {answer ? <View style={{ gap: 12 }}>
         <Text style={kit.subhead}>{answer.question}</Text>
         <Markdown text={answer.answer} />
         {answer.missing ? <Text style={kit.muted}>资料还缺少：{answer.missing}</Text> : null}
         {answer.citationWarning ? <Text style={[kit.muted, { color: color.danger }]}>{answer.citationWarning}</Text> : null}
         <Text style={kit.muted}>引用的片段</Text>
-        {answer.sources.map(hit => <Passage key={hit.id} hit={hit} title={titleOf(hit)} onOpen={() => open({ videoId: hit.videoId, title: titleOf(hit) })} />)}
+        {answer.sources.map(hit => <Passage key={hit.id} hit={hit} title={titleOf(hit)} onOpen={() => openHit(hit)} />)}
       </View> : null}
-      {hits ? hits.length ? <View style={{ gap: 10 }}>{hits.map(hit => <Passage key={hit.id} hit={hit} title={titleOf(hit)} onOpen={() => open({ videoId: hit.videoId, title: titleOf(hit) })} />)}</View>
+      {hits ? hits.length ? <View style={{ gap: 10 }}>{hits.map(hit => <Passage key={hit.id} hit={hit} title={titleOf(hit)} onOpen={() => openHit(hit)} />)}</View>
         : <Empty small text="没有检索到相关段落，换个说法试试。" /> : null}
     </View>
 
@@ -203,19 +215,37 @@ export function KnowledgeWorkspace({ connection: given, accountId, records, onOp
       </View>
       {error ? <ErrorLine text={error} onRetry={() => refresh(v => v + 1)} />
         : !view ? <Loading label="正在读取知识库" />
-        : !view.documents.length ? <Empty lines={["还没有解析内容。", "在内容库、播放器或 AI 助手里点「解析视频」，做好的逐字稿、学习笔记和分镜脚本会自动收进来。"]} />
-        : view.documents.map(doc => <Pressable key={doc.id} accessibilityRole="button" accessibilityLabel={`查看解析：${titleOf(doc)}`}
-            onPress={() => open({ videoId: doc.videoId, title: titleOf(doc) })} style={({ pressed }) => [styles.row, pressed && { backgroundColor: color.surfaceMuted }]}>
+        : !view.documents.length ? <Empty lines={["还没有解析内容。", "在内容库、播放器或 AI 助手里点「解析视频」，做好的解析结果会自动收进来。"]} />
+        : <>{summaries.length > 0 && <>
+          <Text accessibilityRole="header" style={kit.subhead}>收藏夹主题综述</Text>
+          {summaries.map(doc => <Pressable key={doc.id} accessibilityRole="button" accessibilityLabel={`阅读综述：${titleOf(doc)}`}
+            onPress={() => open({ videoId: doc.videoId, title: titleOf(doc), summaryId: doc.videoId.slice("collection-".length) })}
+            style={({ pressed }) => [styles.row, pressed && { backgroundColor: color.surfaceMuted }]}>
+            <View style={{ flex: 1, gap: 3 }}>
+              <Text style={kit.body} numberOfLines={1}>{titleOf(doc)}</Text>
+              <Text style={kit.muted} numberOfLines={1}>{[doc.createdAt && new Date(doc.createdAt).toLocaleString("zh-CN"),
+                doc.itemCount !== undefined && `覆盖 ${doc.itemCount} 条`, doc.overview].filter(Boolean).join(" · ")}</Text>
+            </View><ChevronRight size={16} color={color.textMuted} />
+          </Pressable>)}
+        </>}
+        {documents.map(doc => <Pressable key={doc.id} accessibilityRole="button" accessibilityLabel={`查看解析：${titleOf(doc)}`}
+            onPress={() => open({ videoId: doc.videoId, title: titleOf(doc), sourceUrl: doc.sourceUrl })} style={({ pressed }) => [styles.row, pressed && { backgroundColor: color.surfaceMuted }]}>
             <Text style={styles.badge}>{kindLabel[doc.kind]}</Text>
             <View style={{ flex: 1, gap: 3 }}>
               <Text style={kit.body} numberOfLines={1}>{titleOf(doc)}</Text>
               <Text style={kit.muted} numberOfLines={1}>{[doc.createdAt && new Date(doc.createdAt).toLocaleString("zh-CN"), `${doc.chars} 字 · ${doc.chunks} 段`, doc.model].filter(Boolean).join(" · ")}</Text>
             </View>
             <ChevronRight size={16} color={color.textMuted} />
-          </Pressable>)}
+          </Pressable>)}</>}
     </View>
-    {opened && <VideoAnalysisDialog key={opened.videoId} connection={connection} accountId={accountId} videoId={opened.videoId} title={opened.title}
-      onClose={() => { open(null); refresh(v => v + 1); }} />}
+    {opened && (opened.summaryId
+      ? <CollectionSummaryReader key={`${opened.summaryId}-${revision}`} connection={connection} accountId={accountId} batchId={opened.summaryId} onOpenSource={setCitation} />
+      : <VideoAnalysisDialog key={opened.videoId} connection={connection} accountId={accountId} videoId={opened.videoId} title={opened.title}
+        mediaType={opened.sourceUrl ? "image" : "video"} sourceUrl={opened.sourceUrl}
+        onClose={() => { open(null); refresh(v => v + 1); }} />)}
+    {citation && <VideoAnalysisDialog key={`${citation.recordId}-${citation.resultKey}`} connection={connection} accountId={accountId}
+      videoId={citation.recordId} title={citation.title} mediaType={citation.mediaType} platform={citation.platform} sourceUrl={citation.sourceUrl}
+      initialResultKey={citation.resultKey} onClose={() => setCitation(null)} />}
   </ScrollView>;
 }
 

@@ -3,19 +3,21 @@ import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
 import { type AiRuntime, type AiRuntimeStatus, getAiRuntimes, isLocalAiRuntime } from "../../services/assistant";
 import type { ExploreConnection } from "../../services/explorer";
 import { kit, Segmented, SmallButton } from "./CreatorKit";
+import { CloudCreditsButton, useCloudCredits } from "./CloudCreditsDialog";
 import { workspaceColors as color, workspaceFonts as font } from "./workspaceTheme";
 
 // AI 助手的设置：选接口还是本机 AI，选了本机的就显示检测结果。
 
 // 选项上只写「Claude」：海报风格的分段按钮更宽，放不下「Claude Code」，说明文字里写全称
 const OPTIONS: Array<{ label: string; value: AiRuntime }> = [
+  { label: "云端", value: "cloud" },
   { label: "接口", value: "api" },
   { label: "Codex", value: "codex" },
   { label: "Claude", value: "claude" },
   { label: "WorkBuddy", value: "workbuddy" },
 ];
 
-export const RUNTIME_LABELS: Record<AiRuntime, string> = { api: "接口", codex: "Codex", claude: "Claude Code", workbuddy: "WorkBuddy" };
+export const RUNTIME_LABELS: Record<AiRuntime, string> = { cloud: "云端精析", api: "接口", codex: "Codex", claude: "Claude Code", workbuddy: "WorkBuddy" };
 
 // 检测结果整个页面共用（按采集器地址分）：设置面板、对话页、切走再回来都不重查，点「重新检测」才查
 type Checked = { runtimes: AiRuntimeStatus[] | null; loading: boolean; error: string | null };
@@ -84,9 +86,22 @@ function statusText(connection: ExploreConnection | null, runtime: AiRuntime, st
 /** value 跟着面板里还没保存的草稿走：没点保存也能看到「没找到 Codex」。 */
 export function AiRuntimeField({ connection, value, onChange }: { connection: ExploreConnection | null; value: AiRuntime; onChange: (value: AiRuntime) => void }) {
   const { state, refresh } = useRuntimeStatus(connection, value);
+  const { account } = useCloudCredits();
+
   return <View style={styles.field}>
     <Text style={styles.label}>用哪个 AI</Text>
     <Segmented options={OPTIONS} value={value} onChange={onChange} />
+    {value === "cloud" ? <View style={styles.cloudPanel}>
+      <View style={styles.balanceRow}>
+        <Text style={styles.balance}>{account?.trialAvailable ? "首用可领 20 点" : account ? `${account.balance.toFixed(1)} 点` : "云端余额"}</Text>
+        {connection ? <CloudCreditsButton /> : null}
+      </View>
+      <Text style={kit.muted}>{account?.membership ? `${account.membership === "monthly" ? "月卡" : "年卡"}有效期内，收藏夹主题综述免费。`
+        : "首用赠送 20 点，卡密可兑换 30 / 120 / 220 / 350 点额度包；收藏夹主题综述 2 点/夹。"}</Text>
+      <Text style={kit.muted}>逐字稿 0.5 点/分钟 · 口播笔记 1 点/分钟 · 视觉精析 2 点/分钟 · 图文 OCR 1 点/篇</Text>
+      <Text style={kit.muted}>下载、音轨与关键帧提取、语义知识库留在本机。云端只接收当前固定模板需要的音频、图片或材料。</Text>
+      <Text style={kit.muted}>云端仅用于固定模板精析，不接入自由对话。接口与本机 AI 仍可免费使用。</Text>
+    </View> : null}
     {isLocalAiRuntime(value) ? <View style={styles.status}>
       <Text accessibilityLiveRegion="polite" style={[kit.muted, { flex: 1 }]}>{statusText(connection, value, state)}</Text>
       {state?.loading ? <ActivityIndicator size="small" color={color.cyan} /> : null}
@@ -101,4 +116,7 @@ const styles = StyleSheet.create({
   field: { gap: 6 },
   label: { color: color.textSecondary, fontFamily: font.body, fontSize: 12 },
   status: { flexDirection: "row", alignItems: "center", gap: 10 },
+  cloudPanel: { gap: 8, padding: 12, borderWidth: 1, borderColor: color.border, borderRadius: 10, backgroundColor: color.surface },
+  balanceRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
+  balance: { color: color.accentAction, fontFamily: font.body, fontSize: 16, fontWeight: "500" },
 });

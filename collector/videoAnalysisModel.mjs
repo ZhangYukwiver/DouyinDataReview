@@ -9,6 +9,7 @@ const articleInstruction = `你是一名中文学习笔记编辑。把全片素�
 仅返回 JSON 对象，字段为 title（准确简洁的文章标题）、overview（开篇一至两段，交代主题、作者案例和核心判断）、chapters（主题章节数组）、summary（结尾一段 AI 总结，提炼能带走的方法）。每章包含 title（不带编号的具体章名）、text（可直接阅读的 Markdown 正文）、source（与本章论证直接相关的一条素材的整数编号）和 figure（布尔值）。
 figure 表示这一章要不要配一张原片截图：讲的是图表、界面、操作步骤、实物、前后对比这类对着画面才看得明白的内容时为 true，并把 source 选成画面正在展示它的那条素材；只是口头讲观点时为 false。截图由应用按 source 的时间去取，正文里不要写图片语法。
 章节数量和详略随素材调整。论证展开时可以用 ### 小标题组织段落；步骤、对照项或原片中提出的问题适合用列表。保留会改变理解的例子、验证过程和细节，不要让每章只剩一句结论。不要自行添加目录、文首标题、来源链接或时间码，这些由应用生成。`;
+const collectionSummaryInstruction = `把给出的收藏夹解析材料整理成中文主题综述。归纳共同主题、差异和可复用的方法，只依据材料，不补造事实。仅返回 JSON 对象，字段为 title、overview、chapters、summary。每个 chapter 包含 title、text、source，source 必须是输入材料的整数编号。`;
 const visionNotSupported = /(?:not support|unsupported|does not (?:accept|support)|not capable|不支持|无法接收|cannot (?:process|accept)).{0,64}(?:image|vision|图片|图像|视觉)|(?:image|vision|图片|图像|视觉).{0,64}(?:not supported|unsupported|not allowed|not available|不支持)|only supports? text|text.only model|仅支持文本/iu;
 
 function parseModelJson(value) {
@@ -18,14 +19,14 @@ function parseModelJson(value) {
 }
 
 /** 问一次模型拿回文字：接口模型或本机 Codex / Claude Code / WorkBuddy（知识库提问也用它） */
-export async function askText({ config, localAi, system, content, signal, imagePaths, outputSchema }) {
+export async function askText({ config, localAi, cloudGateway, cloudTemplate, cloudPayload, system, content, signal, imagePaths, outputSchema }) {
   if (isLocalRuntime(config.runtime)) {
     const parts = [];
     await localAi.converse(config.runtime, { model: config.model, systemPrompt: system, prompt: content, signal, imagePaths, outputSchema,
       onText: (part) => parts.push(part) });
     return config.runtime === "claude" ? parts.join("\n") : parts.at(-1) ?? "";
   }
-  const response = await requestCompletion({ config, signal, messages: [
+  const response = await requestCompletion({ config, signal, cloudGateway, cloudTemplate, cloudPayload, messages: [
     { role: "system", content: system }, { role: "user", content },
   ] });
   return response.text;
@@ -54,17 +55,25 @@ export async function describeCodexFrames({ config, localAi, frames, signal }) {
 }
 
 /** 一次请求带上这几张关键帧，按顺序逐张返回画面描述。 */
-export async function describeFrames({ config, frames, signal }) {
+export async function describeFrames({ config, frames, durationSeconds, range, idempotencyKey, taskId, signal, cloudGateway }) {
   const times = frames.map(frame => frame.timeMs);
-  const content = [{ type: "text", text: `按顺序识别这 ${frames.length} 张原片关键帧。` }];
+  const images = [];
   for (const frame of frames) {
-    const image = await readFile(frame.filePath, { signal });
-    content.push({ type: "text", text: `原片位置 ${frame.timeMs} 毫秒：` },
-      { type: "image_url", image_url: { url: `data:image/jpeg;base64,${image.toString("base64")}` } });
+    images.push({ timeMs: frame.timeMs, mimeType: "image/jpeg", imageBase64: (await readFile(frame.filePath, { signal })).toString("base64") });
   }
   let answer;
   try {
-    answer = await ask({ config, signal, system: visualInstruction, content });
+    if (config.runtime === "cloud") {
+      answer = await ask({ config, signal, cloudGateway, cloudTemplate: "visual-storyboard",
+        cloudPayload: { idempotencyKey, taskId, durationSeconds, range, frames: images } });
+    } else {
+      const content = [{ type: "text", text: `按顺序识别这 ${frames.length} 张原片关键帧。` }];
+      for (const image of images) {
+        content.push({ type: "text", text: `原片位置 ${image.timeMs} 毫秒：` },
+          { type: "image_url", image_url: { url: `data:${image.mimeType};base64,${image.imageBase64}` } });
+      }
+      answer = await ask({ config, signal, system: visualInstruction, content });
+    }
   } catch (error) {
     // 多张时「图片太多」之类的拒绝也会像收不了图，交给调用方拆成一张一问再判断
     if (frames.length === 1 && error.code === "provider_error" && visionNotSupported.test(error.message)) throw unsupported();
@@ -152,10 +161,10 @@ async function condenseEvidence({ config, localAi, rows, signal, onProgress }) {
   return condensed;
 }
 
-export async function makeStudyNotes({ config, localAi, evidence, title = "", signal, onProgress }) {
+export async function makeStudyNotes({ config, localAi, cloudGateway, evidence, title = "", durationSeconds, idempotencyKey, taskId, signal, onProgress }) {
   let rows = evidence.map(({ text }, source) => ({ source, text }));
   let size = JSON.stringify(rows).length;
-  while (size > 32000) {
+  while (config.runtime !== "cloud" && size > 32000) {
     rows = await condenseEvidence({ config, localAi, rows, signal, onProgress });
     const nextSize = JSON.stringify(rows).length;
     if (nextSize >= size) throw new AssistantError("invalid_model_output", "模型未能归并长视频素材，请重试。", 502);
@@ -176,7 +185,11 @@ export async function makeStudyNotes({ config, localAi, evidence, title = "", si
   for (let attempt = 0; ; attempt++) {
     signal?.throwIfAborted();
     try {
-      const doc = await ask({ config, localAi, system, signal, outputSchema: schema, content: JSON.stringify({ title, materials: rows }) });
+      const doc = await ask({ config, localAi, cloudGateway, system, signal, outputSchema: schema, content: JSON.stringify({ title, materials: rows }),
+        ...(config.runtime === "cloud" ? { cloudTemplate: "spoken-notes", cloudPayload: {
+          idempotencyKey, taskId, title, durationSeconds,
+          transcript: evidence.map(({ startMs, endMs, text }) => ({ startMs, endMs: endMs ?? startMs, text })),
+        } } : {}) });
       if (!filled(doc?.title) || !filled(doc.overview) || !filled(doc.summary) ||
           !Array.isArray(doc.chapters) || !doc.chapters.length || !doc.chapters.every(ch => filled(ch?.title) && filled(ch.text) && sources.includes(ch.source)))
         throw new AssistantError("invalid_model_output", "笔记须含标题、核心观点、带有效素材编号的章节正文和总结。", 502);
@@ -191,4 +204,27 @@ export async function makeStudyNotes({ config, localAi, evidence, title = "", si
       system = `${articleInstruction}\n上次输出未通过校验：${error.message} 请重新输出整篇笔记。`;
     }
   }
+}
+
+export async function makeCollectionSummary({ config, localAi, cloudGateway, items, title = "收藏夹主题综述", operationId, taskId, summaryId, previousSummaryKey, signal, onProgress = () => undefined }) {
+  const materials = items.map(item => ({ title: item.title, text: item.text, durationSeconds: item.durationSeconds ?? 0 }));
+  onProgress("正在归纳已解析的收藏材料");
+  const sources = materials.map((_, index) => index);
+  const schema = {
+    type: "object", additionalProperties: false, required: ["title", "overview", "chapters", "summary"],
+    properties: { title: { type: "string" }, overview: { type: "string" }, summary: { type: "string" },
+      chapters: { type: "array", items: { type: "object", additionalProperties: false, required: ["title", "text", "source"],
+        properties: { title: { type: "string" }, text: { type: "string" }, source: { type: "integer", enum: sources } } } } },
+  };
+  const doc = await ask({ config, localAi, cloudGateway, system: collectionSummaryInstruction, signal, outputSchema: schema,
+    content: JSON.stringify({ title, materials }),
+    ...(config.runtime === "cloud" ? { cloudTemplate: "favorite-summary",
+      cloudPayload: { title, items: materials, idempotencyKey: operationId, taskId, summaryId, previousSummaryKey } } : {}) });
+  const filled = value => typeof value === "string" && value.trim();
+  if (!filled(doc?.title) || !filled(doc.overview) || !filled(doc.summary) || !Array.isArray(doc.chapters)
+      || !doc.chapters.length || !doc.chapters.every(chapter => filled(chapter?.title) && filled(chapter.text)
+        && Number.isInteger(chapter.source) && chapter.source >= 0 && chapter.source < materials.length))
+    throw new AssistantError("invalid_model_output", "收藏夹主题综述没有返回有效的主题、章节和材料引用。", 502);
+  return { title: doc.title.trim(), overview: doc.overview.trim(), summary: doc.summary.trim(),
+    chapters: doc.chapters.map(chapter => ({ title: chapter.title.trim(), text: chapter.text.trim(), source: chapter.source })) };
 }

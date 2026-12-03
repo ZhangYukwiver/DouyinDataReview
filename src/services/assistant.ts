@@ -4,8 +4,8 @@ import { collectorFetch, LocalCollectorError } from "./localCollector";
 // AI 助手：对话和确认卡片都在采集器上（collector/assistant/）。
 // 模型配置存在这台电脑的 localStorage，接口 Key 每次随请求带过去，采集器不落盘。
 
-export type AiRuntime = "api" | "codex" | "claude" | "workbuddy";
-export type LocalAiRuntime = Exclude<AiRuntime, "api">;
+export type AiRuntime = "api" | "codex" | "claude" | "workbuddy" | "cloud";
+export type LocalAiRuntime = Exclude<AiRuntime, "api" | "cloud">;
 
 export interface AssistantConfig {
   /** 没有就是接口 */
@@ -83,7 +83,7 @@ export function loadAssistantConfig(storage: Pick<Storage, "getItem"> | undefine
     if (!saved || typeof saved !== "object") return DEFAULT_ASSISTANT_CONFIG;
     const text = (value: unknown, fallback: string) => (typeof value === "string" ? value : fallback);
     return {
-      runtime: isLocalAiRuntime(saved.runtime) ? saved.runtime : "api",
+      runtime: isLocalAiRuntime(saved.runtime) || saved.runtime === "cloud" ? saved.runtime : "api",
       baseUrl: text(saved.baseUrl, DEFAULT_ASSISTANT_CONFIG.baseUrl),
       apiKey: text(saved.apiKey, ""),
       model: text(saved.model, DEFAULT_ASSISTANT_CONFIG.model),
@@ -121,16 +121,18 @@ export function saveVideoModelConfig(config: VideoModelConfig, storage: Pick<Sto
 
 /** 发给采集器的视频模型：没填模型名，或者凑不齐地址和 Key（留空又没有接口可沿用），就是没配。 */
 export function resolveVideoModel(video: VideoModelConfig, main: AssistantConfig): VideoModelConfig | undefined {
+  if (main.runtime === "cloud") return undefined;
   const inherit = (own: string, shared: string) => own.trim() || (isLocalAiRuntime(main.runtime) ? "" : shared.trim());
   const resolved = { baseUrl: inherit(video.baseUrl, main.baseUrl), apiKey: inherit(video.apiKey, main.apiKey), model: video.model.trim() };
   return resolved.baseUrl && resolved.apiKey && resolved.model ? resolved : undefined;
 }
 
 /** 配好了才能发：接口要地址、Key、模型都在；本机 CLI 模型可以留空。 */
-export const assistantConfigReady = (config: AssistantConfig): boolean => isLocalAiRuntime(config.runtime) || Boolean(config.baseUrl.trim() && config.apiKey.trim() && config.model.trim());
+export const assistantConfigReady = (config: AssistantConfig): boolean => config.runtime === "cloud" || isLocalAiRuntime(config.runtime) || Boolean(config.baseUrl.trim() && config.apiKey.trim() && config.model.trim());
 
 /** 发给采集器的配置：本机 CLI 只带运行时和模型，Key 不出门。 */
-const requestConfig = (config: AssistantConfig) => (isLocalAiRuntime(config.runtime) ? { runtime: config.runtime, model: config.model.trim() } : config);
+const requestConfig = (config: AssistantConfig) => config.runtime === "cloud" ? { runtime: "cloud" }
+  : isLocalAiRuntime(config.runtime) ? { runtime: config.runtime, model: config.model.trim() } : config;
 
 async function request<T>(connection: ExploreConnection, path: string, init: RequestInit = {}, timeoutMs = 20_000): Promise<T> {
   const response = await collectorFetch(connection, path, {

@@ -49,7 +49,7 @@ export function AssistantWorkspace({ connection, view, videoLibrary, onOpenSetti
   const [localError, setLocalError] = useState<string | null>(null);
   const scrollRef = useRef<ScrollView>(null);
   const config = loadAssistantConfig();
-  const ready = assistantConfigReady(config);
+  const ready = assistantConfigReady(config) && config.runtime !== "cloud";
   const busy = Boolean(view?.busy) || sending;
   const shown = view?.messages ?? [];
   const panel = Boolean(onClose);
@@ -95,7 +95,8 @@ export function AssistantWorkspace({ connection, view, videoLibrary, onOpenSetti
     <View style={[styles.head, panel && styles.panelHead, panel && grab]} testID={panel ? "assistant-panel-head" : undefined}>
       <View style={{ flex: 1 }}>
         {panel ? <Text style={styles.panelTitle}>AI 助手</Text> : null}
-        <Text numberOfLines={1} style={kit.muted}>{ready ? `用的是 ${isLocalAiRuntime(config.runtime) ? `本机 ${RUNTIME_LABELS[config.runtime]}` : config.model}` : "还没配模型"}</Text>
+        <Text numberOfLines={1} style={kit.muted}>{ready ? `用的是 ${isLocalAiRuntime(config.runtime) ? `本机 ${RUNTIME_LABELS[config.runtime]}` : config.model}`
+          : config.runtime === "cloud" ? "云端仅用于固定的视频解析模板" : "还没配模型"}</Text>
       </View>
       {web && !panel && videoLibrary && <SmallButton label="视频解析" onPress={() => setShowVideoNotes(true)}>
         <Sparkles color={color.textSecondary} size={14} />
@@ -108,8 +109,10 @@ export function AssistantWorkspace({ connection, view, videoLibrary, onOpenSetti
     </View>
     <ScrollView ref={scrollRef} style={styles.scroll} contentContainerStyle={[styles.list, panel && styles.panelPad]}>
       {!shown.length && !view?.streaming ? <View style={styles.empty}>
-        <Text style={styles.emptyTitle}>{ready ? "想知道点什么，或者想让我做点什么？" : "先配一下用哪个 AI"}</Text>
-        <Text style={[kit.muted, { textAlign: "center" }]}>我能查你的观看记录、喜欢、收藏、私信和创作者数据，也能替你搜抖音、下载作品、整理文件夹。发私信、点赞、评论这类别人看得到的事，每次都会先问你。</Text>
+        <Text style={styles.emptyTitle}>{ready ? "想知道点什么，或者想让我做点什么？" : config.runtime === "cloud" ? "云端精析不提供自由聊天" : "先配一下用哪个 AI"}</Text>
+        <Text style={[kit.muted, { textAlign: "center" }]}>{config.runtime === "cloud"
+          ? "切换到自配接口或本机 CLI 后，可以继续使用 AI 助手查数据、搜索和整理文件夹。"
+          : "我能查你的观看记录、喜欢、收藏、私信和创作者数据，也能替你搜抖音、下载作品、整理文件夹。发私信、点赞、评论这类别人看得到的事，每次都会先问你。"}</Text>
         {ready ? <View style={styles.chips}>{SUGGESTIONS.map((item) => (
           <Pressable key={item} accessibilityRole="button" onPress={() => void send(item)} style={(state) => [styles.chip, (state as { hovered?: boolean }).hovered && styles.chipHover, pointer, ease("background-color", 140)]} {...ws("btn small")}>
             <Text style={styles.chipText}>{item}</Text>
@@ -144,7 +147,8 @@ export function AssistantWorkspace({ connection, view, videoLibrary, onOpenSetti
             void send();
           }
         }}
-        placeholder={ready ? (panel ? "问点什么，或者让我做点什么" : "问点什么，或者让我做点什么（回车发送，Shift+回车换行）") : "先在设置里配好用哪个 AI"}
+        placeholder={ready ? (panel ? "问点什么，或者让我做点什么" : "问点什么，或者让我做点什么（回车发送，Shift+回车换行）")
+          : config.runtime === "cloud" ? "请切换到自配接口或本机 CLI" : "先在设置里配好用哪个 AI"}
         placeholderTextColor={color.textMuted}
         style={styles.input}
         testID="assistant-input"

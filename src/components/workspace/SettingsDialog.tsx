@@ -764,7 +764,7 @@ function Assistant({ appStyle, assistantInstalled, assistantFabShown, collector,
           <AiRuntimeField connection={connection} value={config.runtime ?? "api"} onChange={(runtime) => change(isLocalAiRuntime(runtime)
             ? { runtime, model: config.model === DEFAULT_ASSISTANT_CONFIG.model ? "" : config.model }
             : { runtime, model: config.model || DEFAULT_ASSISTANT_CONFIG.model })} />
-          {isLocalAiRuntime(config.runtime) ? (
+          {config.runtime === "cloud" ? null : isLocalAiRuntime(config.runtime) ? (
             <TextInput accessibilityLabel="模型" autoCapitalize="none" onChangeText={(model) => change({ model })} placeholder="模型（留空用默认的）" placeholderTextColor={color.textMuted}
               style={styles.field} testID="settings-assistant-model" value={config.model} />
           ) : <>

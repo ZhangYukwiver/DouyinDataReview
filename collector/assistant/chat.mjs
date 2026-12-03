@@ -49,6 +49,7 @@ export function apiBaseUrl(value) {
 
 /** 请求体里的接口配置：信任边界，地址只认 http(s)，各项限长。 */
 export function parseAssistantConfig(value) {
+  if (value?.runtime === "cloud") return { runtime: "cloud" };
   // 本机的 Codex / Claude Code：不要地址和 Key（collector/localAi.mjs）
   if (isLocalRuntime(value?.runtime)) return parseLocalConfig(value, (message) => new AssistantError("invalid_config", message));
   const text = (item, max) => (typeof item === "string" ? item.trim().slice(0, max) : "");
@@ -219,6 +220,15 @@ function mergeToolCallDeltas(calls, deltas) {
 
 /** 发一次 /chat/completions（流式），返回这一轮的文字和工具调用。onText 收到累计的文字。 */
 export async function requestCompletion(options) {
+  if (options.config?.runtime === "cloud") {
+    const templates = new Set(["spoken-notes", "visual-storyboard", "image-grid-ocr", "favorite-summary"]);
+    if (!templates.has(options.cloudTemplate) || !options.cloudGateway || !options.cloudPayload || options.tools?.length)
+      throw new AssistantError("cloud_runtime_restricted", "云端运行时只接受收藏夹精析中的固定任务模板。", 400);
+    const result = await options.cloudGateway.analyze({ template: options.cloudTemplate, ...options.cloudPayload }, options.signal);
+    const text = JSON.stringify(result);
+    options.onText?.(text);
+    return { text, toolCalls: [], finishReason: "stop" };
+  }
   let received = false;
   const onText = options.onText ?? (() => undefined);
   return sendWithRetry(() => completion({ ...options, onText: (text) => { received = true; onText(text); } }), {
@@ -433,6 +443,7 @@ function complete(call) {
  * onText(累计文字) 用于流式显示；返回 { text: 这一轮所有文字, toolCalls: 调用次数 }。
  */
 export async function runConversation({ config, history, tools, system, execute, signal, fetchImpl = modelFetch, onText = () => undefined, maxToolCalls = MAX_TOOL_CALLS }) {
+  if (config?.runtime === "cloud") throw new AssistantError("cloud_runtime_restricted", "云端精析仅用于逐字稿、口播笔记、画面精析、图文 OCR 和收藏夹综述等固定任务，不能用于自由对话。", 400);
   let calls = 0;
   let limited = false;
   const parts = [];

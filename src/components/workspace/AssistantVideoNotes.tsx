@@ -45,7 +45,7 @@ export function AssistantVideoNotes({ connection, accountId, records, onClose }:
     const index = new Map<string, PersonalVideoRecord>();
     for (const list of Object.values(records)) for (const record of list) {
       const id = analysisVideoIdOf(record);
-      if (id && !index.has(id)) index.set(id, record);
+      if (id && record.mediaType !== "image" && !index.has(id)) index.set(id, record);
     }
     return index;
   }, [records]);
@@ -53,7 +53,7 @@ export function AssistantVideoNotes({ connection, accountId, records, onClose }:
     if (tab !== "library") return [];
     if (source === "all") return searchRecords(Array.from(byId.values()), query);
     const seen = new Set<string>();
-    return searchRecords(records[source], query).filter(record => {
+    return searchRecords(records[source].filter(record => record.mediaType !== "image"), query).filter(record => {
       const id = analysisVideoIdOf(record);
       if (!id || seen.has(id)) return false;
       seen.add(id); return true;
@@ -97,7 +97,8 @@ export function AssistantVideoNotes({ connection, accountId, records, onClose }:
     {pages > 1 ? <View style={kit.row}><SmallButton label="上一页" disabled={!current} onPress={() => setPage(current - 1)} />
       <Text style={kit.muted}>{current + 1} / {pages}</Text><SmallButton label="下一页" disabled={current + 1 >= pages} onPress={() => setPage(current + 1)} /></View> : null}
     {selection && <VideoAnalysisDialog key={selection.videoId + (selection.key ?? "")} connection={connection} accountId={accountId}
-      videoId={selection.videoId} title={selection.title} initialNotes={{ key: selection.key }} onClose={() => select(null)} />}
+      videoId={selection.videoId} title={selection.title} durationSeconds={byId.get(selection.videoId)?.durationSeconds}
+      initialNotes={{ key: selection.key }} onClose={() => select(null)} />}
   </View>;
 }
 
