@@ -15,16 +15,39 @@ const DEMO_NOINDEX_PAGES = [
 const escapeHtml = (value) =>
   String(value).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
 
+const HTML_ENTITIES = {
+  "&nbsp;": " ",
+  "&amp;": "&",
+  "&lt;": "<",
+  "&gt;": ">",
+  "&quot;": '"',
+  "&#39;": "'",
+};
+
 const decodeEntities = (value) =>
-  String(value)
-    .replace(/&nbsp;/gu, " ")
-    .replace(/&amp;/gu, "&")
-    .replace(/&lt;/gu, "<")
-    .replace(/&gt;/gu, ">")
-    .replace(/&quot;/gu, '"')
-    .replace(/&#39;/gu, "'");
+  String(value).replace(/&(?:nbsp|amp|lt|gt|quot|#39);/gu, (entity) => HTML_ENTITIES[entity]);
 
 const jsonLd = (value) => JSON.stringify(value, null, 2).replace(/</g, "\\u003c");
+
+function stripHtmlTags(input) {
+  let result = "";
+  let cursor = 0;
+  while (cursor < input.length) {
+    const open = input.indexOf("<", cursor);
+    if (open === -1) {
+      result += input.slice(cursor);
+      break;
+    }
+    result += input.slice(cursor, open);
+    const close = input.indexOf(">", open + 1);
+    if (close === -1) {
+      result += input.slice(open);
+      break;
+    }
+    cursor = close + 1;
+  }
+  return result;
+}
 
 function normalizeInlineHtml(fragment, baseUrl) {
   let text = String(fragment || "");
@@ -37,12 +60,15 @@ function normalizeInlineHtml(fragment, baseUrl) {
   text = text.replace(/<strong\b[^>]*>([\s\S]*?)<\/strong>/giu, (_, strong) => `**${normalizeInlineHtml(strong, baseUrl).trim()}**`);
   text = text.replace(/<b\b[^>]*>([\s\S]*?)<\/b>/giu, (_, bold) => `**${normalizeInlineHtml(bold, baseUrl).trim()}**`);
   text = text.replace(/<br\s*\/?>/giu, " ");
-  text = text.replace(/<[^>]+>/gu, "");
+  text = stripHtmlTags(text);
   return decodeEntities(text).replace(/\s+/gu, " ").trim();
 }
 
 function escapeTableCell(value) {
-  return String(value || "").replace(/\|/gu, "\\|").replace(/\n+/gu, " ").trim();
+  return String(value || "")
+    .replace(/[\\|]/gu, (ch) => `\\${ch}`)
+    .replace(/\n+/gu, " ")
+    .trim();
 }
 
 function tableHtmlToMarkdown(tableHtml, baseUrl) {

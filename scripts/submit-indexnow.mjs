@@ -8,15 +8,21 @@ const DEFAULT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 
 const KEY_PATTERN = /^[A-Za-z0-9-]{8,128}$/u;
 export const DEFAULT_ENDPOINTS = ["https://api.indexnow.org/indexnow"];
 
+const XML_ENTITIES = {
+  "&amp;": "&",
+  "&lt;": "<",
+  "&gt;": ">",
+  "&quot;": '"',
+  "&#39;": "'",
+};
+
+const decodeXmlEntities = (value) =>
+  String(value).replace(/&(?:amp|lt|gt|quot|#39);/gu, (entity) => XML_ENTITIES[entity]);
+
 export function parseSitemapUrls(xml) {
   const urls = [];
   for (const match of String(xml || "").matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/giu)) {
-    const raw = match[1]
-      .replace(/&amp;/gu, "&")
-      .replace(/&lt;/gu, "<")
-      .replace(/&gt;/gu, ">")
-      .replace(/&quot;/gu, '"')
-      .replace(/&#39;/gu, "'");
+    const raw = decodeXmlEntities(match[1]);
     if (!urls.includes(raw)) urls.push(raw);
   }
   return urls;
