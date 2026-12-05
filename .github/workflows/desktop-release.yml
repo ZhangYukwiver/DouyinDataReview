@@ -91,6 +91,8 @@ jobs:
           'import fs from "node:fs"; const { version } = JSON.parse(fs.readFileSync("package.json", "utf8"));
           if (process.env.GITHUB_REF_NAME !== `v${version}`) throw new Error("Tag must equal v + package.json version");'
       - run: npm run check:geo
+      - name: Check current release is prerendered in changelog
+        run: node scripts/sync-changelog.mjs --check-current
       - run: npm run typecheck
       - run: npm test
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
@@ -267,3 +269,6 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" release-assets/* --verify-tag --draft --title "$GITHUB_REF_NAME" --notes-file .github/release-notes.md --generate-notes
           gh release edit "$GITHUB_REF_NAME" --draft=false --latest
+      - name: Notify search engines via IndexNow
+        if: success()
+        run: node scripts/submit-indexnow.mjs --soft-fail

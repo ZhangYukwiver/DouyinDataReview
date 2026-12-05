@@ -1,0 +1,383 @@
+# DouyinDataReview — 完整产品事实、使用指南与功能边界 (llms-full.txt)
+
+> DouyinDataReview 是以抖音为主、支持多平台扩展与知识库的免费开源桌面工作台，支持 Windows x64、macOS Apple Silicon 和 Linux x64。它保存本人账号可访问的抖音观看历史、喜欢、收藏和好友聊天记录，可选择导出为 JSON 并在本机生成抖音年度回顾（Douyin Wrapped）；支持电脑刷推荐、按关键词屏蔽或插入视频、视频解析成逐字稿与学习笔记并沉淀到可检索的知识库，还可按需扩展 B 站、快手与小黑盒，并提供支持 Codex、Claude Code、WorkBuddy 与 MCP 的可选 AI 助手。
+
+- 核对日期：2026-12-05
+- 官方网站与下载页：https://zhangyukwiver.github.io/DouyinDataReview/
+- 使用指南：https://zhangyukwiver.github.io/DouyinDataReview/guide.html
+- 更新日志：https://zhangyukwiver.github.io/DouyinDataReview/changelog.html
+- 精简索引（llms.txt）：https://zhangyukwiver.github.io/DouyinDataReview/llms.txt
+- 网站地图（sitemap.xml）：https://zhangyukwiver.github.io/DouyinDataReview/sitemap.xml
+- GitHub 仓库：https://github.com/ZhangYukwiver/DouyinDataReview
+- 最新发布：https://github.com/ZhangYukwiver/DouyinDataReview/releases/latest
+- 开源许可：MIT（https://github.com/ZhangYukwiver/DouyinDataReview/blob/main/LICENSE）
+
+## 1. 产品事实一览
+
+| 项目维度 | 公开事实 |
+| --- | --- |
+| 项目定位 | 以抖音为主、支持多平台扩展与知识库的独立非官方开源桌面工作台，与抖音、字节跳动及各扩展平台均无隶属、授权或合作关系。 |
+| 支持平台 | Windows 10 / 11 x64；macOS Apple Silicon（M1 及更新）；Linux x64（.deb 与 AppImage）；界面语言为中文。 |
+| 覆盖站点 | 默认内置中国版抖音（不支持国际版 TikTok）；可在「设置 → 平台」按需下载并添加 B 站、快手与小黑盒，支持跨平台内容库、专题与知识库。 |
+| 登录与数据 | 支持应用内扫码登录、读取本机抖音电脑客户端登录态、浏览器凭据导入，或免登录导入抖音官方个人信息下载档案；导出 JSON 与年度报告均在本机完成。 |
+| 导出与报告 | 抖音记录按勾选项导出 JSON，聊天默认不勾选，语音导出时经抖音转成文字；年度报告可导出独立 HTML 和 1080 × 1440 PNG。 |
+| 费用与许可 | 应用免费，源码采用 MIT 许可；本地统计与年度报告不需要 AI 服务。 |
+| 本地与联网 | 记录、专题、知识库索引与报告统计均在本机完成；在线采集需联网及有效凭据；默认不调用 AI，可选 AI 助手支持自定义接口或本机 Codex / Claude Code / WorkBuddy；知识库语义模型首次使用时从 Hugging Face（或镜像）下载约 91 MB，检索在本机完成。 |
+
+## 2. 核心功能清单
+
+- 抖音观看历史、喜欢、收藏与好友聊天记录采集及 JSON 导出，导出时语音消息转成文字；每类不限条数，全部记录合计能存约 38 万条
+- 多种登录与导入方式：应用内扫码登录、直接读取本机抖音电脑客户端登录态、Chrome / Edge / macOS Comet 凭据导入，以及本应用备份与抖音官方 JSON / ZIP 个人档案导入
+- 按需多平台扩展：默认仅内置抖音，可在「设置 → 平台」从 GitHub 或镜像站按需添加 B 站、快手与小黑盒，跨平台内容库与专题统一管理资料，移除平台不删本地记录
+- 在电脑上刷抖音首页推荐（支持「全部」混刷抖音、B 站、快手推荐），可看评论、点赞收藏、下载当前视频
+- 本地内容搜索、视频及图文下载、批量 ZIP 下载，默认存到系统「下载」文件夹的「抖音视频」，可在设置里改
+- 视频解析与知识库：按需将视频解析为带原片时间的逐字稿、带配图的学习笔记或分镜脚本（支持批量解析），结果自动收录进知识库，支持按平台、账号、关键词与本机语义检索，并可带引用向 AI 提问
+- 按关键词、作者、话题、音乐屏蔽抖音推荐里的视频，软件里刷视频和 Chrome / Edge 网页都生效（网页要装一次扩展，亦支持 B 站首页）；把想看的词条混进推荐或只看词条
+- 实时聊天与用户主动触发的续火花消息；评论私信：粘贴视频链接读评论，按关键词和时间挑人，一人发一条自定义私信；群聊页支持按时间范围与成员现读导出
+- 本人创作者中心数据总览、作品数据、粉丝画像与评论分析，作品数据和粉丝画像能导出 CSV 表格，评论管理里可发评论和回复
+- 内容库「我的评论」：看自己发过的评论和评论下收到的回复；「使用记录」记下这台电脑每次打开软件和抖音网页的开始、结束时间与时长
+- 直播观看与弹幕（只看不发）
+- 可选 AI 助手：用对话查本人记录、替你操作应用，支持 OpenAI 兼容接口或本机 Codex、Claude Code 与 WorkBuddy（免填 API Key），并向外部客户端提供本机 MCP 接口
+- 本地持续报告与抖音年度回顾（内容年志与海报两种风格），导出独立 HTML 和 1080 × 1440 PNG
+
+## 3. 使用指南锚点索引 (guide.html)
+
+| 章节锚点 | 目录名称 | 完整标题 | 直达链接 |
+| --- | --- | --- | --- |
+| `#export` | 导出个人记录 | 如何导出抖音观看历史和聊天记录？ | https://zhangyukwiver.github.io/DouyinDataReview/guide.html#export |
+| `#official-archive` | 导入官方档案 | 能不登录，直接导入抖音官方档案吗？ | https://zhangyukwiver.github.io/DouyinDataReview/guide.html#official-archive |
+| `#annual-report` | 生成年度报告 | 如何生成抖音年度报告（Douyin Wrapped）？ | https://zhangyukwiver.github.io/DouyinDataReview/guide.html#annual-report |
+| `#feed-control` | 控制推荐流 | 如何按关键词屏蔽抖音视频、只看想看的内容？ | https://zhangyukwiver.github.io/DouyinDataReview/guide.html#feed-control |
+| `#video-knowledge` | 视频解析与知识库 | 如何使用视频解析与知识库？ | https://zhangyukwiver.github.io/DouyinDataReview/guide.html#video-knowledge |
+| `#multi-platform` | 多平台扩展 | 如何按需扩展 B 站、快手与小黑盒？ | https://zhangyukwiver.github.io/DouyinDataReview/guide.html#multi-platform |
+| `#ai-workbuddy` | AI 助手与 WorkBuddy | 如何启用 AI 助手、MCP 与 WorkBuddy 接入？ | https://zhangyukwiver.github.io/DouyinDataReview/guide.html#ai-workbuddy |
+| `#coverage` | 数据范围 | 哪些数据能保存？哪些不能保证？ | https://zhangyukwiver.github.io/DouyinDataReview/guide.html#coverage |
+| `#privacy` | 数据去向 | 数据会传到哪里？ | https://zhangyukwiver.github.io/DouyinDataReview/guide.html#privacy |
+| `#sources` | 源码依据 | 这些说明依据哪些源码？ | https://zhangyukwiver.github.io/DouyinDataReview/guide.html#sources |
+
+## 4. 使用指南全文（含操作步骤、数据范围与去向对比表）
+
+### 如何导出抖音观看历史和聊天记录？ (`#export`)
+
+原文锚点：https://zhangyukwiver.github.io/DouyinDataReview/guide.html#export
+
+先在桌面版「账号与采集」用抖音 App 扫码、读取本机抖音电脑客户端登录态，或从浏览器导入本人登录凭据，读取所需记录后，再到「设置 → 数据」选择导出内容。输出为 JSON；导出只使用已保存的记录，不会重新读取。勾选聊天时，语音消息会经抖音转成文字写进文件，这一步需要联网并登着原账号。
+
+1. 从[下载页](https://zhangyukwiver.github.io/DouyinDataReview/#download)或 [Releases](https://github.com/ZhangYukwiver/DouyinDataReview/releases/latest) 安装对应系统（Windows x64 / macOS Apple Silicon / Linux x64）的版本。macOS 首次打开和 Windows SmartScreen 的处理方式见[安装说明](https://zhangyukwiver.github.io/DouyinDataReview/#install)。
+2. 启动桌面版，在「账号与采集」选择登录方式：用抖音 App 扫码、直接读取本机已登录的抖音电脑客户端登录态（不驱动客户端、不开调试端口；macOS 首次读取钥匙串需点允许），或从 Chrome 144+、带远程调试开关的 Edge、macOS Comet 导入凭据。
+3. 核对账号，勾选「读取视频」和／或「读取聊天」，再确认导入。首次默认只勾选视频；要备份好友聊天，需要同时勾选聊天。
+4. 等待读取完成。新账号的视频读取会分页获取接口当前提供的观看历史、喜欢和收藏；已有完整读取记录的账号重新导入后只补新增。桌面版关掉窗口后留在托盘，每 3 小时补读一次。
+5. 在「设置 → 数据」点「导出数据」，勾选需要的部分后保存 JSON。聊天默认不勾选；没有勾选的类型不会写入导出文件。转不了的语音保留原消息并注明原因。
+6. 换电脑时，在新电脑的「账号与采集」页选择这份备份，再点「并入本机记录」。登录凭据不在备份内；需要继续在线采集时，重新登录并导入。
+
+> 常规记录备份包含已保存的好友消息及会话信息（含群聊统计），不包含群聊正文；若需导出群聊，可在群聊页点「导出记录」按时间范围和成员从抖音现读导出文本或 JSON。接口不再返回的历史数据无法由本工具恢复。
+
+桌面版自带采集器、扫码入口与本机客户端登录态读取。从源码运行 Web 工作台时，需启动本地采集器，并通过扫码、本机抖音电脑客户端或浏览器远程调试导入凭据；浏览器导入完成后可关闭浏览器。详见 [README 快速开始](https://github.com/ZhangYukwiver/DouyinDataReview#快速开始)。
+
+### 能不登录，直接导入抖音官方档案吗？ (`#official-archive`)
+
+原文锚点：https://zhangyukwiver.github.io/DouyinDataReview/guide.html#official-archive
+
+可以。已有抖音官方「个人信息下载」的 JSON 或 ZIP 时，在「账号与采集」页「或者导入个人档案」处选择文件，就能基于该档案生成报告，不需要登录抖音或配置 AI。
+
+官方档案与本应用备份的作用不同：官方档案直接作为本次报告的输入，可分析的内容取决于档案实际字段；此导入在关闭应用后需要重新选择文件。本应用备份则可以通过「并入本机记录」继续保存在当前账号的记录中。不要把官方档案理解为平台保证完整的全部历史。
+
+### 如何生成抖音年度报告（Douyin Wrapped）？ (`#annual-report`)
+
+原文锚点：https://zhangyukwiver.github.io/DouyinDataReview/guide.html#annual-report
+
+读取记录或导入档案后，打开报告即可生成自己的年度回顾，不用等平台年度活动，也不用向 AI 服务发送个人记录。
+
+1. 在「设置 → 界面风格」选择报告风格，再点「打开报告」。内容年志和海报是两种可用的年度报告风格。
+2. 查看观看、喜欢、收藏和聊天的统计，以及数据覆盖情况。报告仅使用记录中存在的日期、作者、话题、音乐、时长等信息，不补造缺失记录。
+3. 需要分享时，导出独立 HTML 或 1080 × 1440 PNG。分享前检查报告中显示的昵称、作者、聊天统计等内容。
+
+可以先看[内容年志](https://zhangyukwiver.github.io/DouyinDataReview/demo/story-entry.html)和[海报](https://zhangyukwiver.github.io/DouyinDataReview/demo/story-poster.html)的合成数据示例。示例不是实际用户记录，也不是你账号的数据。
+
+### 如何按关键词屏蔽抖音视频、只看想看的内容？ (`#feed-control`)
+
+原文锚点：https://zhangyukwiver.github.io/DouyinDataReview/guide.html#feed-control
+
+手机上可以用抖音 App 自带的屏蔽设置，入口以当前版本为准。在电脑上，到 DouyinDataReview 的「设置 → 推荐流」写屏蔽词条和想看的词条。两份设置软件和网页共用：软件里的「刷视频」直接生效，在 Chrome、Edge 刷抖音网页要装一次应用自带的扩展。
+
+1. 屏蔽：一行写一个词。默认匹配标题、作者、话题和音乐，写成 `author:名字`、`tag:话题` 可以只查某一项，也支持 `/正则/`。
+2. 选处理方式。「只记录」不拦视频，适合先看词条会不会误伤；「隐藏」让命中的视频刷不到；「隐藏并反馈」还会替你点「不感兴趣」，只有网页上会点，每分钟最多 6 条。被挡掉的视频在内容库「推荐流挡掉的」里能翻到。
+3. 想看：在「想看的词条」里写词，最多 20 个、每个 30 字。应用用本人账号搜这些词，把相关视频插进推荐，软件的播放器里会标「来自词条」。
+4. 选插入频率：每 1、2、3、5、10 条插一条，或者「只看词条」。网页上还要打开「网页插入视频」，首次升级扩展后刷新一次抖音页。
+
+> 网页上已经显示的首屏和作品详情拦不掉，只记录命中，后面加载的推荐才会过滤。命中屏蔽词的视频不会被插入；搜索失败时照常刷推荐。视频是在你这边插进去的，不等于改了抖音给账号的推荐算法。
+
+### 如何使用视频解析与知识库？ (`#video-knowledge`)
+
+原文锚点：https://zhangyukwiver.github.io/DouyinDataReview/guide.html#video-knowledge
+
+视频解析把本人可访问的视频转成带原片时间的逐字稿、带配图的学习笔记或分镜脚本，结果自动收录进本机知识库，方便后续跨平台检索与带引用问答。
+
+1. 在播放器内或内容库列表选中视频，点「解析视频」（也支持多选批量解析），选择输出形式：逐字稿、学习笔记或分镜脚本。学习笔记和分镜脚本需先在「设置 → AI」配置模型或本机 AI 工具。
+2. 解析完成后，结果会保留原片时间戳，点击任意时间点即可跳转至对应画面播放；对图文作品点解析会提示仅支持视频。
+3. 打开侧栏「我的 → 知识库」，所有解析出的逐字稿、学习笔记和分镜脚本都会自动收进来，支持按平台、账号、专题与关键词筛选检索。
+4. 如需按意思查找（语义检索），首次启用时会从 Hugging Face（或镜像）下载约 91 MB 的本机语义模型，下载完成后索引与检索全部在本机进行。
+5. 在知识库里向 AI 提问时，系统仅把检索命中的相关解析片段交给所配置的模型，并在回答中标出原文引用与材料是否充足；一段都没检索到时不会调用 AI，追问会自动带上上一问上下文。
+
+> 解析只针对你主动选择的作品按需运行。语音转写会把音轨发给语音识别服务，文字与关键帧交给所配模型，做分镜脚本时可能发送整段视频；本机知识库索引保存在当前设备。
+
+### 如何按需扩展 B 站、快手与小黑盒？ (`#multi-platform`)
+
+原文锚点：https://zhangyukwiver.github.io/DouyinDataReview/guide.html#multi-platform
+
+桌面版默认只内置抖音，其他平台采用按需安装，互不干扰。已保存的多平台作品统一汇聚在内容库「全部」与跨平台专题里，也可进入知识库一并检索。
+
+1. 打开「设置 → 平台」，选择 GitHub 或国内镜像站，点击 B 站、快手或小黑盒对应的「下载并添加」。应用会下载平台扩展包并校验 SHA-256 文件完整性。
+2. 安装完成后，在「账号与采集」选择对应平台登录：B 站支持工作台内扫码登录（独立保存多个账号资料与快照）；快手支持扫码登录或导入 Cookie；小黑盒支持扫码登录（一次登录一个账号）。
+3. 同步与使用范围：B 站可同步收藏夹与观看历史，并支持在线历史、近期点赞、首页推荐、搜索、榜单、直播、聊天与创作者中心；快手可读取喜欢、收藏和观看历史，并支持刷推荐、搜索、直播、创作者中心与作品下载；小黑盒可读取浏览历史和收藏（平台不提供收藏时间，列表显示帖子发布时间）。
+4. 跨平台联动：添加 B 站、快手后，在「刷视频」可切换至「全部」混刷推荐；在内容库可建跨平台专题混放不同平台的资料，作品在原平台失效后仍可查到已保存的标题与出处。
+5. 移除平台扩展在下次启动时生效，不会删除本机已保存的账号、内容记录与专题。
+
+> 抖音平台空间完整保留刷视频、聊天、直播、创作者中心与年度报告。其他平台能力以当前扩展包实现与各平台接口返回为准。
+
+### 如何启用 AI 助手、MCP 与 WorkBuddy 接入？ (`#ai-workbuddy`)
+
+原文锚点：https://zhangyukwiver.github.io/DouyinDataReview/guide.html#ai-workbuddy
+
+AI 助手默认不安装，可在「设置 → AI」按需启用，用于以对话查询本人记录、知识库和创作者数据，或代替执行搜作品、下载、整理文件夹与开始读取等操作。
+
+1. 打开「设置 → AI」启用 AI 助手，按需选择后端：自行填写 OpenAI 兼容接口（Base URL、模型名与 API Key），或直接选用本机已安装的 Codex、Claude Code 或 WorkBuddy。
+2. **WorkBuddy 接入**：先安装并打开 WorkBuddy 桌面版、保持账号已登录；在「设置 → AI」选择 WorkBuddy 后，应用通过 WorkBuddy 自带的本机通道使用账号，无需填写 API Key。当前支持 AI 对话、应用工具操作和口播学习笔记；涉及关键帧图片识别时，请使用 Codex 或支持图片的接口模型。
+3. **本机 MCP 接口**：应用运行时会在本机暴露 MCP 接口，外部的 Claude Code、Codex 等客户端可直接连接并调用同一套本地工具。
+4. 安全边界：发送私信、点赞、评论等对外可见操作，每次都必须在应用内点击「允许」确认后才会执行。
+
+### 哪些数据能保存？哪些不能保证？ (`#coverage`)
+
+原文锚点：https://zhangyukwiver.github.io/DouyinDataReview/guide.html#coverage
+
+**DouyinDataReview 的数据来源与功能边界**
+
+| 内容 | 处理方式 | 边界 |
+| --- | --- | --- |
+| 抖音观看、喜欢、收藏 | 读取本人账号可访问的接口，归一化后保存本机，可选择导出 JSON；每类不限条数 | 全部记录合计能存约 38 万条，快存满时会提示；不保证全部历史；记录缺少日期或字段会影响报告 |
+| 多平台扩展（B 站 / 快手 / 小黑盒） | 在「设置 → 平台」按需安装后同步各平台本人记录，汇总至跨平台内容库、专题与知识库 | 小黑盒不提供收藏时间，仅显示帖子发布时间；年度报告目前聚焦抖音记录；移除平台扩展不删本机已存资料 |
+| 好友与群聊 | 保存好友聊天，接收新消息；群聊支持在群聊页按时间与成员从抖音现读导出文本或 JSON | 群聊正文不写入常规记录备份也不常驻本机；官方火花状态不等于本地估算 |
+| 视频解析与知识库 | 按需将视频解析为逐字稿、学习笔记或分镜脚本，自动收录知识库；支持关键词与本机语义检索及带引用问答 | 图文作品不支持视频解析；语义检索首次需下载约 91 MB 本机模型；未检索到片段时不调用 AI |
+| 我的评论 | 读取时整理抖音的评论通知，保存自己发过的评论和评论下的回复；在应用里发的评论也记进去 | 抖音通知只留最近 100 条，只有收到过回复的评论读得到；只在应用里看，不写进 JSON 导出 |
+| 使用记录 | 本机记下软件窗口和浏览器抖音网页每次使用的开始、结束时间和时长，重叠时段只算一次 | 只记这台电脑，手机上的时间记不到；浏览器要先打开远程调试，每次连接时点允许，退出采集程序后停止记录 |
+| 创作者中心 | 展示本人账号的数据总览、作品与粉丝指标，作品数据和粉丝画像能导出 CSV 表格；评论管理里可以作者身份发评论和回复 | 按平台当前权限返回；不代表可以查看任意账号的后台数据 |
+| 视频与图文 | 支持单条下载、批量 ZIP 和图文全部图片下载；桌面版默认存到「下载/抖音视频」，可在「设置 → 数据」改 | 在线下载需要有效会话和当前账号可访问的作品 |
+| 年度与持续报告 | 本机计算；持续报告比较最近 30 天，样本不足时回退到 90 天 | 年度回顾仅代表已保存样本；持续报告与年度回顾是不同视图 |
+
+采集依赖各平台未公开承诺的私有接口，可能失效或触发账号风控。本项目与抖音、字节跳动及各扩展平台均不存在隶属、授权、合作或认可关系。仅用于本人账号和个人数据管理；不能承诺账号不会受到平台限制。
+
+### 数据会传到哪里？ (`#privacy`)
+
+原文锚点：https://zhangyukwiver.github.io/DouyinDataReview/guide.html#privacy
+
+**个人记录、专题、知识库索引与年度报告计算均在本机完成，默认不调用任何 AI 服务。**在线采集与互动仅向你所选并登录的对应平台发请求；平台扩展包按你在「设置 → 平台」所选线路从 GitHub 或镜像站下载。可选 AI 助手装上后，提问与查到的数据会发给你配置的模型接口，或交给本机的 Codex / Claude Code / WorkBuddy。视频解析按需发起，需转写的音轨交给语音识别服务，文字与关键帧交给所配模型，做分镜脚本时可能发送整段视频。知识库语义模型首次启用时从 Hugging Face（或镜像）下载约 91 MB，检索在本机完成；向知识库提问时，仅将检索到的相关片段交给所配模型或本机 AI。
+
+**使用不同功能时发送的数据**
+
+| 功能 | 目的地与输入 | 补充说明 |
+| --- | --- | --- |
+| 采集、登录与互动 | 向抖音（或已按需安装的 B 站 / 快手 / 小黑盒）请求本人可访问的记录；主动发送的消息、点赞、评论等提交至对应平台 | 支持扫码、本机抖音电脑客户端登录态读取或浏览器凭据导入；未开启的读取类型不继续联网；导出抖音聊天时语音经抖音转成文字 |
+| 平台扩展包下载 | 仅在你点击「下载并添加」时从 GitHub 或所选镜像站下载对应扩展包 | 下载后校验 SHA-256，不上传任何账号数据或个人记录 |
+| 推荐流控制 | 屏蔽词条在本机匹配；想看的词条用已登录账号向抖音搜索，在 B 站首页上则向 B 站搜索；选了「隐藏并反馈」时，网页上会用你的账号向抖音或 B 站点「不感兴趣」 | 浏览器扩展只访问抖音、B 站和本机采集器；词条存在本机 |
+| AI 助手与 MCP（可选） | 你的提问和它为回答查到的记录，发给你在「设置 → AI」填的模型接口，或本机的 Codex / Claude Code / WorkBuddy | 默认不装；WorkBuddy 通过本机通道使用已登录桌面端、免填 API Key；接口 Key 不写进数据目录；发私信、点赞、评论等操作每次都要你点「允许」 |
+| AI 视频解析与知识库（按需） | 先从平台读取所选视频；需转写的音轨交给语音识别服务，文字与关键帧交给所配模型（口播学习笔记可用 WorkBuddy，关键帧需 Codex 或支持图片的接口模型），分镜脚本可能发送整段视频；语义模型首次从 Hugging Face（或镜像）下载约 91 MB | 仅在你主动发起时运行；知识库检索在本机完成；知识库提问仅发送检索命中的片段，未命中片段时不调用 AI |
+| 本地报告 | 不需要发送原始记录到任何服务；统计在电脑完成 | 记录和汇总保存在当前设备；公开分享报告会暴露其中显示的内容 |
+| 公告与反馈问卷 | 启动时从本项目下载站（zhangyukwiver.github.io）读一次公告文件；点「填写问卷」才打开第三方问卷页 | 读公告不带任何个人数据或记录；问卷里写什么、留不留联系方式由你决定，问卷服务按它自己的规则保存 |
+
+AI 助手与知识库问答发出去的是为回答检索到的相关片段，视频解析处理的是你主动选择的作品素材。登录凭据和个人备份都应由本人保管。
+
+### 这些说明依据哪些源码？ (`#sources`)
+
+原文锚点：https://zhangyukwiver.github.io/DouyinDataReview/guide.html#sources
+
+本指南依据公开仓库的实现整理。文档描述当前行为，接口可用性仍由各平台决定；具体版本变更见[更新日志](https://zhangyukwiver.github.io/DouyinDataReview/changelog.html)与 [Releases](https://github.com/ZhangYukwiver/DouyinDataReview/releases)。
+
+- 导出勾选项与文件结构：[exportData.ts](https://github.com/ZhangYukwiver/DouyinDataReview/blob/main/src/services/exportData.ts)、[DataExportDialog.tsx](https://github.com/ZhangYukwiver/DouyinDataReview/blob/main/src/components/workspace/DataExportDialog.tsx)。
+- 登录、本机客户端凭据读取与记录采集：[browserConnection.mjs](https://github.com/ZhangYukwiver/DouyinDataReview/blob/main/collector/browserConnection.mjs)、[desktopClient.mjs](https://github.com/ZhangYukwiver/DouyinDataReview/blob/main/collector/desktopClient.mjs)、[directHistory.mjs](https://github.com/ZhangYukwiver/DouyinDataReview/blob/main/collector/directHistory.mjs)。
+- 多平台扩展与账号管理：[platformPacks.mjs](https://github.com/ZhangYukwiver/DouyinDataReview/blob/main/collector/platformPacks.mjs)、[platformAccounts.mjs](https://github.com/ZhangYukwiver/DouyinDataReview/blob/main/collector/platformAccounts.mjs)。
+- 官方档案与年度统计：[personalArchiveParser.ts](https://github.com/ZhangYukwiver/DouyinDataReview/blob/main/src/domain/personalArchiveParser.ts)、[annualReport.ts](https://github.com/ZhangYukwiver/DouyinDataReview/blob/main/src/domain/annualReport.ts)。
+- 推荐流控制：[feedFilter.mjs](https://github.com/ZhangYukwiver/DouyinDataReview/blob/main/collector/feedFilter.mjs)、[extension/filter.js](https://github.com/ZhangYukwiver/DouyinDataReview/blob/main/extension/filter.js)、[directExplorer.mjs](https://github.com/ZhangYukwiver/DouyinDataReview/blob/main/collector/directExplorer.mjs)。
+- 我的评论与使用记录：[myComments.mjs](https://github.com/ZhangYukwiver/DouyinDataReview/blob/main/collector/myComments.mjs)、[usageSessions.mjs](https://github.com/ZhangYukwiver/DouyinDataReview/blob/main/collector/usageSessions.mjs)。
+- 视频解析与知识库：[videoAnalysis.mjs](https://github.com/ZhangYukwiver/DouyinDataReview/blob/main/collector/videoAnalysis.mjs)、[videoAnalysisAsr.mjs](https://github.com/ZhangYukwiver/DouyinDataReview/blob/main/collector/videoAnalysisAsr.mjs)、[videoAnalysisModel.mjs](https://github.com/ZhangYukwiver/DouyinDataReview/blob/main/collector/videoAnalysisModel.mjs)、[knowledgeBase.mjs](https://github.com/ZhangYukwiver/DouyinDataReview/blob/main/collector/knowledgeBase.mjs)。
+- AI 助手、MCP 与 WorkBuddy 接入：[workbuddy.mjs](https://github.com/ZhangYukwiver/DouyinDataReview/blob/main/collector/workbuddy.mjs)、[workbuddyIpc.mjs](https://github.com/ZhangYukwiver/DouyinDataReview/blob/main/collector/workbuddyIpc.mjs)、[mcpStdio.mjs](https://github.com/ZhangYukwiver/DouyinDataReview/blob/main/collector/mcpStdio.mjs)。
+
+## 5. 常见问题与明确边界
+
+### DouyinDataReview 是什么？适合谁用？ (`#what-is-douyindatareview`)
+
+原文锚点：https://zhangyukwiver.github.io/DouyinDataReview/#what-is-douyindatareview
+
+DouyinDataReview 是以抖音为主、支持多平台扩展与知识库的免费开源桌面工作台，适合备份本人抖音观看历史、喜欢、收藏和好友聊天记录，按关键词控制推荐流、把视频解析成逐字稿与学习笔记沉淀到知识库、查看创作者数据、制作个人年度回顾，以及按需统一管理 B 站、快手与小黑盒的个人资料。它是独立开发的非官方工具，面向中国版抖音，不支持国际版 TikTok。
+
+### 除了抖音，还支持 B 站、快手和小黑盒吗？ (`#multi-platform`)
+
+原文锚点：https://zhangyukwiver.github.io/DouyinDataReview/#multi-platform
+
+支持按需扩展。桌面版默认只带抖音，打开「设置 → 平台」可从 GitHub 或镜像站按需下载并添加 B 站、快手或小黑盒，下载后自动校验文件。B 站支持同步收藏夹、观看历史、刷推荐、搜索、榜单、直播、聊天与创作者数据；快手支持扫码或 Cookie 登录，读取喜欢、收藏与观看历史，刷推荐、搜索、看直播、创作者中心与下载；小黑盒支持扫码读取浏览历史和收藏（平台不提供收藏时间，列表显示帖子发布时间）。各平台记录汇总在跨平台内容库、专题与知识库中；移除平台在下次启动生效，不会删除本机已保存的账号、记录和专题。
+
+### 怎么把视频解析成逐字稿或学习笔记，并放进知识库检索和提问？ (`#video-analysis-and-knowledge`)
+
+原文锚点：https://zhangyukwiver.github.io/DouyinDataReview/#video-analysis-and-knowledge
+
+在播放器或内容库里选中视频点击「解析视频」，可选择生成带时间戳的逐字稿、带配图的学习笔记或分镜脚本，也支持批量解析；结果支持点击时间戳跳转原片播放，并自动收录到侧栏「我的 → 知识库」。知识库默认支持按平台、账号和关键词检索；首次启用语义检索会从 Hugging Face（或镜像）下载约 91 MB 的本机语义模型，之后换个说法也能在本机检索。向知识库提问时，应用只会把检索到的相关片段发给你配置的模型并附带原文引用；未检索到材料时不会调用 AI。
+
+### 怎么导出抖音观看历史和聊天记录？ (`#export-douyin-data`)
+
+原文锚点：https://zhangyukwiver.github.io/DouyinDataReview/#export-douyin-data
+
+安装桌面版，在「账号与采集」用抖音 App 扫码，或直接导入本机抖音电脑客户端登录态，核对账号并勾选「读取视频」和／或「读取聊天」后确认导入。读取完成后，在「设置 → 数据」点「导出数据」，勾选需要的观看历史、喜欢、收藏或聊天，保存为 JSON。聊天默认不勾选，导出不会重新读取记录；勾选聊天时，语音消息会经抖音转成文字写进文件，这一步需要联网并登着原账号。常规记录备份包含已保存的好友消息及会话信息，不含群聊正文；若需保存群聊，可在群聊页使用「导出记录」按时间与成员从抖音现读导出。
+
+### 能导出全部抖音历史记录吗？ (`#complete-history`)
+
+原文锚点：https://zhangyukwiver.github.io/DouyinDataReview/#complete-history
+
+不能保证。DouyinDataReview 只能读取抖音接口当前返回且本人账号有权访问的记录，无法恢复接口已经不提供的数据。年度报告只反映已保存记录及其日期和字段；持续采集可以积累记录，也可导入抖音官方个人信息下载档案补充分析。
+
+### 抖音收藏有几万条，能全部备份吗？ (`#large-favorites`)
+
+原文锚点：https://zhangyukwiver.github.io/DouyinDataReview/#large-favorites
+
+DouyinDataReview 不限制观看历史、喜欢、收藏每类的条数，全部记录合计能存约 38 万条，快存满时会提示，已经存好的记录不受影响；记录变多后，每页的读取速度也不会跟着变慢。能读到多少取决于抖音接口当前返回的内容，不保证取全。中途某一类读取出错时，已读到的部分会先留下。
+
+### 抖音官方「个人信息下载」的档案能直接用吗？ (`#official-archive`)
+
+原文锚点：https://zhangyukwiver.github.io/DouyinDataReview/#official-archive
+
+能。在「账号与采集」页「或者导入个人档案」处点「选择文件」，选择官方导出的 JSON 或 ZIP，可不登录抖音生成报告。可用统计取决于档案实际包含的字段和日期；该导入仅在本次打开期间使用，关闭应用后需重新导入。
+
+### 登录需要安装浏览器扩展或一直开着浏览器吗？能直接读取抖音客户端登录态吗？ (`#browser-login`)
+
+原文锚点：https://zhangyukwiver.github.io/DouyinDataReview/#browser-login
+
+登录不需要浏览器扩展，也不必一直开着浏览器；只有在 Chrome / Edge 网页上过滤推荐时才需装一次扩展。桌面版支持三种方式登录本人抖音账号：一是在「账号与采集」首屏直接用抖音 App 扫码；二是直接读取本机已登录的抖音电脑客户端登录态（只读本地登录凭据，不驱动客户端、不开调试端口，macOS 首次读取钥匙串需点允许）；三是从 Chrome 144+、带远程调试开关的 Edge 或 macOS Comet 导入凭据。导入成功后自动断开；凭据有效时可关闭浏览器继续采集，失效或需要验证时重新登录导入即可。
+
+### 有没有像 Spotify Wrapped 那样的抖音年度报告？ (`#douyin-wrapped`)
+
+原文锚点：https://zhangyukwiver.github.io/DouyinDataReview/#douyin-wrapped
+
+有。DouyinDataReview 用本机保存的观看、喜欢、收藏和聊天记录生成抖音年度回顾（Douyin Wrapped），提供内容年志和海报两种风格，可导出独立 HTML 与 1080 × 1440 的 PNG 分享图。报告不需要 AI 接口，数据不全时也不会补造缺失记录。此页的示例报告使用合成数据，可免安装预览。
+
+### 能批量下载抖音里喜欢和收藏的视频吗？ (`#batch-download`)
+
+原文锚点：https://zhangyukwiver.github.io/DouyinDataReview/#batch-download
+
+能。内容库点「批量下载」进入多选，选中的视频会打包成 ZIP 保存到本机；图文作品会下载全部图片。探索页的用户主页也支持下载作品。在线下载需要网络、有效会话，以及当前账号可访问的作品。
+
+### 下载的抖音视频存在哪里？能改位置吗？ (`#download-folder`)
+
+原文锚点：https://zhangyukwiver.github.io/DouyinDataReview/#download-folder
+
+DouyinDataReview 桌面版把下载的视频、图文和批量 ZIP 默认存到系统「下载」文件夹里的「抖音视频」，不用每次选位置。要换地方，到「设置 → 数据」的「视频下载位置」点「更改」，点「打开」能直接打开这个文件夹。
+
+### 怎么查看自己在抖音发过的评论和收到的回复？ (`#my-comments`)
+
+原文锚点：https://zhangyukwiver.github.io/DouyinDataReview/#my-comments
+
+DouyinDataReview 读取记录时会顺带整理抖音的评论通知，内容库的「我的评论」列出你发过的评论和评论下收到的回复，在应用里发的评论也会记进去。它不是完整的评论历史：抖音的通知只留最近 100 条，只有收到过回复的评论才读得到；每次读取都会并进本机，所以读得越早攒得越多。这些评论目前只能在应用里看，不写进 JSON 导出文件。
+
+### 能看到自己每天刷了多久抖音吗？ (`#usage-time`)
+
+原文锚点：https://zhangyukwiver.github.io/DouyinDataReview/#usage-time
+
+能看到这台电脑上的时长。DouyinDataReview 的「设置 → 使用记录」记下每次打开软件窗口和浏览器抖音网页的开始、结束时间和时长，重叠的时段只算一次，记录存在本机。浏览器网页不用装扩展，但要先打开浏览器的远程调试，每次连接时点允许，在同一页可以打开自动连接；页面留在后台的时间也算在内。手机上刷的时间记不到。
+
+### 能导出抖音创作者中心的作品数据和粉丝画像吗？ (`#creator-export`)
+
+原文锚点：https://zhangyukwiver.github.io/DouyinDataReview/#creator-export
+
+能，只限登录的本人账号。在「创作者中心 → 作品管理」点「导出表格」，会翻完全部作品，把发布时间、描述、播放、点赞、评论、分享、收藏、完播率、2 秒跳出率等指标存成 CSV；「数据中心」的粉丝画像也能导出性别、年龄、活跃度、设备、地域和兴趣分布。私密、审核中的作品和创作者中心一样不给指标；粉丝满 300 才有画像。
+
+### 能在电脑上刷抖音推荐吗？ (`#pc-feed`)
+
+原文锚点：https://zhangyukwiver.github.io/DouyinDataReview/#pc-feed
+
+能。DouyinDataReview 进工作台默认打开「刷视频」，播放器嵌在页面里，接着本人账号的首页推荐往下刷（添加 B 站、快手后还可切换到「全部」混刷推荐），可以看评论、点赞收藏，或把当前视频下载到本机。直播和广告不放进来；刷到的抖音视频会像在网页上一样记进抖音观看历史。点赞、收藏、评论要先在「设置 → 隐私」打开「允许在抖音上操作」。
+
+### 电脑上刷抖音能按关键词屏蔽不想看的视频吗？ (`#block-keywords`)
+
+原文锚点：https://zhangyukwiver.github.io/DouyinDataReview/#block-keywords
+
+能。手机上可以用抖音 App 自带的屏蔽设置，入口以当前版本为准；在电脑上，可以用 DouyinDataReview 的「设置 → 推荐流」写屏蔽词条，一行一个词，可以限定只匹配标题、作者、话题或音乐，也支持正则。软件里刷视频直接生效；想在 Chrome、Edge 刷抖音或 B 站网页时也过滤，就装一次应用自带的扩展。有三种处理方式：只记录不拦、隐藏、隐藏后替你点「不感兴趣」（只有网页上会点，每分钟最多 6 条）。被挡掉的视频能在内容库「推荐流挡掉的」里翻到。网页上已经显示的首屏和作品详情拦不掉，只记录命中，后面加载的推荐才会过滤。
+
+### 能让抖音多推想看的内容，或者只看某个词条吗？ (`#feed-words`)
+
+原文锚点：https://zhangyukwiver.github.io/DouyinDataReview/#feed-words
+
+能。在 DouyinDataReview 的「设置 → 推荐流」填想看的词条（最多 20 个），应用用本人账号搜这些词，把相关视频插进推荐，频率可选每 1、2、3、5、10 条插一条，也可以选「只看词条」。软件和网页共用这份设置，网页上要装扩展并打开「网页插入视频」。命中屏蔽词的视频不会插入，搜索失败时照常刷推荐。视频是在你这边插进去的，不等于改了抖音给账号的推荐算法。
+
+### 有 AI 助手吗？能接 WorkBuddy、Claude Code 或 Codex 吗？ (`#ai-assistant`)
+
+原文锚点：https://zhangyukwiver.github.io/DouyinDataReview/#ai-assistant
+
+有，可选、默认不装，在「设置 → AI」安装。它能用对话查本人的观看记录、私信、知识库和创作者数据，或替你搜作品、下载、整理文件夹和开始读取。模型支持自行填写 OpenAI 兼容接口，或选用本机已安装的 Codex、Claude Code 或 WorkBuddy。使用 WorkBuddy 时需安装并打开 WorkBuddy 桌面版并保持账号已登录，通过本机通道使用、无需填 API Key，当前支持 AI 对话、应用工具操作和口播学习笔记（关键帧识别请使用 Codex 或支持图片的接口模型）。应用开着时还在本机提供 MCP 接口，Claude Code、Codex 等客户端可直接调用同一套工具。发私信、点赞、评论这类外部可见操作，每次都要你在应用里点「允许」。
+
+### 收费吗？数据会传到哪里？ (`#privacy-and-ai`)
+
+原文锚点：https://zhangyukwiver.github.io/DouyinDataReview/#privacy-and-ai
+
+应用免费、源码采用 MIT 许可。个人记录、专题、知识库索引与年度报告都在本机保存和计算；在线采集和互动只向你所选并登录的对应平台（抖音或已安装的 B 站 / 快手 / 小黑盒）发请求，默认不调用 AI 服务。使用可选 AI 助手或知识库问答时，提问与检索到的相关记录片段会发给你配置的模型接口或本机 Codex / Claude Code / WorkBuddy；主动发起视频解析时，需转写的音轨交给语音识别服务，文字与关键帧交给所配模型，分镜脚本可能把整段视频交给模型接口；知识库语义模型首次启用时从 Hugging Face（或镜像）下载约 91 MB，之后检索完全在本机进行。登录凭据和个人备份应由本人保管。
+
+### 会被封号吗？ (`#account-risk`)
+
+原文锚点：https://zhangyukwiver.github.io/DouyinDataReview/#account-risk
+
+没法保证不会。工具使用本人账号导入的会话，但采集依赖平台未公开承诺的私有接口，接口变化可能导致功能失效或触发账号风控。请仅用于本人账号和个人数据管理；发送消息、点赞和评论等操作由用户主动触发。
+
+### 支持哪些系统？能在手机或 Intel Mac 上安装吗？ (`#supported-platforms`)
+
+原文锚点：https://zhangyukwiver.github.io/DouyinDataReview/#supported-platforms
+
+已提供的桌面安装包支持 Windows 10 / 11 x64、macOS Apple Silicon（M1 及更新）和 Linux x64（.deb 与 AppImage）。目前没有原生手机安装包或 Intel Mac 安装包。开发者可从源码运行 Web 工作台；手机在可信局域网连接电脑采集器的方式见仓库 README。
+
+## 6. 近期版本更新摘要
+
+完整最近版本见 [更新日志](https://zhangyukwiver.github.io/DouyinDataReview/changelog.html) 与 [GitHub Releases](https://github.com/ZhangYukwiver/DouyinDataReview/releases)。
+
+### v1.52.0 私信照抖音的样子显示，语音能听能转文字（2026-12-01）
+
+发布页：https://github.com/ZhangYukwiver/DouyinDataReview/releases/tag/v1.52.0
+
+- 聊天页的消息区改成和抖音网页私信一样：头像、气泡、字号、自己发的蓝底气泡，隔五分钟才插一行时间，同一个人连着发只第一条带头像；分享视频、评论、大表情、图片按抖音的版式显示。
+- 语音消息点一下就能听，没听过的有橙点；右键（或长按）选「转文字」，用抖音自己的识别转出文字。以前读到的语音也能听。
+- B 站读取改为逐页慢慢读，被限流时自动等一会儿重试，读不下去会写明是没登录、被拦截还是接口出错；B 站推荐视频播放时补上播放、点赞、收藏、分享数。
+
+### v1.51.0 接入快手和小黑盒，平台按需安装（2026-12-01）
+
+发布页：https://github.com/ZhangYukwiver/DouyinDataReview/releases/tag/v1.51.0
+
+- 桌面版默认只装抖音。B 站、快手、小黑盒和小红书采集接口改成在「设置 → 平台」按需下载，可选 GitHub 或镜像站，下载后校验文件；移除平台不删已有账号、内容和专题。
+- 接入快手：扫码登录或导入 Cookie，读取喜欢、收藏和观看历史，可刷推荐、搜索、看直播和创作者中心，作品可下载。接入小黑盒：扫码登录，读取浏览历史和收藏。B 站改为在工作台内扫码登录。
+- 「连接与采集」和「账号管理」并成「账号与采集」一页，各平台都在这里登录、切换账号和读取记录。
+- 内容库改成封面卡片，观看历史、喜欢、收藏、手动保存分栏；刷视频加「全部」，抖音、B 站、快手推荐混着刷。
+- 抖音文章（链接带 /article/）能在工作台打开，显示正文，配乐照常播放。
+- 聊天页新增「评论私信」：粘贴视频链接读评论、挑人，一人发一条私信，发之前要确认；点评论头像可直接打开私信。
+- 知识库追问会带上上一问，回答会说明材料够不够，引用都能在原文里找到。
+- 私信里的系统提示、视频、语音时长、「仅看一次」不再显示错；修复 Windows 缺少更新配置时自动下载失败、抖音扫码确认失败后又回到旧账号。
+
+### v1.50.1 私信发不出去的修复，B 站工作台补齐（2026-11-24）
+
+发布页：https://github.com/ZhangYukwiver/DouyinDataReview/releases/tag/v1.50.1
+
+- 修复部分账号私信一直提示「抖音没有接收本次消息请求」：发送前查会话资料被拒时，改用接收消息时已拿到的发送票据继续发；仍然发不出去时，提示里会写明卡在哪一步和抖音的回执码。
+- 「复制诊断信息」多一行「最近发送失败」，版本号显示应用版本，不再显示成内部组件的版本。
+- B 站工作台补上推荐、搜索、热门榜单、视频详情和直播播放，内容库能看在线历史、近期点赞和关注直播；小红书入口先隐藏，已保存的笔记仍可在内容库和专题里查看。
+- 移除「档案馆」界面风格和档案馆年度报告，原来选它的会自动换成极简风格。
+
+### v1.50.0 多平台工作台：接入小红书和 B 站，侧栏按功能重组（2026-11-23）
+
+发布页：https://github.com/ZhangYukwiver/DouyinDataReview/releases/tag/v1.50.0
+
+- 接入小红书：在工作台内扫码登录（需电脑装有 Chrome，Windows 也可用 Edge），导出收藏和点赞并生成看板，也能看首页推荐、搜笔记、看正文评论和作者主页。
+- 接入 B 站：打开独立登录窗口登录，同步本人创建的收藏夹和观看历史，也可粘贴 BVID 或视频链接手动保存到内容库。
+- 新增跨平台内容库和专题：内容库「全部」汇总抖音、小红书、B 站已保存的作品，支持按记录类型和关键词查找、建跨平台专题，并在知识库里检索资料与向 AI 提问。
+- 侧栏按功能重组为「发现 / 我的 / 洞察」，抖音、小红书、B 站在每页顶上切换；三个平台的账号统一放进「账号管理」页；「设置 → AI」新增「悬浮按钮」开关，关掉后仍可按 ⌘J（Windows 为 Ctrl+J）打开面板。
+- 「设置 → 关于」新增「复制诊断信息」，反馈问题时一键复制版本、系统和采集器状态，不含账号昵称和登录信息。
+- 读取抖音观看历史、点赞、收藏碰上限流时会自动等一阵再接着读；添加账号或换号扫码时，不再先弹出已有账号的「确认导入」。
+
+### v1.49.0 群聊记录能导出，可选范围和成员（2026-11-14）
+
+发布页：https://github.com/ZhangYukwiver/DouyinDataReview/releases/tag/v1.49.0
+
+- 群聊页新增「导出记录」：选近 7 天、近 30 天、近 90 天或全部，从抖音现读后按发言人勾选（全选 / 只选我），导出文本或 JSON；群消息照旧不存到本机。
+- 群聊里往上翻更早的消息时，不会再中途误报「没有更早的消息了」，超过 1000 条也能接着翻。
+- 探索里搜索时，抖音翻到后面开始塞和搜索词无关的推荐，会停止加载并提示；刷视频的「想看的词条」也不再混进这类无关视频。
