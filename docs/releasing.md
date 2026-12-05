@@ -10,9 +10,9 @@ Linux 构建把媒体工具静态链接，并在虚拟显示器上启动一次�
 
 发布步骤：
 
-1. 同时更新 `package.json` 和 `package-lock.json` 的版本，提交 PR，确认三个平台的构建检查通过后合并。
+1. 同时更新 `package.json`、`package-lock.json` 的版本与 `.github/release-notes.md`，然后运行 `npm run sync:changelog && npm run sync:geo` 将新版本静态预渲染到 `docs/changelog.html` 并同步 `llms.txt` / `llms-full.txt` / `sitemap.xml`，提交 PR，确认三个平台的构建检查通过后合并。
 2. 在合并后的提交创建与版本严格一致的 `v<version>` 标签并推送。例如版本 `0.1.2` 使用 `v0.1.2`。
-3. 标签工作流再次完整构建、校验三个平台。三个任务都成功后，发布任务收齐 EXE、Windows `.blockmap`、`latest.yml`、DMG、macOS ZIP、`latest-mac.yml`、deb、AppImage 和 `latest-linux.yml`，生成 `SHA256SUMS`，先上传至草稿 Release，再公开发布。
+3. 标签工作流再次完整构建、校验三个平台（含 `check:geo` 与当前版本 changelog 预渲染检查）。三个任务都成功后，发布任务收齐 EXE、Windows `.blockmap`、`latest.yml`、DMG、macOS ZIP、`latest-mac.yml`、deb、AppImage 和 `latest-linux.yml`，生成 `SHA256SUMS`，先上传至草稿 Release，再公开发布，并在发布成功后自动通过 IndexNow 通知搜索引擎抓取更新页面。
 4. 在 GitHub Release 下载对应平台的新安装器。只有同时发布上述元数据和增量文件时，已安装版本才能在启动后接收更新；已有旧 Release 不会被自动补写这些文件。
 
 发布仅使用标签任务的临时 `contents: write` 权限；普通构建为只读。Actions 依赖固定到提交 SHA。若构建失败，不会创建公开 Release。若上传阶段失败并留下草稿，检查草稿资源后删除该草稿并重跑失败任务；不要移动已公开发布的版本标签。

@@ -1,0 +1,65 @@
+# ==============================================================================
+# 根站点 robots.txt 模板（供人工复制到源站根目录）
+# ==============================================================================
+# 部署目标：
+#   1. GitHub Pages 用户根仓库：ZhangYukwiver/zhangyukwiver.github.io 根目录 -> robots.txt
+#      最终生效地址：https://zhangyukwiver.github.io/robots.txt
+#   2. 若未来迁移至独立域名，则复制到独立域名站点根目录 -> https://<your-domain>/robots.txt
+#
+# 注意：
+#   - 切勿将此文件复制到本仓库的 docs/robots.txt（子路径 robots.txt 对搜索引擎无效）。
+#   - 合成数据演示页（/DouyinDataReview/app/ 与 /DouyinDataReview/demo/）已通过 HTML
+#     <meta name="robots" content="noindex, follow"> 声明不收录；不要在此处 Disallow 它们，
+#     否则爬虫无法抓取到页面的 noindex 指令，反而可能导致链接以无摘要形式出现在搜索结果中。
+# ==============================================================================
+
+# 1. 默认允许传统搜索引擎与一般合规爬虫抓取公开文档
+User-agent: *
+Allow: /
+
+# 2. 显式允许主流 AI 搜索与实时引用爬虫（不影响搜索结果引用）
+User-agent: OAI-SearchBot
+Allow: /
+
+User-agent: ChatGPT-User
+Allow: /
+
+User-agent: PerplexityBot
+Allow: /
+
+User-agent: Perplexity-User
+Allow: /
+
+User-agent: Claude-SearchBot
+Allow: /
+
+User-agent: Claude-User
+Allow: /
+
+User-agent: Applebot
+Allow: /
+
+# 3. 模型训练爬虫策略（可切换）
+# 默认保持以下区块为注释状态（即按上方 User-agent: * 规则放行）。
+# 如需禁止模型训练爬虫抓取（同时仍保留上方 AI 搜索引用），取消对应条目注释即可：
+#
+# User-agent: GPTBot
+# Disallow: /
+#
+# User-agent: ClaudeBot
+# Disallow: /
+#
+# User-agent: Google-Extended
+# Disallow: /
+#
+# User-agent: Applebot-Extended
+# Disallow: /
+#
+# User-agent: CCBot
+# Disallow: /
+#
+# User-agent: Bytespider
+# Disallow: /
+
+# 4. 站点地图声明（如根仓库还有其他项目，可并列追加多条 Sitemap 行）
+Sitemap: https://zhangyukwiver.github.io/DouyinDataReview/sitemap.xml
