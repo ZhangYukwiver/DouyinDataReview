@@ -88,7 +88,7 @@ export function normalizeItem(raw, { accountId, source = "manual", folderId = nu
   const url = `https://www.bilibili.com/video/${bvid}`;
   const folderIds = Array.isArray(raw.folderIds) ? raw.folderIds.map(String).filter(id => /^\d{1,30}$/u.test(id)) : [];
   if (folderId && /^\d{1,30}$/u.test(String(folderId))) folderIds.push(String(folderId));
-  const durationSeconds = Math.max(0, number(raw.durationSeconds ?? raw.duration ?? raw.duration_seconds) ?? 0) || null;
+  const durationSeconds = Math.max(0, number(raw.duration ?? raw.duration_seconds ?? raw.durationSeconds) ?? 0) || null;
   const seconds = number(raw.progress);
   const progress = seconds === -1 ? durationSeconds : seconds !== null && seconds >= 0 ? seconds : null;
   const completed = seconds === -1 || raw.completed === true ? true : progress !== null || raw.completed === false ? false : null;
@@ -113,9 +113,9 @@ export function normalizeItem(raw, { accountId, source = "manual", folderId = nu
     sources: [...new Set([...(Array.isArray(raw.sources) ? raw.sources : []), sourceOf(source)].filter(Boolean))],
     folderIds: [...new Set(folderIds)],
     stats: {
-      playCount: number(raw.stats?.playCount ?? raw.stat?.view ?? raw.cnt_info?.play ?? raw.play_count),
-      likeCount: number(raw.stats?.likeCount ?? raw.stat?.like ?? raw.cnt_info?.thumb_up ?? raw.like_count),
-      commentCount: number(raw.stats?.commentCount ?? raw.stat?.reply ?? raw.comment_count),
+      playCount: number(raw.stat?.view ?? raw.cnt_info?.play ?? raw.play_count ?? raw.stats?.playCount),
+      likeCount: number(raw.stat?.like ?? raw.cnt_info?.thumb_up ?? raw.like_count ?? raw.stats?.likeCount),
+      commentCount: number(raw.stat?.reply ?? raw.comment_count ?? raw.stats?.commentCount),
     },
     savedAt: text(raw.savedAt, 40) || null,
   };
@@ -441,7 +441,7 @@ async function readHistory(context, account, signal, { known = new Map(), result
     const signature = pageSignature(rows, raw => raw?.history?.bvid ?? raw?.bvid ?? raw?.history?.aid ?? raw?.aid ?? raw?.history?.kid ?? raw?.kid);
     if (!signature || seenPages.has(signature)) throw new BilibiliError("bilibili_pagination_incomplete", "B 站观看历史分页重复，本次没有覆盖本地快照。", 502);
     seenPages.add(signature);
-    const found = rows.map(raw => normalizeItem(raw?.history ? { ...raw, ...raw.history } : raw,
+    const found = rows.map(raw => normalizeItem(raw?.history && typeof raw.history === "object" ? { ...raw, ...raw.history } : raw,
       { accountId: account.accountId, source: "history" })).filter(Boolean);
     result.push(...found);
     onProgress();

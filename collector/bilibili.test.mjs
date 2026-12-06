@@ -98,6 +98,17 @@ describe("bilibili normalization", () => {
       favoritedAt: new Date(1_690_000_000_000).toISOString(), watchedAt: new Date(1_700_000_000_000).toISOString(), savedAt: null,
     })]);
   });
+
+  it("prefers platform counts and duration to normalized fallbacks, including zero", () => {
+    const raw = { bvid: historyRow.bvid, duration: 100, durationSeconds: 9, progress: -1,
+      stat: { view: 0, reply: 7 }, cnt_info: { play: 4, thumb_up: 0 }, like_count: 8,
+      stats: { playCount: 10, likeCount: 11, commentCount: 12 } };
+    expect(normalizeItem(raw)).toMatchObject({ durationSeconds: 100, progress: 100, completed: true,
+      stats: { playCount: 0, likeCount: 0, commentCount: 7 } });
+    expect(normalizeItem({ bvid: raw.bvid, stat: { view: null, like: "" } }).stats).toEqual({
+      playCount: null, likeCount: null, commentCount: null,
+    });
+  });
 });
 
 function fakeContext({ fail = false, mid = 123, loggedIn = true, favoritePageOne = 40, favoritePageTwo = 6, historyRows = 20 } = {}) {
@@ -145,6 +156,54 @@ async function waitForJob(service, accountId, id) {
 }
 
 describe("bilibili sync safety", () => {
+  it("keeps outer history metadata and clears obsolete favorite times only on full replacement", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "bilibili-dashboard-"));
+    const removed = "BV1000000001";
+    const kept = "BV1000000002";
+    const before = 1_700_000_100;
+    const updated = 1_700_000_000;
+    const iso = seconds => new Date(seconds * 1_000).toISOString();
+    let favorites = [{ bvid: removed, fav_time: before }, { bvid: kept, fav_time: before, pubtime: updated }];
+    const history = [{ title: "外层标题", history: { bvid: removed, title: "内层标题" },
+      tname: "音乐", tag_name: "备用分类", duration: 126, progress: -1, view_at: before, pubdate: updated, pubtime: before }];
+    const page = { evaluate: async (_callback, target) => {
+      const responses = {
+        "/x/web-interface/nav": { isLogin: true, mid: 123, uname: "测试账号" },
+        "/x/v3/fav/folder/created/list-all": { list: [{ id: 10, attr: 5, title: "默认夹", media_count: favorites.length }] },
+        "/x/v3/fav/resource/list": { has_more: false, medias: favorites },
+        "/x/v2/history": history,
+      };
+      const data = responses[new URL(target).pathname];
+      if (!data) throw new Error(`unexpected ${target}`);
+      return { status: 200, body: { code: 0, data } };
+    } };
+    const service = createBilibili({ dataDirectory: directory, requestDelayMs: 0, openApi: async () => apiOf({ pages: () => [page] }) });
+    const sync = async options => {
+      const job = service.startSync("default", options);
+      const status = await waitForJob(service, "default", job.id);
+      expect(status.job.state).toBe("done");
+      return status.snapshot;
+    };
+    try {
+      const first = await sync({ full: true });
+      expect(first.folders[0].isDefault).toBe(true);
+      expect(first.items.find(item => item.bvid === removed)).toMatchObject({
+        title: "内层标题", category: "音乐", watchedAt: iso(before), publishedAt: iso(updated),
+        completed: true, progress: 126, favoritedAt: iso(before), sources: ["favorite", "history"],
+      });
+      favorites = [{ bvid: kept, fav_time: updated, pubtime: updated }];
+      const incremental = await sync({ lists: ["favorites"], full: false });
+      expect(incremental.items.find(item => item.bvid === removed).favoritedAt).toBe(iso(before));
+      const full = await sync({ lists: ["favorites"], full: true });
+      expect(full.items.find(item => item.bvid === removed)).toMatchObject({
+        favoritedAt: null, folderIds: [], sources: ["history"], watchedAt: iso(before), completed: true,
+      });
+      expect(full.items.find(item => item.bvid === kept)).toMatchObject({
+        favoritedAt: iso(updated), folderIds: ["10"], sources: ["favorite"], publishedAt: iso(updated),
+      });
+    } finally { await service.close(); await rm(directory, { recursive: true, force: true }); }
+  });
+
   it("reads all paginated folders and history, rejects identity changes, and preserves cache on retryable errors", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "bilibili-sync-"));
     let context = fakeContext();
