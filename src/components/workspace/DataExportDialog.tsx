@@ -3,7 +3,7 @@ import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-nati
 import type { ChatConversationSummary, ChatMessage } from "../../domain/chatRecords";
 import { extendLiveHistory, loadLiveMessages, type LiveHistory } from "../../services/chatLive";
 import type { ChatSendConnection } from "../../services/chatSend";
-import { buildConversationExport, groupSenders, saveConversationExport } from "../../services/conversationExport";
+import { buildConversationExport, groupSenders, saveConversationExport, type ConversationExportFormat } from "../../services/conversationExport";
 import type { CollectorSnapshot } from "../../services/localCollector";
 import type { DataExportSelection } from "../../services/exportData";
 import { ease, useCountUp } from "./motion";
@@ -113,7 +113,7 @@ export function GroupExportDialog({ connection, conversation, selfId, onClose }:
         : covered ? history.complete && oldest && (!sinceMs || sentMs(oldest) >= sinceMs) ? `已读到抖音能给的最早一条（${day(sentMs(oldest))}），抖音最多给最近一年。` : "这个范围的消息都读到了。"
           : `只读到 ${oldest ? day(sentMs(oldest)) : "最新"} 之后的消息，导出就只有这些。`;
   const rangeLabel = GROUP_RANGES.find((range) => range.days === days)?.label ?? "全部";
-  const exportAs = (format: "json" | "txt") => {
+  const exportAs = (format: ConversationExportFormat) => {
     try {
       const note = `群消息从抖音现读，本机不存。范围：${rangeLabel}${sinceMs ? `（${day(sinceMs)} 起）` : ""}；成员：${pickedPeople === senders.length ? "全部" : pickedPeople > 10 ? `${pickedPeople} 人` : senders.filter((sender) => !excluded.has(sender.id)).map((sender) => sender.name).join("、")}。`
         + `${covered ? "" : `只读到 ${oldest ? day(sentMs(oldest)) : "最新"} 之后。`}抖音最多给最近一年；媒体保留链接，语音未转写。`;
@@ -162,9 +162,9 @@ export function GroupExportDialog({ connection, conversation, selfId, onClose }:
         {done ? <Text accessibilityRole="alert" style={styles.detail}>{done}</Text> : null}
         <View style={styles.actions}>
           <Pressable accessibilityRole="button" onPress={onClose} style={styles.button} testID="group-export-cancel"><Text style={styles.text}>关闭</Text></Pressable>
-          {(["txt", "json"] as const).map((format) => <Pressable key={format} accessibilityRole="button" accessibilityState={{ disabled: blocked }} disabled={blocked}
-            onPress={() => exportAs(format)} style={[styles.button, format === "txt" && styles.selected, blocked && { opacity: 0.4 }]} testID={`group-export-${format}`}>
-            <Text style={styles.text}>{format === "txt" ? `导出文本 ${chosen.length.toLocaleString("zh-CN")} 条` : "导出 JSON"}</Text>
+          {(["html", "txt", "json"] as const).map((format) => <Pressable key={format} accessibilityRole="button" accessibilityState={{ disabled: blocked }} disabled={blocked}
+            onPress={() => exportAs(format)} style={[styles.button, format === "html" && styles.selected, blocked && { opacity: 0.4 }]} testID={`group-export-${format}`}>
+            <Text style={styles.text}>{format === "html" ? `导出 HTML ${chosen.length.toLocaleString("zh-CN")} 条` : format === "txt" ? "导出文本" : "导出 JSON"}</Text>
           </Pressable>)}
         </View>
       </View>
@@ -185,6 +185,6 @@ const styles = StyleSheet.create({
   ranges: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   range: { borderWidth: 1, borderColor: color.border, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 6 },
   selected: { borderColor: color.accent, backgroundColor: color.surfaceMuted },
-  actions: { flexDirection: "row", justifyContent: "flex-end", gap: 10, marginTop: 4 },
+  actions: { flexDirection: "row", flexWrap: "wrap", justifyContent: "flex-end", gap: 10, marginTop: 4 },
   button: { borderWidth: 1, borderColor: color.border, paddingHorizontal: 14, paddingVertical: 10, borderRadius: 6 },
 });

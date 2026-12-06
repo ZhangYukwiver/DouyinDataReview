@@ -1,6 +1,10 @@
+import { conversationHtml, studioConversationHtml, type ConversationHtmlOptions } from "./conversationHtml";
 import { buildDataExport } from "./exportData";
 import type { CollectorSnapshot } from "./localCollector";
 import type { ChatConversationSummary, ChatMessage } from "../domain/chatRecords";
+
+export { conversationHtml, studioConversationHtml };
+export type ConversationExportFormat = "json" | "txt" | "html";
 
 const pad = (value: number) => String(value).padStart(2, "0");
 const localDay = (date: Date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
@@ -49,14 +53,28 @@ export function conversationText(data: ReturnType<typeof buildConversationExport
   return lines.join("\r\n");
 }
 
-export function conversationExportName(name: string | null, extension: "json" | "txt", fallback = "好友聊天"): string {
+export function conversationExportName(name: string | null, extension: ConversationExportFormat, fallback = "好友聊天"): string {
   const safe = (name || fallback).replace(/[<>:"/\\|?*\u0000-\u001f]/gu, "_").replace(/[. ]+$/u, "").slice(0, 60) || fallback;
   return `抖音聊天_${safe}_${localDay(new Date())}.${extension}`;
 }
 
-export function saveConversationExport(data: ReturnType<typeof buildConversationExport>, selfId: string | null, format: "json" | "txt"): void {
-  const text = format === "json" ? JSON.stringify(selfId ? { ...data, selfId } : data, null, 2) : "\uFEFF" + conversationText(data, selfId);
-  const url = URL.createObjectURL(new Blob([text], { type: format === "json" ? "application/json;charset=utf-8" : "text/plain;charset=utf-8" }));
+export function saveConversationExport(
+  data: ReturnType<typeof buildConversationExport>,
+  selfId: string | null,
+  format: ConversationExportFormat,
+  options?: ConversationHtmlOptions,
+): void {
+  const text = format === "json"
+    ? JSON.stringify(selfId ? { ...data, selfId } : data, null, 2)
+    : format === "html"
+      ? conversationHtml(data, selfId, options)
+      : "\uFEFF" + conversationText(data, selfId);
+  const mime = format === "json"
+    ? "application/json;charset=utf-8"
+    : format === "html"
+      ? "text/html;charset=utf-8"
+      : "text/plain;charset=utf-8";
+  const url = URL.createObjectURL(new Blob([text], { type: mime }));
   try {
     const link = Object.assign(document.createElement("a"), { href: url, download: conversationExportName(data.chatConversations[0]?.name ?? null, format,
       data.chatConversations[0]?.kind === "group" ? "群聊" : "好友聊天") });

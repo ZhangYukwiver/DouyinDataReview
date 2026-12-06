@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { APP_STYLES, applyAppStyle, buildPosterStoryUrl, buildStoryEntryUrl, loadAppStyle, loadAutoSync, loadReadTypes, loadStoryStyle, resolveStoryStyle, saveAppStyle, saveAutoSync, saveReadTypes, saveStoryStyle, STORY_STYLES } from "./appStyle";
+import { APP_STYLES, applyAppPalette, applyAppStyle, loadAppPalette, loadIdentity, saveAppPalette, saveIdentity, buildPosterStoryUrl, buildStoryEntryUrl, loadAppStyle, loadAutoSync, loadReadTypes, loadStoryStyle, resolveStoryStyle, saveAppStyle, saveAutoSync, saveReadTypes, saveStoryStyle, STORY_STYLES } from "./appStyle";
 
 function memoryStorage(initial: Record<string, string> = {}) {
   const data = new Map(Object.entries(initial));
@@ -19,6 +19,21 @@ function fakeDocument() {
 }
 
 describe("app style", () => {
+  it("defaults the palette to Douyin red-black and remembers identity picks (null until chosen)", () => {
+    const storage = memoryStorage();
+    expect(loadAppPalette(storage)).toBe("douyin");
+    expect(loadAppPalette(memoryStorage({ "content-insights.palette": "garbage" }))).toBe("douyin");
+    saveAppPalette("night", storage);
+    expect(loadAppPalette(storage)).toBe("night");
+    const doc = fakeDocument();
+    applyAppPalette("mist", doc);
+    expect(doc.documentElement.dataset.palette).toBe("mist");
+    expect(loadIdentity(storage)).toBeNull();
+    saveIdentity(["viewer", "creator"], storage);
+    expect(loadIdentity(storage)).toEqual(["viewer", "creator"]);
+    expect(loadIdentity(memoryStorage({ "content-insights.identity": "viewer,bogus" }))).toEqual(["viewer"]);
+  });
+
   it("defaults to the minimal style and keeps an explicit earlier choice", () => {
     const storage = memoryStorage();
     expect(loadAppStyle(storage)).toBe("minimal");

@@ -1,6 +1,6 @@
 import React from "react";
 import { Image, Platform, Pressable, StyleSheet, Text, View } from "react-native";
-import { Images, LayoutGrid, List, Music2, Play, Radio } from "lucide-react-native";
+import { Heart, Images, LayoutGrid, List, Music2, Play, Radio } from "lucide-react-native";
 import type { PersonalVideoRecord } from "../../domain/personalRecords";
 import { ws } from "./motion";
 import { workspaceColors as color, workspaceRadii as radius } from "./workspaceTheme";
@@ -40,6 +40,10 @@ export function MediaTileContent({ record, coverUrl, onCoverError, accent = colo
   const badge = isImage || isLive ? kind : record.durationSeconds ? formatDuration(record.durationSeconds) : null;
   const title = privacy ? "内容标题已隐藏" : record.title;
   const author = privacy ? "创作者已隐藏" : record.author || "未知创作者";
+  const playCount = record.stats?.playCount;
+  const diggCount = record.stats?.diggCount;
+  const showPlay = typeof playCount === "number" && playCount > 0;
+  const showDigg = !showPlay && typeof diggCount === "number";
   return <>
     <View {...ws(compact ? "w-thumb" : "w-cover")} style={[styles.tileVisual, compact && styles.thumb, { backgroundColor: fallbackColor(record.id) }]}>
       {selectionMark}
@@ -63,8 +67,13 @@ export function MediaTileContent({ record, coverUrl, onCoverError, accent = colo
         <View {...ws("w-tilebar")} style={styles.tileBottomMeta}>
           {record.watchProgress?.percent != null && <View style={styles.progressTrack}><View style={[styles.progressFill,
             { width: `${Math.min(100, Math.max(2, record.watchProgress.percent))}%`, backgroundColor: accent }]} /></View>}
-          <View style={styles.tilePlayMeta}><KindIcon color={color.white} fill={!isImage && !isLive ? color.white : "none"} size={12} />
-            <Text {...ws("mono")} style={styles.tilePlayText}>{record.stats?.playCount != null ? formatCompactNumber(record.stats.playCount) : "记录"}</Text>
+          <View style={styles.tilePlayMeta}>
+            {showDigg
+              ? <Heart color={color.white} size={12} strokeWidth={2} />
+              : <KindIcon color={color.white} fill={!isImage && !isLive ? color.white : "none"} size={12} />}
+            <Text {...ws("mono")} style={styles.tilePlayText}>
+              {showPlay ? formatCompactNumber(playCount) : showDigg ? formatCompactNumber(diggCount) : "记录"}
+            </Text>
           </View>
         </View>
       </>}

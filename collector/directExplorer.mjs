@@ -300,8 +300,9 @@ export class DirectExplorer extends DouyinExplorer {
     return snapshot();
   }
   async interact(input) {
+    if (input?.action === "share") throw new ExploreError("chat_send_disabled", "私信分享功能已关闭。", 403);
     const session = this.sessions.get(input?.sessionId);
-    if (!/^[\w-]{16,80}$/u.test(input?.requestId ?? "") || !["like", "collect", "follow", "comment", "share"].includes(input?.action))
+    if (!/^[\w-]{16,80}$/u.test(input?.requestId ?? "") || !["like", "collect", "follow", "comment"].includes(input?.action))
       throw new ExploreError("invalid_request", "互动请求无效。", 400);
     const fingerprint = JSON.stringify([input.sessionId, input.action, input.desired, input.text, input.replyTo, input.targetId]);
     const previous = this.actions.get(input.requestId);

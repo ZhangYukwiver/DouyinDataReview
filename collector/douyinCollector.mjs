@@ -72,7 +72,7 @@ const MAX_CHAT_MESSAGES = 100_000;
 const CHAT_FRIEND_HISTORY_PAGE_LIMIT = 2_000;
 // 读聊天历史时碰上这些就是整个账号读不了，不是某个好友的问题
 const CHAT_ACCOUNT_ERRORS = new Set(["browser_reconnect_required", "browser_import_failed", "direct_session_missing", "write_credentials_missing",
-  "login_required", "session_rejected", "verification_required", "account_mismatch", "rate_limited"]);
+  "login_required", "im_login_required", "session_rejected", "verification_required", "account_mismatch", "rate_limited"]);
 const CONTEXT_CLOSE_TIMEOUT_MS = 5_000;
 const DIRECT_CREDENTIAL_EXPORT_TIMEOUT_MS = 45_000;
 const LEGACY_CHAT_OBSERVATION_WARNING = "聊天监听模式：使用无头浏览器自动读取；群聊只保存群名和消息统计，好友对话保存已加载的完整消息内容。";
@@ -573,7 +573,7 @@ export class DouyinCollector {
   }
 
   externalSessionError(error, { fromRequest = false } = {}) {
-    if (!["direct_session_missing", "write_credentials_missing", "login_required", "session_rejected",
+    if (!["direct_session_missing", "write_credentials_missing", "login_required", "im_login_required", "session_rejected",
       "verification_required", "account_mismatch", "template_missing", "template_invalid", "template_mismatch"].includes(error?.code)) return error;
     if (this.externalSessionState === "exporting") {
       const problem = new DirectHistoryError("browser_import_failed", `浏览器账号已识别，但凭据导入未完成。${error.message}`);
@@ -648,6 +648,7 @@ export class DouyinCollector {
       if (readPermissions.videos) await loadDirectHistoryTemplate(this.dataDirectory);
       requireDirectCredentials(imported);
       this.externalSessionState = "ready";
+      this.reconnectCause = null;
       await this.detachExternalBrowser();
       this.updateStatus({ state: "idle", phase: null, progress: null, browserOpen: false,
         message: connection.browser === "app"
@@ -693,6 +694,7 @@ export class DouyinCollector {
       await saveDirectSession(this.dataDirectory, { version: 1, uid: identity.uid, secUid: identity.secUid ?? null,
         userAgent, values: template.values, requestHeaders: template.headers, cookies, ...(security ? { security } : {}) });
       this.externalSessionState = "ready";
+      this.reconnectCause = null;
       await this.ensureDirectApi({ history: readPermissions.videos, security: Boolean(security) });
       this.updateStatus({ state: "idle", phase: null, progress: null, browserOpen: false,
         message: security
@@ -1485,41 +1487,8 @@ export class DouyinCollector {
     return this.chat?.active === true && this.status.chat.state === "observing";
   }
 
-  async sendChatMessage(input) {
-    this.assertReadPermission("chat");
-    const request = validateChatSend(input);
-    const fingerprint = JSON.stringify([request.conversationId, request.recipientUid, request.text]);
-    const previous = this.chatSends.get(request.requestId);
-    if (previous) {
-      if (previous.fingerprint !== fingerprint) throw new ChatSendError("invalid_request", "请重新发送这条消息。", 400);
-      return previous.result;
-    }
-    const observation = this.chat;
-    if (!this.isChatReceiving() || observation.stopping) throw new ChatSendError("not_receiving", "先开始接收消息，才能发送。");
-    if (!observation.historyReady) throw new ChatSendError("collector_busy", "正在整理聊天历史，整理完就能发送。");
-    if (this.status.chat.connection !== "connected") throw new ChatSendError("not_connected", "消息连接还没连上，请稍后再发。");
-    if (this.chatSendPromise) throw new ChatSendError("collector_busy", "上一条还在发送，请稍等。");
-    if (this.chatSends.size >= 1000) throw new ChatSendError("send_limit", "本次会话发送数量已达上限，请重启采集器。");
-    // One send at a time, deduplicated by requestId; a dispatched message is never retried here.
-    // 最近一次没发成的记在状态里，「复制诊断信息」才看得到；只留错误码、步骤和回执码，不留正文
-    const noteFailure = (code, step, platformStatus) => this.updateChat({ lastSendError: {
-      code: code || null, step: step || null, platformStatus: platformStatus ?? null, at: new Date().toISOString() } });
-    const result = observation.client.send(request).then((outcome) => {
-      if (outcome.chatMessage) observation.acceptSent?.(outcome.chatMessage);
-      if (outcome.outcome !== "confirmed") noteFailure(outcome.code || outcome.outcome, "send", outcome.platformStatus);
-      return outcome;
-    }, (error) => { noteFailure(error?.code, error?.step, error?.platformStatus); throw error; });
-    this.chatSends.set(request.requestId, { fingerprint, result });
-    this.chatSendPromise = result;
-    try {
-      return await result;
-    } catch (error) {
-      // Only pre-dispatch failures reach here, so the same request may run again.
-      this.chatSends.delete(request.requestId);
-      throw error;
-    } finally {
-      if (this.chatSendPromise === result) this.chatSendPromise = null;
-    }
+  async sendChatMessage(_input) {
+    throw new ChatSendError("chat_send_disabled", "私信发送功能已关闭。", 403);
   }
 
   chatClientForReading() {
@@ -1707,22 +1676,35 @@ export class DouyinCollector {
     observation.acceptSent = message=>{ void accept({ messages: [message], conversations: [] }).catch(()=>{}); };
     try {
       this.updateChat({ state: "observing", connection: "connecting", progress: { current: 0, total: 0 }, message: "正在通过接口读取聊天会话" });
-      await client.initialize({ signal, onPayload: accept, onProgress: progress=>this.updateChat({ progress: { current: progress.pages, total: progress.pages }, message: `已读取 ${progress.conversations} 个会话` }) });
+      try {
+        await client.initialize({ signal, onPayload: accept, onProgress: progress=>this.updateChat({ progress: { current: progress.pages, total: progress.pages }, message: `已读取 ${progress.conversations} 个会话` }) });
+      } catch (error) {
+        if (["login_required", "im_login_required", "account_mismatch"].includes(error?.code)) throw this.externalSessionError(error);
+        throw error;
+      }
       for (const known of this.snapshot.chatConversations) {
         const item = client.conversations.get(known.id);
         if (item) { item.name ||= known.name; item.avatarUrl ||= known.avatarUrl; item.secUid ||= known.secUid; }
       }
       // Connect before reading older pages, so pushes during hydration share
       // the same serialized accumulator and cannot be lost.
+      let fatalError = null;
       await client.connect({ onPayload: accept, onConnection: connection=>{
-        if (observation.active && runId === this.chatRunId) this.updateChat({ connection });
+        if (observation.active && runId === this.chatRunId && !fatalError) this.updateChat({ connection });
       }, onError: error=>{
-        if (observation.active && runId === this.chatRunId) this.updateChat({ message: safeMessage(error, "实时消息暂不可用，正在重连") });
+        if (!observation.active || runId !== this.chatRunId) return;
+        if (["login_required", "im_login_required", "account_mismatch", "direct_session_missing", "write_credentials_missing", "browser_reconnect_required"].includes(error?.code)) {
+          fatalError = this.externalSessionError(error);
+          observation.stop();
+          return;
+        }
+        this.updateChat({ message: safeMessage(error, "实时消息暂不可用，正在重连") });
       } });
       const friends = [...client.conversations.values()].filter(c=>c.type===1);
       let skipped = 0;
       for (const [index, conversation] of friends.entries()) {
         await this.yieldToForeground(() => signal.aborted || runId !== this.chatRunId);
+        if (fatalError) throw fatalError;
         signal.throwIfAborted(); this.assertChatActive(runId);
         this.updateChat({ progress: { current: index + 1, total: friends.length }, message: `正在读取聊天历史 ${index + 1}/${friends.length}` });
         // 一个好友读失败就跳过这个好友，别让整个接收停掉、下次又从头读；登录失效、限流这类整个账号的问题照旧停下。
@@ -1737,16 +1719,19 @@ export class DouyinCollector {
             await this.yieldToForeground(() => signal.aborted || runId !== this.chatRunId);
           }
         } catch (error) {
+          if (fatalError) throw fatalError;
           if (signal.aborted || runId !== this.chatRunId || CHAT_ACCOUNT_ERRORS.has(error?.code)) throw error;
           skipped += 1;
         }
       }
       await flush();
+      if (fatalError) throw fatalError;
       observation.historyReady = true;
       this.updateChat({ progress: null, message: skipped
         ? `正在通过接口实时接收消息，有 ${skipped} 个好友的聊天历史这次没读到，下次开始接收时再读`
         : "正在通过接口实时接收消息" });
       await observation.stopPromise;
+      if (fatalError) throw fatalError;
     } finally {
       // 停止时 chatRunId 已经换了，这里不再认它：新的一轮要等这一轮的 promise 收尾才开得起来，补存不会盖掉别人。
       // 补存失败记在 observation 上，停止提示据此说明最后一批没存上

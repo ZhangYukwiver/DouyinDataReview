@@ -18,7 +18,6 @@ import {
 import {
   Check,
   ChevronLeft,
-  Clapperboard,
   Flame,
   LockKeyhole,
   MessageCircle,
@@ -35,6 +34,7 @@ import {
   UsersRound,
   Video,
   X,
+  Ellipsis,
 } from "lucide-react-native";
 
 import {
@@ -62,7 +62,8 @@ import { ease, fx, useCountUp, ws } from "./motion";
 import { CHAT_EMOJI } from "../../domain/chatEmoji";
 import { renderEmojiText } from "./emojiText";
 import { SparkCardPreview } from "./SparkCardPreview";
-import { buildConversationExport, saveConversationExport } from "../../services/conversationExport";
+import { useContextMenu, type MenuEntry } from "./ContextMenu";
+import { buildConversationExport, saveConversationExport, type ConversationExportFormat } from "../../services/conversationExport";
 import { studioHandoff, type StudioHandoff } from "../../services/chatStudioBridge";
 import { GroupExportDialog } from "./DataExportDialog";
 import type { CommentRecipient } from "./CommentChatAvatar";
@@ -380,8 +381,6 @@ export function ChatWorkspace({
               : null}
         </View>
         <View style={styles.receptionActions}>
-          {renewRun ? <SparkRenewStatus run={renewRun} /> : null}
-          {dmRun ? <CommentDmStatus run={dmRun} /> : null}
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={!connected ? "连接采集器" : receiving ? "暂停接收" : "开始接收"}
@@ -474,18 +473,6 @@ export function ChatWorkspace({
               draftKey={renewDraftKey(status?.account?.id)}
               targets={rows}
               videos={shareVideos}
-            />
-          ) : board === "comments" ? (
-            <CommentDmBoard
-              connection={sendConnection && connected ? sendConnection : null}
-              accountId={selectedAccountId}
-              key={dmStoreKey}
-              mobile={mobile}
-              onBack={() => setBoard(null)}
-              privacy={privacy}
-              selfUid={selfId && /^[1-9]\d{0,18}$/u.test(selfId) ? selfId : null}
-              sendBlock={sendBlock}
-              storeKey={dmStoreKey}
             />
           ) : <ChatDetailPane
             key={selectedForDetail?.id ?? "none"}
@@ -581,17 +568,6 @@ function ChatListPane({
               <Text style={styles.sparkBadgeText}>{sparkAlerts}</Text>
             </View>
           ) : null}
-        </Pressable>
-        <Pressable
-          accessibilityLabel="评论私信：读视频评论，私信回复评论的人"
-          accessibilityRole="button"
-          accessibilityState={{ selected: commentBoard }}
-          {...fx({ hover: "raise", ws: commentBoard ? "btn square on" : "btn square" })}
-          onPress={onToggleComments}
-          style={({ pressed }) => [styles.iconButton, commentBoard && styles.iconButtonActive, pressed && styles.pressed, webPointer]}
-          testID="chat-comment-dm-toggle"
-        >
-          <MessageSquareReply color={commentBoard ? color.amber : color.textSecondary} size={19} strokeWidth={2} />
         </Pressable>
         <Pressable
           accessibilityLabel="聚焦搜索聊天"
@@ -819,10 +795,10 @@ function ChatDetailPane({
   }
 
   const visibleName = privacy ? (row.kind === "group" ? "群聊" : "好友") : row.name;
-  const exportConversation = (format: "json" | "txt") => {
+  const exportConversation = (format: ConversationExportFormat) => {
     try {
-      saveConversationExport(buildConversationExport({ id: row.id, kind: row.kind, name: row.name,
-        messageCount: row.messageCount, ownMessageCount: row.ownMessageCount }, row.messages), selfId, format);
+      saveConversationExport(buildConversationExport({ id: row.id, kind: row.kind, name: row.name, avatarUrl: row.avatarUrl,
+        messageCount: row.messageCount, ownMessageCount: row.ownMessageCount }, row.messages), selfId, format, { sparkDays: spark?.days ?? 0 });
       setExportError(null);
     } catch (error) { setExportError(error instanceof Error ? error.message : "导出失败，请重试。"); }
   };
@@ -835,6 +811,21 @@ function ChatDetailPane({
         studioMessages, selfId, { sparkDays: spark?.days ?? 0 }));
       setExportError(null);
     } catch (error) { setExportError(error instanceof Error ? error.message : "没能打开演绎台，请重试。"); }
+  };
+  const more = useContextMenu();
+  const moreRef = useRef<View>(null);
+  const menuItems: MenuEntry[] = Platform.OS !== "web" || privacy ? [] : [
+    ...(row.kind === "friend" && row.messages.length > 0 ? [
+      { id: "html", label: "导出 HTML", onSelect: () => exportConversation("html") },
+      { id: "txt", label: "导出文本", onSelect: () => exportConversation("txt") },
+      { id: "json", label: "导出 JSON", onSelect: () => exportConversation("json") },
+    ] : []),
+    ...(group ? [{ id: "group", label: "导出记录", onSelect: () => setGroupExportOpen(true) }] : []),
+    ...(onOpenStudio && studioMessages.length > 0 ? [{ id: "studio-sep", separator: true as const }, { id: "studio", label: "送去演绎台", onSelect: openStudio }] : []),
+  ];
+  const openMore = () => {
+    const rect = (moreRef.current as unknown as HTMLElement | null)?.getBoundingClientRect?.();
+    if (rect) more.open({ x: rect.right - 180, y: rect.bottom + 6 }, menuItems);
   };
   const visibleMessages = group ? groupMessages.messages : localMessages;
   const loadOlder = () => {
@@ -863,37 +854,10 @@ function ChatDetailPane({
         <View style={styles.detailHeaderCopy}>
           <Text {...ws("c-dtitle")} numberOfLines={1} style={styles.detailTitle}>{visibleName}</Text>
           <Text {...ws("mono")} style={styles.detailMeta}>
-            {row.kind === "group" ? group ? "群消息从抖音现读，不存到本机" : "群聊统计摘要" : `${formatCount(row.messageCount)} 条本地消息`}
+            {row.kind === "group" ? group ? "群消息从抖音现读，不存到本机" : "群聊统计摘要" : `${formatCount(row.messageCount)} 条，只存在这台电脑`}
           </Text>
         </View>
         <View style={styles.detailHeaderActions}>
-          {Platform.OS === "web" && !privacy && row.kind === "friend" && row.messages.length > 0 ? <>
-            <Pressable {...ws("btn small")} accessibilityRole="button" accessibilityLabel="导出当前好友 JSON"
-              onPress={() => exportConversation("json")} style={styles.receptionButton} testID="chat-export-json">
-              <Text style={styles.receptionButtonText}>导出 JSON</Text>
-            </Pressable>
-            <Pressable {...ws("btn small")} accessibilityRole="button" accessibilityLabel="导出当前好友文本"
-              onPress={() => exportConversation("txt")} style={styles.receptionButton} testID="chat-export-text">
-              <Text style={styles.receptionButtonText}>导出文本</Text>
-            </Pressable>
-          </> : null}
-          {Platform.OS === "web" && !privacy && group ? (
-            <Pressable {...ws("btn small")} accessibilityRole="button" accessibilityLabel="导出群聊记录"
-              onPress={() => setGroupExportOpen(true)} style={styles.receptionButton} testID="chat-group-export">
-              <Text style={styles.receptionButtonText}>导出记录</Text>
-            </Pressable>
-          ) : null}
-          {Platform.OS === "web" && onOpenStudio && !privacy && studioMessages.length > 0 ? (
-            <Pressable {...ws("btn small")} accessibilityRole="button" accessibilityLabel="在信息演绎台里打开这段聊天"
-              onPress={openStudio} style={({ pressed }) => [styles.receptionButton, pressed && styles.pressed, webPointer]} testID="chat-open-studio">
-              <Clapperboard color={color.textSecondary} size={13} strokeWidth={2} />
-              <Text style={styles.receptionButtonText}>演绎台</Text>
-            </Pressable>
-          ) : null}
-          <View {...ws("stamp-ghost c-ro")} style={styles.readonlyBadge}>
-            <ShieldCheck color={color.green} size={13} strokeWidth={2} />
-            <Text style={styles.readonlyBadgeText}>{group ? "不存本机" : "本地保存"}</Text>
-          </View>
           {/* 一条消息都没有、也没有火花的会话，卡上没什么可写 */}
           {row.messageCount > 0 || spark ? (
             <Pressable {...ws("btn small")} accessibilityLabel="火花纪念卡" accessibilityRole="button" onPress={() => setCardOpen(true)}
@@ -902,6 +866,13 @@ function ChatDetailPane({
               <Text style={styles.receptionButtonText}>纪念卡</Text>
             </Pressable>
           ) : null}
+          {menuItems.length ? (
+            <Pressable {...ws("btn small")} ref={moreRef} accessibilityRole="button" accessibilityLabel="更多：导出、演绎台"
+              onPress={openMore} style={({ pressed }) => [styles.receptionButton, pressed && styles.pressed, webPointer]} testID="chat-more">
+              <Ellipsis color={color.textSecondary} size={15} strokeWidth={2} />
+            </Pressable>
+          ) : null}
+          {more.element}
         </View>
       </View>
 
@@ -950,19 +921,7 @@ function ChatDetailPane({
         </View>
       )}
 
-      <ChatComposer
-        blockedReason={sendBlock}
-        hidden={privacy}
-        onSend={(text) => onSend(row.id, text)}
-        onSent={() => {
-          stickToBottomRef.current = true;
-          scrollToBottom();
-          if (group) groupMessages.refresh();
-        }}
-        // 读不到群消息时（没在接收），发出去这里看不到，只能靠一句提示
-        sentNotice={row.kind === "group" && !group ? "已发到群里。群消息不会存到本机，所以这里不显示。" : undefined}
-      />
-      {groupExportOpen && group ? <GroupExportDialog connection={group} conversation={{ id: row.id, kind: row.kind, name: row.name, messageCount: row.messageCount, ownMessageCount: row.ownMessageCount }}
+      {groupExportOpen && group ? <GroupExportDialog connection={group} conversation={{ id: row.id, kind: row.kind, name: row.name, avatarUrl: row.avatarUrl, messageCount: row.messageCount, ownMessageCount: row.ownMessageCount }}
         onClose={() => setGroupExportOpen(false)} selfId={selfId} /> : null}
       {cardOpen ? <MemorialCard group={group ? groupMessages.messages : null} onClose={() => setCardOpen(false)} privacy={privacy} row={row} selfId={selfId} spark={spark} /> : null}
     </View>
@@ -1157,21 +1116,6 @@ function SparkBoard({
           <Text {...ws("c-dtitle")} style={styles.detailTitle}>火花</Text>
           <Text style={styles.detailMeta}>{summary}</Text>
         </View>
-        <Pressable
-          accessibilityLabel={renewing ? "收起续火花" : "一键续火花"}
-          accessibilityRole="button"
-          aria-expanded={renewing}
-          onPress={() => {
-            if (!renewing) setPicked(initialPick());
-            setRenewing(!renewing);
-          }}
-          {...ws("btn small", renewing && "on")}
-          style={({ pressed }) => [styles.receptionButton, renewing && styles.sparkRenewToggleOn, pressed && styles.pressed, webPointer]}
-          testID="chat-spark-renew-toggle"
-        >
-          <Flame color={color.amber} fill={renewing ? color.amber : "none"} size={13} strokeWidth={2} />
-          <Text style={styles.receptionButtonText}>一键续火花</Text>
-        </Pressable>
         {!mobile ? (
           <Pressable accessibilityLabel="关闭火花看板" accessibilityRole="button" {...fx({ hover: "raise", ws: "btn square" })} onPress={onBack} style={({ pressed }) => [styles.iconButton, pressed && styles.pressed, webPointer]}>
             <X color={color.textSecondary} size={17} />
@@ -1187,26 +1131,6 @@ function SparkBoard({
       ) : null}
 
       <ScrollView contentContainerStyle={styles.sparkContent} showsVerticalScrollIndicator={false}>
-        {renewing ? (
-          <SparkRenewPanel
-            blocked={sendBlock}
-            draft={draft}
-            onClear={() => setPicked(new Set())}
-            onPick={(ids) => setPicked(new Set(ids))}
-            onPickUnrenewed={unrenewed().size ? () => setPicked(unrenewed()) : null}
-            onStart={start}
-            onStop={sparkRenewJob.stop}
-            onToggle={toggle}
-            picked={picked}
-            privacy={privacy}
-            progress={progress}
-            running={running}
-            sparks={sparks}
-            targets={targets}
-            videos={videos}
-          />
-        ) : null}
-
         <View style={styles.sparkFacts}>
           <ChatFact label="亮着的火花" value={formatCount(lit.length)} />
           <ChatFact label="今天还没续" value={formatCount(waiting)} />
@@ -1856,8 +1780,9 @@ function MessageListEmpty({ privacy }: { privacy: boolean }) {
 // 消息区照抖音网页私信（douyin.com/chat 的 pcim 模块）画：头像 36、气泡圆角 12、正文 17/24、自己的气泡蓝底白字，
 // 相邻五分钟以上才插一行时间，同一个人连着发只第一条带头像。颜色取 --ws-im-*（浅色风格用抖音浅色、深色风格用抖音深色）。
 const IM_FONT = 'PingFang SC, -apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Sans GB", "Microsoft YaHei", sans-serif';
-const IM_OWN = "#168EF9";
-const IM_OWN_VOICE = "#298CFF";
+// 自己的气泡：极简下跟配色走（--mp-im-own，默认抖音红）；别的风格没有这个变量，退回抖音网页的蓝
+const IM_OWN = Platform.OS === "web" ? "var(--mp-im-own, #168EF9)" : "#168EF9";
+const IM_OWN_VOICE = Platform.OS === "web" ? "var(--mp-im-own, #298CFF)" : "#298CFF";
 const IM_UNREAD = "#FF9417";
 const IM_FIVE_MINUTES = 5 * 60_000;
 // 抖音分享卡、视频消息上的白色播放三角和图文角标，原图取自抖音网页
@@ -2074,8 +1999,8 @@ function ChatImage({ uri, label = "聊天图片", max, sticker = false }: { uri:
   return <Image accessibilityLabel={label} resizeMode={sticker ? "contain" : "cover"} source={{ uri }} style={[sticker ? styles.imSticker : styles.imImage, box]} />;
 }
 
-// 三格喇叭（点、小弧、大弧）：放的时候每 300ms 轮着亮一格，停了三格全亮，跟抖音一样
-function VoiceWaves({ playing, tint }: { playing: boolean; tint: string }) {
+// 三格喇叭（点、小弧、大弧）：放的时候每 300ms 轮着亮一格，停了三格全亮；自己发的在右侧水平翻转朝里发散
+function VoiceWaves({ playing, tint, own = false }: { playing: boolean; tint: string; own?: boolean }) {
   const [step, setStep] = useState(0);
   useEffect(() => {
     if (!playing) { setStep(0); return; }
@@ -2085,7 +2010,7 @@ function VoiceWaves({ playing, tint }: { playing: boolean; tint: string }) {
   const lit = (index: number) => !playing || step % 3 === index;
   if (!imWeb) return <Mic color={tint} size={18} />;
   return (
-    <svg aria-hidden width={20} height={20} viewBox="0 0 20 20" fill="none" style={{ flexShrink: 0 }}>
+    <svg aria-hidden width={20} height={20} viewBox="0 0 20 20" fill="none" style={{ flexShrink: 0, transform: own ? "scaleX(-1)" : undefined }}>
       <path fill={tint} opacity={lit(0) || lit(1) || lit(2) ? 1 : 0} d="M5.313 11.354a1.354 1.354 0 1 1 0-2.708 1.354 1.354 0 0 1 0 2.708" />
       <path stroke={tint} strokeLinecap="round" strokeWidth={2.083} opacity={lit(1) || lit(2) ? 1 : 0} d="M9.023 6.724A4.38 4.38 0 0 1 10.488 10c0 1.301-.566 2.47-1.465 3.275" />
       <path stroke={tint} strokeLinecap="round" strokeWidth={2.083} opacity={lit(2) ? 1 : 0} d="M12.083 3.026A9.74 9.74 0 0 1 15.013 10a9.74 9.74 0 0 1-2.93 6.974" />
@@ -2142,11 +2067,11 @@ function VoiceMessage({ message, own, voice }: { message: ChatMessage; own: bool
           accessibilityRole="button"
           onLongPress={() => toggleText()}
           onPress={play}
-          style={[styles.imVoice, own && styles.imVoiceOwn, { minWidth: width }, showText && text ? styles.imVoiceOpen : null, imPointer]}
+          style={[styles.imVoice, own && styles.imVoiceOwn, showText && text ? styles.imVoiceOpen : null, imPointer]}
           testID="chat-voice"
         >
-          <View style={[styles.imVoiceBar, own && styles.imVoiceBarOwn]}>
-            {busy === "play" && !playing ? <ActivityIndicator color={tint} size="small" /> : <VoiceWaves playing={playing} tint={tint} />}
+          <View style={[styles.imVoiceBar, own && styles.imVoiceBarOwn, { minWidth: width }]}>
+            {busy === "play" && !playing ? <ActivityIndicator color={tint} size="small" /> : <VoiceWaves own={own} playing={playing} tint={tint} />}
             {second === null ? null : <ImText style={[styles.imVoiceSeconds, own && styles.imBodyOwn]}>{second}"</ImText>}
           </View>
           {showText && text ? <>
@@ -2583,7 +2508,7 @@ const styles = StyleSheet.create({
   imCommentSourceTitle: { marginTop: 4, color: color.imText, fontSize: 14, lineHeight: 20 },
   imVoiceWrap: { maxWidth: "100%", alignItems: "flex-start", gap: 4 },
   imVoiceRow: { flexDirection: "row", alignItems: "center", gap: 8, maxWidth: "100%" },
-  imVoice: { maxWidth: 200, paddingHorizontal: 14, paddingVertical: 8, borderRadius: 10, backgroundColor: color.imVoice },
+  imVoice: { maxWidth: 228, paddingHorizontal: 14, paddingVertical: 8, borderRadius: 10, backgroundColor: color.imVoice },
   imVoiceOwn: { backgroundColor: IM_OWN_VOICE },
   // 转出文字以后气泡跟着文字变宽，不再卡 200
   imVoiceOpen: { maxWidth: 375 },

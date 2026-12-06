@@ -1,6 +1,6 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, type GestureResponderEvent, Image, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
-import { Ellipsis, LogOut, Pencil, QrCode, Repeat2, Trash2, UserRound, UserRoundPlus } from "lucide-react-native";
+import { Check, ChevronDown, Ellipsis, LogOut, Pencil, QrCode, Repeat2, Trash2, UserRound, UserRoundPlus } from "lucide-react-native";
 import type { ExploreConnection } from "../../services/explorer";
 import { accountChoiceLabel, accountLabel, platformLabels, withPlatform, workspacePlatforms, workspaceRequest, type LoginPlatform, type WorkspacePlatform, type PlatformAccount, type PlatformDirectory } from "../../services/contentWorkspace";
 import { workspacePacks } from "../../platforms/workspacePacks";
@@ -15,10 +15,52 @@ import { workspaceColors as color, workspaceFonts as font } from "./workspaceThe
 
 const base = "/v1/platform-accounts";
 export const accountPath = (platform: WorkspacePlatform, id?: string) => base + "/" + platform + (id ? "/" + encodeURIComponent(id) : "");
-export function PlatformSwitcher({ platform, accounts, onSelect, onManage, disabled }: {
-  platform: WorkspacePlatform; accounts?: PlatformDirectory; onSelect: (id: string) => void; onManage: () => void; disabled: boolean;
+export function PlatformSwitcher({ platform, accounts, onSelect, onManage, disabled, compact = false }: {
+  platform: WorkspacePlatform; accounts?: PlatformDirectory; onSelect: (id: string) => void; onManage: () => void; disabled: boolean; compact?: boolean;
 }) {
   const group = accounts?.[platform];
+  const menu = useContextMenu();
+  const triggerRef = useRef<View>(null);
+  if (compact) {
+    const active = group?.accounts.find(a => a.id === group.activeId);
+    const current = disabled ? "切换中…" : active ? accountChoiceLabel(active, group!.accounts) : group ? "未添加账号" : "读取中…";
+    const open = (event: GestureResponderEvent) => {
+      if (disabled) return;
+      const rect = (triggerRef.current as unknown as HTMLElement | null)?.getBoundingClientRect?.();
+      const at = rect ? { x: rect.right, y: rect.bottom + 6 } : { x: event.nativeEvent.pageX ?? 0, y: event.nativeEvent.pageY ?? 0 };
+      const items: MenuEntry[] = [
+        ...(group?.accounts ?? []).map((a) => ({
+          id: a.id,
+          label: accountChoiceLabel(a, group!.accounts),
+          icon: a.id === group?.activeId ? <Check color={color.accentAction} size={14} strokeWidth={2.2} /> : undefined,
+          hint: a.id === group?.activeId ? "当前" : undefined,
+          onSelect: () => { if (a.id !== group?.activeId) onSelect(a.id); },
+        })),
+        ...(group?.accounts.length ? [{ id: "sep", separator: true as const }] : []),
+        { id: "manage", label: "管理账号", onSelect: onManage },
+      ];
+      menu.open(at, items);
+    };
+    return (
+      <>
+        <Pressable
+          ref={triggerRef}
+          accessibilityRole="button"
+          accessibilityLabel={`${platformLabels[platform]}操作账号：${current}，点按切换`}
+          disabled={disabled}
+          onPress={open}
+          style={(state) => [styles.compactSwitcher, hovered(state) && styles.compactSwitcherHover, disabled && styles.locked, pointer]}
+          testID="platform-switcher-compact"
+        >
+          <Text numberOfLines={1} style={styles.compactSwitcherPlatform}>{platformLabels[platform]}</Text>
+          <View style={styles.compactSwitcherSep} />
+          <Text numberOfLines={1} style={styles.compactSwitcherName}>{current}</Text>
+          <ChevronDown color={color.textMuted} size={13} strokeWidth={2} />
+        </Pressable>
+        {menu.element}
+      </>
+    );
+  }
   return <View style={style.switcher}><Text style={style.label}>{platformLabels[platform]} · 操作账号</Text>
     {group?.accounts.length && !disabled ? <Tabs options={group.accounts.map(a => ({ value: a.id, label: accountChoiceLabel(a, group.accounts) }))} value={group.activeId ?? ""} onChange={onSelect} />
       : <Text style={kit.muted}>{disabled ? "正在切换…" : group ? "未添加账号" : "正在读取账号"}</Text>}
@@ -309,4 +351,9 @@ const styles = StyleSheet.create({
   addHover: { opacity: 0.7 },
   addText: { color: color.accentAction, fontFamily: font.sans, fontSize: 13, lineHeight: 20 },
   locked: { opacity: 0.4 },
+  compactSwitcher: { height: 28, maxWidth: 220, flexDirection: "row", alignItems: "center", gap: 6, paddingLeft: 10, paddingRight: 8, borderRadius: 14, backgroundColor: color.surfaceMuted },
+  compactSwitcherHover: { backgroundColor: color.borderSoft },
+  compactSwitcherPlatform: { color: color.textMuted, fontFamily: font.sans, fontSize: 12, fontWeight: "500" },
+  compactSwitcherSep: { width: 1, height: 10, backgroundColor: color.frame },
+  compactSwitcherName: { flexShrink: 1, color: color.text, fontFamily: font.sans, fontSize: 12, fontWeight: "500" },
 });

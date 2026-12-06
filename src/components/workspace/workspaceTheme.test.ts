@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("react-native", () => ({ Platform: { OS: "web" } }));
 
-import { alpha, palettes, themeCss, workspaceColors, workspaceRadii } from "./workspaceTheme";
+import { alpha, palettes, themeCss, tones, workspaceColors, workspaceRadii } from "./workspaceTheme";
 import { HEAVY_WEIGHT_HASHES, minimalCss } from "./minimalCss";
 import { posterCss } from "./posterCss";
 import { traceCss } from "./traceCss";
@@ -33,6 +33,15 @@ describe("workspace theme", () => {
     expect(css).toContain(`:root[data-style="trace"]{--ws-canvas:${palettes.trace.colors.canvas}`);
     expect(css).toContain(`:root[data-style="poster"]{--ws-canvas:${palettes.poster.colors.canvas}`);
     expect(css).not.toContain('data-style="archive"');
+    // 极简下五套配色：森林绿就是 :root 的原样，其余四套各有一段覆盖，默认抖音黑红
+    expect(css).toContain(`:root[data-style="minimal"]{--mp-im-own:${tones.forest.primary}}`);
+    for (const key of ["douyin", "mist", "peach", "night"] as const) {
+      expect(css).toContain(`:root[data-style="minimal"][data-palette="${key}"]{`);
+      expect(css).toContain(`--mp-im-own:${tones[key].primary}`);
+    }
+    expect(css).not.toContain('data-palette="forest"');
+    expect(minimalCss).toContain('[data-ws~="s-panel"] [data-ws~="c-bar"]{margin-top:0!important');
+    expect(css).toContain(`[data-palette="douyin"]{--ws-canvas:${tones.douyin.canvas}`);
     expect(css).toContain("--ws-font-serif:Anton");
     expect(css).toContain("--ws-heat-5:#FF4A1C");
     expect(css).toContain("--ws-radius-pill:50px");
@@ -89,7 +98,7 @@ describe("workspace theme", () => {
     expect(minimalCss).not.toContain("text-shadow");
     // 只看声明：选择器里认行内重字重的 [style*="font-weight: 700"] 不算
     expect(rules.map(({ body }) => body).join(";")).not.toMatch(/font-weight:\s*(?:[6-9]00|bold)/u);
-    for (const [, value] of minimalCss.matchAll(/box-shadow:([^;!}]+)/gu)) expect(value!.trim()).toMatch(/^(?:none|inset 0 0 0 1px #[0-9A-F]{6}|0 0 48px rgba\(0,0,0,\.04\),0 0 12px rgba\(0,0,0,\.05\))$/u);
+    for (const [, value] of minimalCss.matchAll(/box-shadow:([^;!}]+)/gu)) expect(value!.trim()).toMatch(/^(?:none|inset 0 0 0 1px (?:#[0-9A-F]{6}|var\(--mp-[a-z-]+\))|0 0 48px rgba\(0,0,0,\.04\),0 0 12px rgba\(0,0,0,\.05\))$/u);
     // 为衬线调的 700–900 字重在工作台里收成 500：RN-web 打包版的类名只有 r-<哈希>，不带属性名，
     // 所以按哈希段认，开发版和打包版两种类名都要写；RN-web 升级后哈希变了，这里会先报错
     for (const weight of ["700", "800", "900", "bold"] as const) {

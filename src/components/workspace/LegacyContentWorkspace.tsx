@@ -74,7 +74,7 @@ import type {
 } from "../../domain/personalRecords";
 import { collectorFeedFilteredVideos, collectorMyComments, type CollectorStatus, type MyComment } from "../../services/localCollector";
 import type { ExploreConnection } from "../../services/explorer";
-import { DEFAULT_APP_STYLE, DEFAULT_STORY_STYLE, resolveStoryStyle, type AppStyle, type StoryStyle } from "../../services/appStyle";
+import { DEFAULT_APP_STYLE, DEFAULT_STORY_STYLE, resolveStoryStyle, type AppStyle, type StoryStyle, type UserIdentity } from "../../services/appStyle";
 import Svg, { Circle } from "react-native-svg";
 import { ChatWorkspace } from "./ChatWorkspace";
 import type { StudioHandoff } from "../../services/chatStudioBridge";
@@ -125,6 +125,8 @@ import { buildReportModel } from "./ReportWorkspace";
 import { alpha, workspaceColors as color, workspaceFonts as font, workspaceRadii as radius } from "./workspaceTheme";
 import { ease, fx, useCountUp, useDraw, useInView, ws } from "./motion";
 import { GallerySearch } from "./ContentWorkspaceControls";
+import { ConsumerShell } from "./ConsumerShell";
+import { HomePage, IdentityPicker, MePage, SearchPage, type MePageProps } from "./ConsumerPages";
 import { MediaTileContent, LibraryLayoutSwitch, libraryColumns, formatCompactNumber, formatDuration, formatShortDate, fallbackColor } from "./LibraryMediaTile";
 
 const BILIBILI_SIDES = { bilibili: "catalog", bilibiliFeed: "feed", bilibiliExplore: "explore", bilibiliChat: "chat", bilibiliCreator: "creator" } as const;
@@ -132,7 +134,7 @@ type BilibiliView = keyof typeof BILIBILI_SIDES;
 const KUAISHOU_SIDES = { kuaishou: "catalog", kuaishouFeed: "feed", kuaishouExplore: "explore", kuaishouCreator: "creator" } as const;
 type KuaishouView = keyof typeof KUAISHOU_SIDES;
 type PlatformView = BilibiliView | KuaishouView;
-export type WorkspaceViewKey = PersonalRecordType | "live" | "feed_filtered" | "comments" | "summary" | "highlights" | "chat" | "studio" | "feed" | "allFeed" | "explore" | "creator" | "assistant" | "knowledge" | "sources" | "catalog" | "topics" | "douyinKnowledge" | "heybox" | PlatformView;
+export type WorkspaceViewKey = PersonalRecordType | "live" | "feed_filtered" | "comments" | "summary" | "highlights" | "chat" | "studio" | "feed" | "allFeed" | "explore" | "creator" | "assistant" | "knowledge" | "sources" | "catalog" | "topics" | "douyinKnowledge" | "heybox" | "home" | "me" | "search" | PlatformView;
 export const isBilibiliSpace = (view: WorkspaceViewKey): view is BilibiliView => Object.hasOwn(BILIBILI_SIDES, view);
 export const isKuaishouSpace = (view: WorkspaceViewKey): view is KuaishouView => Object.hasOwn(KUAISHOU_SIDES, view);
 
@@ -196,6 +198,22 @@ export interface ContentWorkspaceProps {
   storyStyle?: StoryStyle;
   /** 打开设置面板（可指定页签）；不传账号菜单里就没有「设置」「切换账号」 */
   onOpenPreferences?: (section?: SettingsSection) => void;
+  /** 极简风格的新外壳（顶栏 + 首页 / 我 / 搜索）要的东西；不传就还是侧栏 */
+  consumer?: ConsumerOptions;
+}
+
+export interface ConsumerOptions {
+  identity: UserIdentity[] | null;
+  onChangeIdentity: (identity: UserIdentity[]) => void;
+  feedShown: boolean;
+  autoSync: boolean;
+  onToggleAutoSync: () => void;
+  onOpenAssistant: () => void;
+  onImport: () => void;
+  /** 去抖音搜：切到探索页并带上词 */
+  onSearchDouyin: (query: string) => void;
+  platforms: MePageProps["platforms"];
+  version: string;
 }
 
 export type RecordDownloadState = "idle" | "queued" | "running" | "complete" | "failed";
@@ -234,7 +252,7 @@ const navItems: NavItem<Exclude<SideKey, "library" | "report">>[] = [
 // 一级入口在侧栏，二级用页内页签：观看历史、直播、喜欢、收藏、推荐流挡掉的、我的评论并成「内容库」，持续报告和变化线索并成「报告」
 const LIBRARY_VIEWS = ["watch_history", "live", "liked_videos", "favorite_videos", "feed_filtered", "comments"] as const;
 const isLibraryView = (view: WorkspaceViewKey) => LIBRARY_VIEWS.some(item => item === view);
-type SideKey = Exclude<WorkspaceViewKey, PlatformView | "heybox" | "allFeed"> | "library" | "report";
+type SideKey = Exclude<WorkspaceViewKey, PlatformView | "heybox" | "allFeed" | "home" | "me" | "search"> | "library" | "report";
 const libraryItems = navItems.filter((item) => isLibraryView(item.id));
 const reportItems = navItems.filter((item) => isReportView(item.id));
 // 演绎台是聊天的附属功能：侧栏只有「聊天」，进去后页顶两个页签
@@ -257,7 +275,8 @@ const sideOf = (view: WorkspaceViewKey): SideKey =>
     : isKuaishouSpace(view) ? KUAISHOU_SIDES[view]
       : view === "allFeed" ? "feed" : isLibraryView(view) || view === "heybox" ? "catalog"
         : isReportView(view) ? "report"
-          : view === "douyinKnowledge" ? "knowledge" : view === "studio" ? "chat" : view;
+          : view === "douyinKnowledge" ? "knowledge" : view === "studio" ? "chat"
+            : view === "home" ? "report" : view === "search" ? "explore" : view === "me" ? "sources" : view;
 export const isDouyinSpace = (view: WorkspaceViewKey) =>
   isLibraryView(view) || isReportView(view) || ["feed", "explore", "creator", "chat", "studio", "douyinKnowledge"].includes(view);
 
@@ -319,6 +338,7 @@ export function ContentWorkspace({
   appStyle = DEFAULT_APP_STYLE,
   storyStyle = DEFAULT_STORY_STYLE,
   onOpenPreferences,
+  consumer,
 }: ContentWorkspaceProps) {
   const { width, height } = useWindowDimensions();
   const mobile = width < 720;
@@ -426,7 +446,7 @@ export function ContentWorkspace({
     previousReportViewRef.current = reportView;
   }, [reportView]);
 
-  const shownCount = useCountUp(platformActive || extraPage ? 0 : counts[activeView]);
+  const shownCount = useCountUp(platformActive || extraPage || !(activeView in counts) ? 0 : counts[activeView as SideKey]);
   const [ringRef, ringDrawn] = useDraw<View>();
 
   const changeView = (nextView: WorkspaceViewKey) => {
@@ -573,6 +593,151 @@ export function ContentWorkspace({
       })}
     </View>
   ) : null;
+
+  // ---------- 极简的新外壳：首页 / 我 / 搜索 ----------
+  const shellConsumer = appStyle === "minimal" && !mobile && Boolean(consumer);
+  const [searchText, setSearchText] = useState("");
+  const [quickPlay, setQuickPlay] = useState<{ record: PersonalVideoRecord; list: PersonalVideoRecord[] } | null>(null);
+  const owner = status?.account?.id ?? null;
+  const playRecord = (record: PersonalVideoRecord, list: PersonalVideoRecord[]) => {
+    if (Platform.OS === "web" && onLoadVideo && !privacy) setQuickPlay({ record, list });
+    else if (record.url) void onOpenRecord(record.url);
+  };
+  const syncNote = loginMissing ? (loginExpired ? "登录失效了" : "还没登录抖音") : busy ? "正在同步…" : syncFailed ? "同步出错了"
+    : updatedAt ? `${relativeTime(updatedAt)}同步过` : chatConnected ? "已连接" : "还没连接";
+  const homePage = consumer && activeView === "home" ? (
+    <HomePage busy={busy} chatConversations={reportChats.chatConversations} chatMessages={reportChats.chatMessages} connection={commentsConnection ?? null}
+      identity={consumer.identity ?? []} model={model} name={accountTitle} onGo={changeView} onPlay={playRecord} onReplayStory={onReplayStory}
+      onSync={onSync} owner={owner} privacy={privacy} records={records} replayLabel={replayLabel} selfId={status?.account?.uid?.trim() || null}
+      syncNote={syncNote} updatedAt={updatedAt} />
+  ) : null;
+  const mePage = consumer && activeView === "me" ? (
+    <MePage autoSync={consumer.autoSync} avatar={account?.avatar ?? null} dot={accountDot} identity={consumer.identity ?? ["viewer"]} name={accountTitle}
+      note={accountNote} onChangeIdentity={consumer.onChangeIdentity} onOpenPreferences={(section) => onOpenPreferences?.(section)} onOpenSources={onOpenSettings}
+      onToggleAutoSync={consumer.onToggleAutoSync} onTogglePrivacy={onTogglePrivacy} platforms={consumer.platforms} privacy={privacy} version={consumer.version} />
+  ) : null;
+  const searchPage = consumer && activeView === "search" ? (
+    <SearchPage chatConversations={chatConversations} chatMessages={chatMessages} connection={commentsConnection ?? null} onAskAi={consumer.onOpenAssistant}
+      onOpenChat={() => changeView("chat")} onPlay={playRecord} onQuery={setSearchText} onSearchDouyin={consumer.onSearchDouyin} owner={owner}
+      privacy={privacy} query={searchText} records={records} />
+  ) : null;
+
+  const pageContent = (
+    <CommentChatContext.Provider value={null}>
+    {activeView === "home" && consumer ? homePage : activeView === "me" && consumer ? mePage : activeView === "search" && consumer ? searchPage : activeView === "allFeed" ? allFeed : biliActive ? bilibiliViews?.[activeView] : ksActive ? kuaishouViews?.[activeView] : activeView === "heybox" ? heybox : activeView === "catalog" ? catalog : activeView === "topics" ? topics : activeView === "douyinKnowledge" ? douyinKnowledge : activeView === "sources" ? sources : activeView === "feed" ? feed : activeView === "explore" ? explore : activeView === "creator" ? creator : activeView === "assistant" ? assistant : activeView === "knowledge" ? knowledge : activeView === "studio" ? studio?.(studioIncoming) : activeView === "chat" ? (
+      <ChatWorkspace
+        key={selfUid}
+        onOpenStudio={studio ? openStudio : undefined}
+        recipient={null}
+        busy={chatBusy}
+        connected={chatConnected}
+        status={status}
+        onToggleReception={onToggleChatReception ?? onOpenSettings}
+        onCollectHistory={onCollectChatHistory}
+        sendConnection={commentsConnection}
+        accountId={status?.account?.id ?? null}
+        videoRecords={records}
+        conversations={chatConversations}
+        messages={chatMessages}
+        mobile={mobile}
+        onOpenRecord={onOpenRecord}
+        onOpenSettings={onOpenSettings}
+        privacy={privacy}
+      />
+    ) : activeView === "summary" ? (
+      model.status === "empty"
+        ? <SummaryEmpty />
+        : <ReportDashboard chatConversations={reportChats.chatConversations} chatMessages={reportChats.chatMessages} mobile={mobile} model={model} onOpenRecord={onOpenRecord} privacy={privacy} records={records} width={mainWidth} />
+    ) : activeView === "highlights" ? (
+      livingReport
+        ? <LivingHighlightsView mobile={mobile} onOpenRecord={onOpenRecord} privacy={privacy} report={livingReport} />
+        : report && isLivingReport(report)
+          ? <LivingHighlightsView mobile={mobile} onOpenRecord={onOpenRecord} privacy={privacy} report={report} />
+          : <HighlightsView mobile={mobile} onOpenRecord={onOpenRecord} privacy={privacy} report={report} />
+    ) : activeView === "comments" ? (
+      <MyCommentsView comments={myComments} mobile={mobile} onOpenRecord={onOpenRecord} privacy={privacy} records={records} />
+    ) : activeView === "home" || activeView === "me" || activeView === "search" ? (
+      // 新外壳的三页在别的风格里没有：退回报告
+      <ReportDashboard chatConversations={reportChats.chatConversations} chatMessages={reportChats.chatMessages} mobile={mobile} model={model} onOpenRecord={onOpenRecord} privacy={privacy} records={records} width={mainWidth} />
+    ) : (
+      <RecordsGallery
+        activeType={activeView === "live" || activeView === "feed_filtered" ? "watch_history" : activeView}
+        compactHeader={appStyle === "minimal"}
+        live={activeView === "live"}
+        feedFiltered={activeView === "feed_filtered"}
+        onOpenPreferences={onOpenPreferences}
+        folders={activeView === "live" || activeView === "feed_filtered" || Platform.OS !== "web" ? null : folders.lists?.[activeView] ?? null}
+        folderError={activeView === "feed_filtered" ? null : folders.error}
+        onChangeFolders={activeView === "live" || activeView === "feed_filtered" ? undefined : (update) => folders.change(activeView, update)}
+        onRetryFolders={folders.retry}
+        label={currentNav.label}
+        downloadStates={downloadStates}
+        mobile={mobile}
+        onDownloadRecord={onDownloadRecord}
+        onBatchDownloadActiveChange={onBatchDownloadActiveChange}
+        onLoadVideo={onLoadVideo}
+        commentsConnection={commentsConnection}
+        accountId={status?.account?.id ?? null}
+        onOpenRecord={onOpenRecord}
+        onOpenSettings={onOpenSettings}
+        privacy={privacy}
+        records={activeView === "live" ? watchedLives : activeView === "feed_filtered" ? feedVideos : activeView === "watch_history" ? watchedVideos : records[activeView]}
+        incoming={activeView === "live" ? incomingLives : activeView === "feed_filtered" ? undefined : activeView === "watch_history" ? incomingVideos : liveRecords?.[activeView]}
+        sourceLabel={sourceLabel}
+        status={status}
+        width={mainWidth}
+      />
+    )}
+    </CommentChatContext.Provider>
+  );
+
+  if (shellConsumer && consumer) {
+    if (!consumer.identity) {
+      return (
+        <View testID="content-workspace" style={styles.consumerRoot}>
+          <IdentityPicker connected={chatConnected && !loginMissing} initial={null} onImport={onOpenSettings}
+            onDone={(identity) => { consumer.onChangeIdentity(identity); if (!chatConnected || loginMissing) onOpenSettings(); else changeView("home"); }} />
+        </View>
+      );
+    }
+    const allFeedOn = allFeed !== undefined;
+    return (
+      <ConsumerShell
+        accountControl={platformSwitcher}
+        accountDot={accountDot}
+        accountTitle={accountTitle}
+        avatar={account?.avatar ?? null}
+        counts={counts}
+        creatorTab={consumer.identity.includes("creator")}
+        extras={reportView && reportUpdateNotice ? (
+          <Pressable accessibilityRole="button" accessibilityLabel="报告有更新，关闭提示" onPress={() => setReportUpdateNotice(false)} style={[styles.reportUpdateNotice, webPointer]}>
+            <RefreshCw color={color.green} size={15} />
+            <Text style={styles.reportUpdateNoticeText}>报告有更新 · 已保留当前阅读位置</Text>
+          </Pressable>
+        ) : null}
+        feedShown={consumer.feedShown && feed !== undefined}
+        onChangeView={changeView}
+        onOpenAssistant={consumer.onOpenAssistant}
+        onQuery={setSearchText}
+        onReplayStory={onReplayStory}
+        onTogglePrivacy={onTogglePrivacy}
+        platforms={{ bilibili: Boolean(bilibiliViews), kuaishou: Boolean(kuaishouViews), heybox: Boolean(heybox), allFeed: allFeedOn }}
+        privacy={privacy}
+        query={searchText}
+        replayLabel={replayLabel}
+        reportReady={Boolean(report && report.status !== "empty")}
+        studio={Boolean(studio)}
+        unreadChat={false}
+        view={activeView}
+      >
+        {pageContent}
+        {Platform.OS === "web" && quickPlay && !privacy && onLoadVideo ? (
+          <RecordVideoPlayer record={quickPlay.record} records={quickPlay.list} onLoadVideo={onLoadVideo} commentsConnection={commentsConnection} accountId={status?.account?.id ?? null}
+            onOpenRecord={onOpenRecord} onClose={() => setQuickPlay(null)} onDownload={onDownloadRecord ? (record) => void onDownloadRecord(record, true) : undefined} downloadStates={downloadStates} />
+        ) : null}
+      </ConsumerShell>
+    );
+  }
 
   return (
     <View {...fx({ motion: "fade" })} testID="content-workspace" style={[styles.root, mobile && styles.rootMobile]}>
@@ -733,69 +898,7 @@ export function ContentWorkspace({
           </Pressable>
         ) : null}
 
-        <CommentChatContext.Provider value={selfUid && !platformActive ? { selfUid, connection: commentsConnection ?? null, open: openCommentChat } : null}>
-        {activeView === "allFeed" ? allFeed : biliActive ? bilibiliViews?.[activeView] : ksActive ? kuaishouViews?.[activeView] : activeView === "heybox" ? heybox : activeView === "catalog" ? catalog : activeView === "topics" ? topics : activeView === "douyinKnowledge" ? douyinKnowledge : activeView === "sources" ? sources : activeView === "feed" ? feed : activeView === "explore" ? explore : activeView === "creator" ? creator : activeView === "assistant" ? assistant : activeView === "knowledge" ? knowledge : activeView === "studio" ? studio?.(studioIncoming) : activeView === "chat" ? (
-          <ChatWorkspace
-            key={selfUid}
-            onOpenStudio={studio ? openStudio : undefined}
-            recipient={commentChat?.selfUid === selfUid ? commentChat : null}
-            busy={chatBusy}
-            connected={chatConnected}
-            status={status}
-            onToggleReception={onToggleChatReception ?? onOpenSettings}
-            onCollectHistory={onCollectChatHistory}
-            sendConnection={commentsConnection}
-            accountId={status?.account?.id ?? null}
-            videoRecords={records}
-            conversations={chatConversations}
-            messages={chatMessages}
-            mobile={mobile}
-            onOpenRecord={onOpenRecord}
-            onOpenSettings={onOpenSettings}
-            privacy={privacy}
-          />
-        ) : activeView === "summary" ? (
-          model.status === "empty"
-            ? <SummaryEmpty />
-            : <ReportDashboard chatConversations={reportChats.chatConversations} chatMessages={reportChats.chatMessages} mobile={mobile} model={model} onOpenRecord={onOpenRecord} privacy={privacy} records={records} width={mainWidth} />
-        ) : activeView === "highlights" ? (
-          livingReport
-            ? <LivingHighlightsView mobile={mobile} onOpenRecord={onOpenRecord} privacy={privacy} report={livingReport} />
-            : report && isLivingReport(report)
-              ? <LivingHighlightsView mobile={mobile} onOpenRecord={onOpenRecord} privacy={privacy} report={report} />
-              : <HighlightsView mobile={mobile} onOpenRecord={onOpenRecord} privacy={privacy} report={report} />
-        ) : activeView === "comments" ? (
-          <MyCommentsView comments={myComments} mobile={mobile} onOpenRecord={onOpenRecord} privacy={privacy} records={records} />
-        ) : (
-          <RecordsGallery
-            activeType={activeView === "live" || activeView === "feed_filtered" ? "watch_history" : activeView}
-            compactHeader={appStyle === "minimal"}
-            live={activeView === "live"}
-            feedFiltered={activeView === "feed_filtered"}
-            onOpenPreferences={onOpenPreferences}
-            folders={activeView === "live" || activeView === "feed_filtered" || Platform.OS !== "web" ? null : folders.lists?.[activeView] ?? null}
-            folderError={activeView === "feed_filtered" ? null : folders.error}
-            onChangeFolders={activeView === "live" || activeView === "feed_filtered" ? undefined : (update) => folders.change(activeView, update)}
-            onRetryFolders={folders.retry}
-            label={currentNav.label}
-            downloadStates={downloadStates}
-            mobile={mobile}
-            onDownloadRecord={onDownloadRecord}
-            onBatchDownloadActiveChange={onBatchDownloadActiveChange}
-            onLoadVideo={onLoadVideo}
-            commentsConnection={commentsConnection}
-            accountId={status?.account?.id ?? null}
-            onOpenRecord={onOpenRecord}
-            onOpenSettings={onOpenSettings}
-            privacy={privacy}
-            records={activeView === "live" ? watchedLives : activeView === "feed_filtered" ? feedVideos : activeView === "watch_history" ? watchedVideos : records[activeView]}
-            incoming={activeView === "live" ? incomingLives : activeView === "feed_filtered" ? undefined : activeView === "watch_history" ? incomingVideos : liveRecords?.[activeView]}
-            sourceLabel={sourceLabel}
-            status={status}
-            width={mainWidth}
-          />
-        )}
-        </CommentChatContext.Provider>
+        {pageContent}
       </View>
 
       {mobile ? (
@@ -826,6 +929,15 @@ export function ContentWorkspace({
       </View>
     </View>
   );
+}
+
+function relativeTime(value: string): string {
+  const minutes = Math.round((Date.now() - new Date(value).getTime()) / 60_000);
+  if (!Number.isFinite(minutes)) return "";
+  if (minutes < 1) return "刚刚";
+  if (minutes < 60) return `${minutes} 分钟前`;
+  if (minutes < 24 * 60) return `${Math.floor(minutes / 60)} 小时前`;
+  return `${formatShortDate(value)} `;
 }
 
 function ActiveDays({ compact, days, drawn, viewRef, year }: { compact: boolean; days: number; drawn: number; viewRef: React.RefObject<View | null>; year: number }) {
@@ -2455,6 +2567,7 @@ const SIDENAV: object = Platform.OS === "web" ? { dataSet: { sidenav: "1" } } : 
 
 const styles = StyleSheet.create({
   root: { flex: 1, minHeight: "100%", padding: 18, backgroundColor: color.canvas },
+  consumerRoot: { flex: 1, minHeight: "100%", backgroundColor: color.canvas },
   rootMobile: { padding: 0 },
   stage: { position: "relative", flex: 1, minHeight: 0, flexDirection: "row", overflow: "hidden", borderWidth: 1, borderColor: color.frame, borderRadius: radius.large, backgroundColor: color.surface, boxShadow: color.shadow },
   stageMobile: { borderWidth: 0 },

@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { conversationExportName } from "../../services/conversationExport";
+import { conversationExportName, studioConversationHtml } from "../../services/conversationExport";
 import {
   editStudioMessage, emptyStudioConversation, exportStudioJSON, parseStudioImport, studioId, studioMessage, studioReferenceTime, studioSparkDays,
   type StudioConversation, type StudioMember, type StudioMessageInput,
@@ -183,12 +183,22 @@ export function useChatStudio() {
     finally { link.remove(); setTimeout(() => URL.revokeObjectURL(url), 60_000); }
   }
 
+  function downloadHTML() {
+    const c = current.current;
+    const url = URL.createObjectURL(new Blob([studioConversationHtml(c)], { type: "text/html;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = conversationExportName(c.title, "html", c.type === "group" ? "群聊" : "好友聊天");
+    try { document.body.append(link); link.click(); }
+    finally { link.remove(); setTimeout(() => URL.revokeObjectURL(url), 60_000); }
+  }
+
   return {
     conversation: state.conversation, error: state.error, canUndo: state.past > 0, canRedo: state.future > 0,
     undo: () => travel(past, future), redo: () => travel(future, past),
     replace, importText, importFile, updateConversation, addMember, updateMember, removeMember,
     insertMessages, insertMessage: (index: number, input: StudioMessageInput) => insertMessages(index, [input]),
-    updateMessage, updateMessages, moveMessage, sortByTime, deleteMessages, keepRange, downloadJSON,
+    updateMessage, updateMessages, moveMessage, sortByTime, deleteMessages, keepRange, downloadJSON, downloadHTML,
     createConversation: (type: StudioConversation["type"]) => { replace(() => emptyStudioConversation(type)); },
     deleteMessage: (id: string) => { deleteMessages(new Set([id])); },
     clearError: () => publish(current.current, null),

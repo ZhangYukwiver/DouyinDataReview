@@ -404,7 +404,8 @@ export class DouyinExplorer {
     throw new ExploreError("page_unavailable", "暂时没读到可以分享的朋友，请确认抖音已登录，稍后再试。");
   }
   async interact(input) {
-    if (!input || !/^[\w-]{16,80}$/u.test(input.requestId ?? "") || !["like", "collect", "follow", "comment", "share"].includes(input.action))
+    if (input?.action === "share") throw new ExploreError("chat_send_disabled", "私信分享功能已关闭。", 403);
+    if (!input || !/^[\w-]{16,80}$/u.test(input.requestId ?? "") || !["like", "collect", "follow", "comment"].includes(input.action))
       throw new ExploreError("invalid_request", "互动请求无效。", 400);
     const fingerprint = JSON.stringify([input.sessionId, input.action, input.desired, input.text, input.replyTo, input.targetId]);
     const previous = this.actions.get(input.requestId);

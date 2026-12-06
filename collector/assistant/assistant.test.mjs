@@ -230,36 +230,14 @@ describe("talking to the assistant", () => {
     const chatSpy = vi.spyOn(DouyinCollector.prototype, "getDirectChatClient").mockResolvedValue({ api, conversations: new Map([[friend.id, friend]]), send });
     cleanups.push(() => { apiSpy.mockRestore(); chatSpy.mockRestore(); });
     const share = (videoId) => ({ call: "douyin_interact", args: { action: "share", shareTo: [friend.name], videoId } });
-    const model = await fakeModel([{ call: "app_overview" }, share(other.videoId), share("current"), "已分享。",
-      share("current"), "请提供链接。", share(current.videoId), "已分享。"]);
+    const model = await fakeModel([{ call: "app_overview" }, share("current"), "私信分享功能已关闭。"]);
     const submit = (text, currentVideo) => call("POST", "/v1/assistant/messages", { text, currentVideo, config: model.config });
-    const approve = (card) => call("POST", `/v1/assistant/confirm/${card.id}`, { allow: true });
 
     await submit("把这个视频发给好友", current);
-    const [card] = (await until((view) => view.confirms.length)).confirms;
+    await until((view) => !view.busy);
     expect(toolResult(model.requests[1]).currentVideo).toEqual(current);
-    expect(toolResult(model.requests[2]).code).toBe("wrong_current_video");
-    expect(card.text).toContain(current.title);
+    expect(toolResult(model.requests[2])).toMatchObject({ ok: false, code: "chat_send_disabled" });
     expect(send).not.toHaveBeenCalled();
-    await approve(card);
-    await until((view) => !view.busy);
-    expect(send.mock.calls[0][1].content).toMatchObject({ itemId: current.videoId, content_title: current.title });
-
-    await submit("把这个视频发给好友", null);
-    await until((view) => !view.busy);
-    expect(toolResult(model.requests[5]).code).toBe("no_current_video");
-    expect(send).toHaveBeenCalledTimes(1);
-
-    await submit("把第一条消息里的作品发给好友", other);
-    const [explicit] = (await until((view) => view.confirms.length)).confirms;
-    const messages = model.requests.at(-1).messages.filter((message) => message.role === "user");
-    expect(messages.map(({ content }) => content)).toEqual([
-      expect.stringContaining(current.videoId), expect.stringContaining("无可用 ID"), expect.stringContaining(other.videoId),
-    ]);
-    expect(explicit.text).toContain(current.title);
-    await approve(explicit);
-    await until((view) => !view.busy);
-    expect(send.mock.calls[1][1].content.itemId).toBe(current.videoId);
   });
 
   it("answers from the user's records through a tool and shows what it did", async () => {
@@ -338,11 +316,11 @@ describe("talking to the assistant", () => {
 
   it("stops after 10 actions others can see in one turn", async () => {
     const { call, until } = await start();
-    // 没在接收聊天，每次发私信都会马上报错，不弹卡片；只看第 11 次是不是被上限挡下
-    const model = await fakeModel([...Array.from({ length: 11 }, () => ({ call: "send_chat_message", args: { conversationId: "x", text: "在吗" } })), "停了。"]);
-    await call("POST", "/v1/assistant/messages", { text: "给这些人都发一句", config: model.config });
+    // 没打开对外写开关，每次点赞都会马上报 writes_disabled，不弹卡片；只看第 11 次是不是被上限挡下
+    const model = await fakeModel([...Array.from({ length: 11 }, () => ({ call: "douyin_interact", args: { action: "like", videoId: "1001" } })), "停了。"]);
+    await call("POST", "/v1/assistant/messages", { text: "把这些都点个赞", config: model.config });
     await until((view) => !view.busy && view.messages.length >= 2);
-    expect(toolResult(model.requests[10])).toMatchObject({ code: "not_receiving" });
+    expect(toolResult(model.requests[10])).toMatchObject({ code: "writes_disabled" });
     expect(toolResult(model.requests[11])).toMatchObject({ code: "external_limit" });
   });
 
@@ -441,7 +419,9 @@ describe("the MCP endpoint for the user's own AI client", () => {
     expect((await post({ jsonrpc: "2.0", id: 1, method: "tools/list" }, { Authorization: "Bearer wrong" })).status).toBe(403);
     expect((await post({ jsonrpc: "2.0", id: 1, method: "tools/list" }, { ...auth, Origin: "http://localhost:3000" })).status).toBe(403);
     const listed = await (await post({ jsonrpc: "2.0", id: 1, method: "tools/list" }, auth)).json();
-    expect(listed.result.tools.map((tool) => tool.name)).toEqual(expect.arrayContaining(["search_records", "send_chat_message", "douyin_interact"]));
+    const names = listed.result.tools.map((tool) => tool.name);
+    expect(names).toEqual(expect.arrayContaining(["search_records", "douyin_interact"]));
+    expect(names).not.toContain("send_chat_message");
     const stats = await (await post({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "record_stats", arguments: { by: "topic", list: "watch_history" } } }, auth)).json();
     expect(JSON.parse(stats.result.content[0].text).items[0]).toEqual({ key: "城市散步", count: 2 });
   });
