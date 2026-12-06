@@ -148,35 +148,11 @@ describe("collector send gate", () => {
   }
   const input = { requestId: "request-0000000001", conversationId: CONVERSATION, text: "早安" };
 
-  it("sends once per request id and stores the confirmed message", async () => {
+  it("rejects sendChatMessage with chat_send_disabled without invoking the client", async () => {
     const chat = fakeChat({ onSend: sdkSend(3, { serverId: "7550000000000000002" }) });
     const collector = receivingCollector(chat.page);
-    const [first, repeat] = await Promise.all([collector.sendChatMessage(input), collector.sendChatMessage(input)]);
-    expect(first).toMatchObject({ outcome: "confirmed" });
-    expect(repeat).toBe(first);
-    expect(chat.button.click).toHaveBeenCalledOnce();
-    expect(collector.chat.acceptSent).toHaveBeenCalledWith(expect.objectContaining({ id: "7550000000000000002", text: "早安" }));
-    await expect(collector.sendChatMessage({ ...input, text: "改了" })).rejects.toMatchObject({ code: "invalid_request" });
-    expect(collector.chatSendPromise).toBeNull();
-  });
-
-  it.each([
-    [{ historyReady: false }, {}, "collector_busy"],
-    [{ stopping: true }, {}, "not_receiving"],
-    [{}, { connection: "reconnecting" }, "not_connected"],
-    [{}, { state: "idle" }, "not_receiving"],
-  ])("waits for a ready connection (%o %o)", async (observation, chatStatus, code) => {
-    const chat = fakeChat();
-    const collector = receivingCollector(chat.page, observation);
-    collector.status = { ...collector.status, chat: { ...collector.status.chat, ...chatStatus } };
-    await expect(collector.sendChatMessage(input)).rejects.toMatchObject({ code });
+    await expect(collector.sendChatMessage(input)).rejects.toMatchObject({ code: "chat_send_disabled", status: 403 });
     expect(chat.button.click).not.toHaveBeenCalled();
-  });
-
-  it("lets the same request run again when it failed before the click", async () => {
-    const chat = fakeChat({ dropText: true });
-    const collector = receivingCollector(chat.page);
-    await expect(collector.sendChatMessage(input)).rejects.toMatchObject({ code: "input_mismatch" });
-    expect(collector.chatSends.has(input.requestId)).toBe(false);
+    expect(collector.chat.acceptSent).not.toHaveBeenCalled();
   });
 });

@@ -13,20 +13,22 @@
  * （唯一例外是 body 上的 text-wrap:pretty，靠继承一起管到）。
  */
 const M = ':root[data-style="minimal"]';
-const INK = "#141414";
-const TEXT2 = "#3D3C3A";
-const MUTE = "#6B6A67";
-const FAINT = "#A3A29F";
-const LINE = "#E6E6E6";
-const SOFT = "#EFEFEF";
-const RAIL = "#EFF1EF";
-const SIDE = "#F9F9F9";
-const WHITE = "#FFFFFF";
-const GREEN = "#255A41";
-const CANVAS = "#F2F4F2";
+const INK = "var(--mp-ink)";
+const TEXT2 = "var(--mp-text2)";
+const MUTE = "var(--mp-mute)";
+const FAINT = "var(--mp-faint)";
+const LINE = "var(--mp-line)";
+const SOFT = "var(--mp-soft)";
+const RAIL = "var(--mp-rail)";
+const SIDE = "var(--mp-side)";
+const WHITE = "var(--mp-white)";
+// 压在主色、深色封面上的字：任何配色都是白
+const ON = "#FFFFFF";
+const GREEN = "var(--mp-primary)";
+const CANVAS = "var(--mp-canvas)";
 // 侧栏、会话列表里选中的那一项：比悬停深一档的灰（侧栏铺在纸面上，悬停要比纸面深）
-const PICKED = "#E2E5E2";
-const SIDE_HOVER = "#E9ECE9";
+const PICKED = "var(--mp-picked)";
+const SIDE_HOVER = "var(--mp-side-hover)";
 // 主区白面板的环境投影：只在边上晕开一点，不像卡片那样浮起来
 const PANEL_SHADOW = "0 0 48px rgba(0,0,0,.04),0 0 12px rgba(0,0,0,.05)";
 const SANS = "var(--ws-font-body)";
@@ -78,7 +80,7 @@ const blocks: string[] = [
   // 700 以上的字重一律收成 500（见 HEAVY）；中文不拉字距，工作台里的字一律归零，不靠类名认
   rule(within(HEAVY), "font-weight:500!important"),
   rule(within("[dir]|[dir] *"), "letter-spacing:0!important"),
-  rule(`${within("*")}::selection`, `background:#DDEBD8;color:${INK}`),
+  rule(`${within("*")}::selection`, `background:var(--mp-select);color:${INK}`),
   rule(`${within(":focus-visible")}`, `outline:2px solid ${GREEN}!important;outline-offset:2px!important`),
   rule(within("input|textarea"), `caret-color:${GREEN}`),
 
@@ -132,17 +134,17 @@ const blocks: string[] = [
 
   // ---------- 按钮：一律胶囊。主 = 森林绿实底，次 = 白底 #DDD 细边；图标方钮 32px 留 8px 圆角 ----------
   rule(sel("btn,btn-solid"), `border-radius:999px!important;border-width:1px!important;border-style:solid!important;box-shadow:none!important;transform:none!important;${TRANSITION}`),
-  rule(sel("btn"), `background-color:${WHITE}!important;border-color:#DDDDDD!important;${tint(TEXT2)};--ws-text:${INK}`),
+  rule(sel("btn"), `background-color:${WHITE}!important;border-color:var(--mp-frame)!important;${tint(TEXT2)};--ws-text:${INK}`),
   rule(sel("btn", " [dir]"), type(13, 500, INK)),
   rule(sel("btn", `${notDisabled}:hover`), `background-color:${RAIL}!important`),
-  rule(sel("btn-solid"), `background-color:${GREEN}!important;border-color:${GREEN}!important;${tint(WHITE)}`),
-  rule(sel("btn-solid", " [dir]"), type(13, 500, WHITE)),
-  rule(sel("btn-solid", `${notDisabled}:hover`), "background-color:#1C4632!important;border-color:#1C4632!important"),
+  rule(sel("btn-solid"), `background-color:${GREEN}!important;border-color:${GREEN}!important;${tint(ON)}`),
+  rule(sel("btn-solid", " [dir]"), type(13, 500, ON)),
+  rule(sel("btn-solid", `${notDisabled}:hover`), "background-color:var(--mp-primary-hover)!important;border-color:var(--mp-primary-hover)!important"),
   rule(sel("btn small"), "padding-top:5px!important;padding-bottom:5px!important"),
   rule(sel("btn small", " [dir]"), type(12, 500, INK)),
   rule(sel("btn square"), `width:32px!important;height:32px!important;min-height:32px!important;padding:0!important;border-radius:8px!important`),
-  rule(`${sel("btn on")},${sel("btn small on")},${sel("btn square on")}`, `background-color:${GREEN}!important;border-color:${GREEN}!important;${tint(WHITE)}`),
-  rule(`${sel("btn on", " [dir]")},${sel("btn small on", " [dir]")}`, `color:${WHITE}!important`),
+  rule(`${sel("btn on")},${sel("btn small on")},${sel("btn square on")}`, `background-color:${GREEN}!important;border-color:${GREEN}!important;${tint(ON)}`),
+  rule(`${sel("btn on", " [dir]")},${sel("btn small on", " [dir]")}`, `color:${ON}!important`),
   // 报告页顶栏的「重读内容年志」：和旁边两颗 32px 方钮一样高
   rule(sel("btn w-replaybtn"), "height:32px!important;padding:0 12px!important;gap:6px!important"),
   // 侧栏收放钮：没有框的幽灵钮，悬停才有底（放在按钮规则后面，压过 btn 的白底发丝线）
@@ -181,12 +183,12 @@ const blocks: string[] = [
   rule(sel("w-bignum"), "display:none!important"),
   // 类型小圆点不要了，但占着位，时长角标仍靠右
   rule(sel("w-type"), "visibility:hidden!important"),
-  rule(sel("w-cover", ' [data-ws~="stamp"]'), `${type(11, 500, WHITE)};background-color:rgba(20,20,20,.64)!important;border-radius:4px!important;padding:2px 6px!important`),
+  rule(sel("w-cover", ' [data-ws~="stamp"]'), `${type(11, 500, ON)};background-color:rgba(20,20,20,.64)!important;border-radius:4px!important;padding:2px 6px!important`),
   rule(sel("w-tilebar"), "background-color:transparent!important;padding:8px!important"),
   rule(sel("w-tilebar", " > div:first-child:not(:last-child)"), "height:3px!important;border-radius:999px!important;background-color:rgba(255,255,255,.4)!important;margin-bottom:6px!important"),
   rule(sel("w-tilebar", " > div:first-child:not(:last-child) > div"), "height:3px!important;border-radius:999px!important"),
   rule(sel("w-tilebar", " > div:last-child"), "align-self:flex-start!important;padding:2px 7px!important;border-radius:999px!important;background-color:rgba(20,20,20,.64)!important"),
-  rule(sel("w-tilebar", ' [data-ws~="mono"]'), type(11, 500, WHITE)),
+  rule(sel("w-tilebar", ' [data-ws~="mono"]'), type(11, 500, ON)),
   // 没有封面时：角标和播放数直接写在浅灰上
   rule(`${M} [data-ws~="w-cover"]:has([data-ws~="w-disc"]) [data-ws~="stamp"]`, `background-color:transparent!important;color:${MUTE}!important;padding-right:0!important`),
   rule(`${M} [data-ws~="w-cover"]:has([data-ws~="w-disc"]) [data-ws~="w-tilebar"] > div:last-child`, `background-color:transparent!important;padding-left:0!important;${tint(MUTE)}`),
@@ -248,7 +250,7 @@ const blocks: string[] = [
   // ---------- 旧版持续报告（report-tile-* / d-*）：发丝线卡片，标题一行中文，大数字等宽 ----------
   rule(`${M} [data-testid="report-dashboard"] > div`, "padding-left:28px!important;padding-right:28px!important"),
   rule(sel("d-tile"), `padding:16px!important;border:1px solid ${LINE}!important;border-radius:16px!important;box-shadow:none!important;background-color:${WHITE}!important;${TRANSITION}`),
-  rule(`${M} [data-ws~="d-tile"][data-hover="lift"]:hover`, "border-color:#D9D9D7!important"),
+  rule(`${M} [data-ws~="d-tile"][data-hover="lift"]:hover`, "border-color:var(--mp-frame)!important"),
   rule(sel("d-head"), "align-items:baseline!important;column-gap:8px!important"),
   rule(sel("d-title"), `${type(14, 500, INK)};font-family:${SANS}!important`),
   rule(sel("d-en,d-latin"), "display:none!important"),
@@ -266,7 +268,7 @@ const blocks: string[] = [
   rule(sel("d-num big"), type(18, 500, INK)),
   rule(sel("d-rank"), `${type(12, 500, MUTE)};font-family:${SANS}!important`),
   rule(sel("d-mosaic"), "border-width:0!important;border-radius:6px!important"),
-  rule(sel("d-mosaic hi", " div[dir]"), `color:${WHITE}!important`),
+  rule(sel("d-mosaic hi", " div[dir]"), `color:${ON}!important`),
   rule(sel("d-track"), `height:8px!important;border-radius:999px!important;overflow:hidden!important;background-color:${RAIL}!important`),
   rule(sel("d-track", " > div"), "height:8px!important;border-radius:999px!important"),
   rule(sel("d-cell"), `border-radius:8px!important;background-color:${SIDE}!important;padding:10px 12px!important`),
@@ -278,7 +280,7 @@ const blocks: string[] = [
   rule(sel("d-ititle"), type(13, 500, INK, 20)),
   // 意外发现：✦ 换成一颗小圆点，observed / pending 换成中文
   rule(sel("d-mark"), `font-size:0!important;line-height:0!important;width:6px!important;min-width:6px!important;height:6px!important;padding:0!important;margin-top:7px!important;border-radius:50%!important;background-color:${GREEN}!important`),
-  rule(sel("d-mark off"), "background-color:#D9D9D7!important"),
+  rule(sel("d-mark off"), "background-color:var(--mp-frame)!important"),
   rule(`${sel("d-tile", ' [data-ws~="stamp-sig"]')},${sel("d-tile", ' [data-ws~="stamp-ghost"]')}`, "font-size:0!important;letter-spacing:0!important"),
   rule(sel("d-tile", ' [data-ws~="stamp-sig"]::after'), `content:"已点亮";font-size:12px;color:${GREEN}`),
   rule(sel("d-tile", ' [data-ws~="stamp-ghost"]::after'), `content:"还没点亮";font-size:12px;color:${MUTE}`),
@@ -291,7 +293,7 @@ const blocks: string[] = [
   // 漏斗末档、集中度环：GOLD 在极简里是墨黑，换成森林绿；漏斗第三档（cyan）退半档成中绿，四档才单调加深。
   // 维恩「喜欢」用暖灰，和观看 / 收藏两种绿分开
   rule(`${M} [data-testid="report-tile-funnel"],${M} [data-testid="report-tile-concentration"]`, `--ws-accent:${GREEN}`),
-  rule(`${M} [data-testid="report-tile-funnel"]`, "--ws-cyan:#4C8F5C"),
+  rule(`${M} [data-testid="report-tile-funnel"]`, "--ws-cyan:var(--ws-heat-3)"),
   rule(`${M} [data-testid="report-tile-venn"]`, `--ws-accent:${MUTE}`),
   // 维恩、雷达的标签是 SVG 字，字号写在行内（9 / 9.5px），[dir] 的 12px 下限管不到；维恩最后一个 text 是中间 13px 的交集数，不动
   rule(`${M} [data-testid="report-tile-venn"] svg text:not(:last-of-type),${M} [data-testid="report-tile-radar"] svg text`, "font-size:12px!important"),
@@ -318,14 +320,14 @@ const blocks: string[] = [
   rule(sel("c-title"), `${type(16, 500, INK)};font-family:${SANS}!important`),
   rule(sel("c-head", ' [data-ws~="mono"]'), type(12, 400, MUTE)),
   rule(sel("c-badge"), `min-width:16px!important;height:16px!important;border-width:0!important;padding:0 4px!important`),
-  rule(sel("c-badge", " [dir]"), type(10, 500, WHITE)),
+  rule(sel("c-badge", " [dir]"), type(10, 500, ON)),
   rule(sel("c-list", ' [data-ws~="c-search"]'), "margin-top:12px!important"),
   rule(sel("c-filters"), `min-height:44px!important;gap:4px!important;${line("bottom")}`),
   rule(sel("c-filter"), `height:30px!important;border:1px solid transparent!important;border-radius:999px!important;background-color:transparent!important;${tint(MUTE)}`),
   rule(sel("c-filter", " [dir]:first-child"), type(13, 500)),
   rule(sel("c-filter", " [dir]:last-child"), `${type(12, 400)};color:${FAINT}!important`),
   rule(sel("c-filter", `${notDisabled}:hover`), `background-color:${RAIL}!important`),
-  rule(sel("c-filter on"), `background-color:${WHITE}!important;border-color:#DDDDDD!important;${tint(INK)}`),
+  rule(sel("c-filter on"), `background-color:${WHITE}!important;border-color:var(--mp-frame)!important;${tint(INK)}`),
   rule(sel("c-filter on", " [dir]:last-child"), `color:${MUTE}!important`),
   rule(sel("c-conv"), line("bottom", SOFT)),
   rule(sel("c-conv on"), `background-color:${PICKED}!important`),
@@ -334,7 +336,7 @@ const blocks: string[] = [
   rule(sel("c-conv", ' [data-ws~="mono"]'), `font-size:12px!important;color:${MUTE}!important;font-weight:400!important`),
   rule(sel("c-avatar"), `background-color:${RAIL}!important;border-color:transparent!important`),
   rule(sel("c-avatar", " > div[dir]"), `color:${TEXT2}!important;font-weight:500!important;letter-spacing:0!important`),
-  rule(`${sel("c-avatar", " > svg")},${sel("c-avatar", " > svg *")}`, "stroke:#5C5B58!important"),
+  rule(`${sel("c-avatar", " > svg")},${sel("c-avatar", " > svg *")}`, `stroke:${MUTE}!important`),
   // 详情
   rule(sel("c-dhead"), `min-height:64px!important;background-color:${WHITE}!important;${line("bottom")}`),
   rule(sel("c-dhead", ' + [data-ws~="stamp-bar"]'), "margin:12px 20px 0!important"),
@@ -386,7 +388,7 @@ const blocks: string[] = [
   rule(sel("e-empty", ' [data-ws~="btn-solid"]'), "margin-top:4px!important;min-height:36px!important"),
   rule(sel("e-name"), `font-family:${SANS}!important;font-weight:500!important`),
   rule(sel("e-section"), `${type(16, 500, INK)};font-family:${SANS}!important`),
-  rule(sel("e-badge"), `${type(11, 500, WHITE)};background-color:rgba(20,20,20,.64)!important;border-radius:4px!important`),
+  rule(sel("e-badge"), `${type(11, 500, ON)};background-color:rgba(20,20,20,.64)!important;border-radius:4px!important`),
 
   // ---------- 创作者中心 ----------
   // 图表数据色：CreatorCharts 的 chartPalette 先取 --ws-chart-N（另外两种风格没定义，回退到原 token）。
@@ -420,6 +422,15 @@ const blocks: string[] = [
   rule(`${M} [data-testid="spark-card-preview"] [role="radio"][aria-checked="true"]`, `border-color:${INK}!important;background-color:${SIDE}!important`),
   rule(`${M} [data-testid="spark-card-preview"] [role="radio"][aria-checked="true"] [dir]:first-child`, `color:${INK}!important;font-weight:500!important`),
   rule(`${M} [data-testid="spark-card-preview"] [data-testid="spark-card-save"],${M} [data-testid="spark-card-preview"] [data-testid="spark-card-close"]`, "min-height:36px!important;justify-content:center!important;padding:0 14px!important"),
+
+  // ---------- 新外壳（ConsumerShell）：旧页面放进白面板，面板里 canvas 是白的；刷视频整页压暗 ----------
+  rule(sel("s-panel"), `--ws-canvas:${WHITE}`),
+  // 新外壳里没有 56px 的旧顶栏，c-bar 不能上提 -56px 被 panel 裁掉，收成聊天面板顶部一条细状态栏
+  rule(sel("s-panel", ' [data-ws~="c-bar"]'), `margin-top:0!important;margin-right:0!important;align-self:stretch!important;height:auto!important;min-height:38px!important;padding:5px 16px!important;background-color:${SIDE}!important;${line("bottom")}`),
+  rule(sel("s-dark"), "--ws-canvas:#0D0E12;--mp-canvas:#0D0E12;background-color:#0D0E12!important"),
+  rule(sel("s-dark", ' [data-testid="workspace-topbar"]'), "--ws-surface-muted:#1E2029;--ws-surface:#2C2F3A;--ws-text:#F2F3F5;--ws-text-secondary:#B4B6BE;--ws-text-muted:#80838D"),
+  rule(sel("s-dark", ' [data-testid="workspace-subbar"]'), "--ws-surface-muted:#1E2029;--ws-border-soft:#2A2E3A;--ws-frame:#3A3E4A;--ws-text:#F2F3F5;--ws-text-secondary:#B4B6BE;--ws-text-muted:#80838D"),
+  rule(sel("s-dark", ' [data-ws~="s-panel"]'), "border-color:#1E2029!important;background-color:#0D0E12!important;--ws-canvas:#0D0E12"),
 
   // 窄窗口（桌面最小 900 宽）：火花行里的两周小方格缩一号，状态说明少折行
   "@media (max-width:1180px){" + [

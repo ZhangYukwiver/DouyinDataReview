@@ -31,7 +31,9 @@ build_directory="$cache_directory/build-${build_suffix}"
 source="$build_directory/ffmpeg-${ffmpeg_version}"
 lame_source="$build_directory/lame-${lame_version}"
 lame_prefix="$cache_directory/lame-prefix-${build_suffix}"
-prefix="$cache_directory/prefix-${build_suffix}-lame${lame_version}"
+# 配置改变后重新构建二进制，源码包和 LAME 仍可复用。
+build_recipe="$(cksum < "${BASH_SOURCE[0]}" | awk '{print $1}')"
+prefix="$cache_directory/prefix-${build_suffix}-lame${lame_version}-$build_recipe"
 
 if [[ "$target" != "darwin-arm64" && "$target" != "win32-x64" && "$target" != "linux-x64" ]]; then
   echo "Unsupported media tool target: $target" >&2
@@ -92,7 +94,7 @@ if [[ ! -x "$prefix/bin/ffmpeg" || ! -x "$prefix/bin/ffprobe" ]]; then
     "--prefix=$prefix" --disable-debug --disable-doc --disable-ffplay --disable-network
     --disable-autodetect --disable-everything --enable-ffmpeg --enable-ffprobe
     --enable-protocol=file --enable-demuxer=mov,matroska,ogg,mp3,wav,aac,flac
-    --enable-muxer=mp3,wav,image2,image2pipe,null
+    --enable-muxer=mp3,wav,image2,image2pipe,null,mp4,segment
     --enable-decoder=h264,hevc,vp8,vp9,av1,aac,mp3,opus,vorbis,flac,pcm_s16le,pcm_s16le_planar
     --enable-encoder=libmp3lame,pcm_s16le,mjpeg
     --enable-parser=h264,hevc,vp8,vp9,av1,aac,mpegaudio,opus,vorbis,flac

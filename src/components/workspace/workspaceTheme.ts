@@ -1,6 +1,6 @@
 import { Platform } from "react-native";
 
-import type { AppStyle } from "../../services/appStyle";
+import type { AppPalette, AppStyle } from "../../services/appStyle";
 import { minimalCss } from "./minimalCss";
 import { motionCss } from "./motion";
 import { posterCss } from "./posterCss";
@@ -315,9 +315,100 @@ function declarations(style: AppStyle): string {
   return lines.join(";");
 }
 
+/**
+ * 极简风格下的五套配色（<html data-palette>）：森林绿就是上面的 minimal 原样，其余四套覆盖同一批 --ws-* 令牌，
+ * 再给 minimalCss 发一组 --mp-*（它原来写死的墨黑、发丝线、主色……）。
+ */
+interface Tone {
+  canvas: string; surface: string; side: string; rail: string; line: string; soft: string; frame: string;
+  picked: string; sideHover: string; ink: string; text2: string; mute: string; faint: string;
+  primary: string; primaryHover: string; primarySoft: string; select: string; green: string;
+  heat: string[]; slices: string[]; avatars: string[]; dark?: boolean;
+}
+export const tones: Record<AppPalette, Tone> = {
+  douyin: {
+    canvas: "#F5F5F7", surface: "#FFFFFF", side: "#FAFAFB", rail: "#F0F0F3", line: "#E8E8ED", soft: "#EFEFF2", frame: "#DCDCE2",
+    picked: "#E6E6EB", sideHover: "#EDEDF1", ink: "#161823", text2: "#4B4C55", mute: "#73747C", faint: "#9A9BA3",
+    primary: "#FE2C55", primaryHover: "#E0244A", primarySoft: "#FFEEF1", select: "#FFD6DE", green: "#1FA463",
+    heat: ["#F0F0F3", "#FFD6DE", "#FF9DB0", "#FE5F7E", "#FE2C55", "#161823"],
+    slices: ["#FE2C55", "#161823", "#FF8FA3", "#4B4C55", "#9A9BA3", "#D6D6DC"],
+    avatars: ["#FE2C55", "#161823", "#4A4D5E", "#B8203F", "#1F7F86", "#6E2A3C"],
+  },
+  forest: {
+    canvas: "#F2F4F2", surface: "#FFFFFF", side: "#F9F9F9", rail: "#EFF1EF", line: "#E6E6E6", soft: "#EFEFEF", frame: "#DDDDDD",
+    picked: "#E2E5E2", sideHover: "#E9ECE9", ink: "#141414", text2: "#3D3C3A", mute: "#6B6A67", faint: "#A3A29F",
+    primary: "#255A41", primaryHover: "#1C4632", primarySoft: "#E6EFE7", select: "#DDEBD8", green: "#2F7A4A",
+    heat: minimal.heat, slices: minimal.slices, avatars: minimal.avatars,
+  },
+  mist: {
+    canvas: "#F2F5FA", surface: "#FFFFFF", side: "#F8FAFD", rail: "#EAF0F8", line: "#E3E9F2", soft: "#ECF0F6", frame: "#D3DCEA",
+    picked: "#E1E8F3", sideHover: "#E8EEF7", ink: "#14213D", text2: "#475569", mute: "#64748B", faint: "#94A3B8",
+    primary: "#2F6BFF", primaryHover: "#2459E0", primarySoft: "#EAF1FF", select: "#D6E4FF", green: "#16A34A",
+    heat: ["#ECF0F6", "#D6E4FF", "#A9C6FF", "#6F9BFF", "#2F6BFF", "#14213D"],
+    slices: ["#2F6BFF", "#14213D", "#8DB8FF", "#475569", "#94A3B8", "#D3DCEA"],
+    avatars: ["#2F6BFF", "#14213D", "#5B6B8C", "#4A86C9", "#2D4A7A", "#6E7FB8"],
+  },
+  peach: {
+    canvas: "#FFF7F2", surface: "#FFFFFF", side: "#FFFBF8", rail: "#FBEDE4", line: "#F2E4DA", soft: "#F6ECE6", frame: "#EBD8CD",
+    picked: "#F6E3D8", sideHover: "#F9EAE0", ink: "#2E1D17", text2: "#5C4A42", mute: "#85716A", faint: "#AD9A92",
+    primary: "#FF6B4A", primaryHover: "#E85A3A", primarySoft: "#FFEDE6", select: "#FFD9CC", green: "#2F9E5B",
+    heat: ["#F6ECE6", "#FFD9CC", "#FFB38A", "#FF8A65", "#FF6B4A", "#2E1D17"],
+    slices: ["#FF6B4A", "#2E1D17", "#FFB38A", "#85716A", "#C97B63", "#EBD8CD"],
+    avatars: ["#FF6B4A", "#8C5A4A", "#C97B63", "#E07A5F", "#2E1D17", "#B98B73"],
+  },
+  night: {
+    canvas: "#11141B", surface: "#181C25", side: "#1C202A", rail: "#222734", line: "#262B37", soft: "#232834", frame: "#2E3442",
+    picked: "#2A3040", sideHover: "#232834", ink: "#E8EAEE", text2: "#C9CDD6", mute: "#9AA0AD", faint: "#6F7685",
+    primary: "#7B6CF6", primaryHover: "#6A5ADF", primarySoft: "#26233F", select: "#3F3A63", green: "#3FBF7F",
+    heat: ["#1C202A", "#2A2950", "#3F3A80", "#5A4BD8", "#7B6CF6", "#A99CFF"],
+    slices: ["#7B6CF6", "#A99CFF", "#5A4BD8", "#C9CDD6", "#6F7685", "#2E3442"],
+    avatars: ["#7B6CF6", "#3F3A63", "#2E4057", "#5A4BD8", "#4C4A70", "#26314A"],
+    dark: true,
+  },
+};
+
+function toneColors(t: Tone): WorkspacePalette {
+  return {
+    ...minimal,
+    canvas: t.canvas, sidebar: t.canvas, surface: t.surface, surfaceRaised: t.side, surfaceMuted: t.rail,
+    border: t.line, borderSoft: t.soft, frame: t.frame, text: t.ink, textSecondary: t.text2, textMuted: t.mute,
+    accent: t.ink, accentPressed: t.primaryHover, accentAction: t.primary, accentSoft: t.rail, figure: t.ink,
+    cyan: t.primary, cyanSoft: t.primarySoft, green: t.green, button: t.primary, signal: t.green,
+    funnel0: t.heat[1]!, funnel1: t.heat[2]!, vennWatch: t.primary, vennFavorite: t.heat[2]!,
+    heat: t.heat, slices: t.slices, avatars: t.avatars, tints: t.heat.map(() => t.rail),
+    black: t.dark ? "#0B0D12" : t.ink,
+    ...(t.dark ? {
+      greenSoft: "#1B2A24", amber: "#E0A040", amberSoft: "#2E2618", danger: "#F06A5E", dangerSoft: "#2E1A1C", scrim: "rgba(0,0,0,0.5)",
+      imCanvas: t.surface, imBubble: t.rail, imText: "rgba(255,255,255,0.9)", imMuted: "rgba(255,255,255,0.5)", imVoice: "rgba(255,255,255,0.12)", imLine: "rgba(255,255,255,0.08)",
+    } : {}),
+  };
+}
+
+// minimalCss 用的那批：名字照它原来的常量
+const toneVars = (t: Tone) => Object.entries({
+  ink: t.ink, text2: t.text2, mute: t.mute, faint: t.faint, line: t.line, soft: t.soft, rail: t.rail, side: t.side,
+  white: t.surface, primary: t.primary, "primary-hover": t.primaryHover, canvas: t.canvas, picked: t.picked,
+  "side-hover": t.sideHover, select: t.select, frame: t.frame,
+}).map(([key, value]) => `--mp-${key}:${value}`).join(";");
+
+function paletteCss(): string {
+  const blocks = [`:root{${toneVars(tones.forest)}}`, `:root[data-style="minimal"]{--mp-im-own:${tones.forest.primary}}`];
+  for (const [key, tone] of Object.entries(tones) as [AppPalette, Tone][]) {
+    if (key === "forest") continue;
+    const { colors } = palettes.minimal;
+    const next = toneColors(tone);
+    const lines = (Object.keys(colors) as (keyof WorkspacePalette)[]).flatMap((name) => {
+      const value = next[name];
+      return Array.isArray(value) ? value.map((item, index) => `${cssName(name, index)}:${item}`) : [`${cssName(name)}:${value}`];
+    });
+    blocks.push(`:root[data-style="minimal"][data-palette="${key}"]{${lines.join(";")};${toneVars(tone)};--mp-im-own:${tone.primary}${tone.dark ? ";color-scheme:dark" : ""}}`);
+  }
+  return blocks.join("\n");
+}
+
 export function themeCss(): string {
-  // 默认极简：:root 直接发极简令牌，另外两套靠 data-style 覆盖。
-  return `:root{${declarations("minimal")}}\n:root[data-style="trace"]{${declarations("trace")}}\n:root[data-style="poster"]{${declarations("poster")}}\nhtml,body{background:var(--ws-canvas)}\n${motionCss}\n${posterCss}\n${minimalCss}\n${traceCss}`;
+  // 默认极简：:root 直接发极简令牌，另外两套靠 data-style 覆盖；极简再按 data-palette 换配色。
+  return `:root{${declarations("minimal")}}\n:root[data-style="trace"]{${declarations("trace")}}\n:root[data-style="poster"]{${declarations("poster")}}\n${paletteCss()}\nhtml,body{background:var(--ws-canvas)}\n${motionCss}\n${posterCss}\n${minimalCss}\n${traceCss}`;
 }
 
 const STYLE_ID = "content-insights-theme";

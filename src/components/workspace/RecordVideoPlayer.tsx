@@ -565,7 +565,7 @@ function Playback({ active, record, source, onLoadVideo, muted, onToggleMute, co
           disabled={!commentsConnection || acting !== null || readingMarks} onClick={() => act("collect")}>
           <Bookmark color={marks.collect ? "#face15" : "#fff"} fill={marks.collect ? "#face15" : "#fff"} size={28} /><span>{count(tally(stats?.collectCount, "collect"))}</span>
         </button>
-        <button className="rv-stat" data-share-toggle aria-label="分享给朋友" aria-expanded={shareOpen} onClick={() => { setAnalysisOpen(false); onToggleShare(); }}>
+        <button className="rv-stat" data-share-toggle aria-label="分享作品" aria-expanded={shareOpen} onClick={() => { setAnalysisOpen(false); onToggleShare(); }}>
           <Forward color={shareOpen ? "#ff2c55" : "#fff"} fill={shareOpen ? "#ff2c55" : "#fff"} size={30} /><span>{count(stats?.shareCount)}</span>
         </button>
         {commentsConnection && accountId && libraryId && <button className="rv-stat" aria-label="整理到本地内容库" aria-expanded={organizing} onClick={() => setOrganizing(!organizing)}>
@@ -624,7 +624,7 @@ function Playback({ active, record, source, onLoadVideo, muted, onToggleMute, co
         prepareSource={externalVideo ? signal => preparePlatformAnalysis(commentsConnection, externalVideo.id, accountId, src, signal) : undefined}
         onSeek={seekAnalysis} onClose={() => setAnalysisOpen(false)} notify={setToast} />}
       {toast ? <p className="rv-toast" role="status">{toast}</p> : null}
-      {active && shareOpen ? <VideoShare record={record} linkOnly={!!platformRecord} connection={platformRecord ? null : commentsConnection} onClose={onToggleShare} /> : null}
+      {active && shareOpen ? <VideoShare record={record} linkOnly connection={null} onClose={onToggleShare} /> : null}
     </div>
     {active && commentsOpen ? <VideoComments record={record} commentCount={stats?.commentCount} source={source} connection={commentsConnection} ready={Boolean(media || error)} onClose={onToggleComments} onOpenRecord={onOpenRecord}
       previewImage={previewImage} onPreviewImage={setPreviewImage} /> : null}

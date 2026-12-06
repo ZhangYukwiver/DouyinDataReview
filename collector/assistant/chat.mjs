@@ -162,9 +162,9 @@ export function providerMessage(status, body, extra = {}) {
 // 中转站在回答流里回过「Upstream HTTP/2 stream failed」：它和上游之间断了，重发多半就好
 const TRANSIENT = /stream (failed|error|closed|reset)|HTTP\/2|timed? ?out|connection (reset|closed|refused|error)|\bEOF\b|disconnected|overloaded|temporarily|try again|retry later|bad gateway|gateway time-?out|service unavailable/iu;
 
-/** 接口这次的报错是不是临时的（重发多半就好）：网关 502/504/520/522、过载 529，或者 500/503、流里报错（status 0）说的是断流、超时这类。 */
+/** 接口这次的报错是不是临时的（重发多半就好）：网关 502/504/520/522/524、过载 529，或者 500/503、流里报错（status 0）说的是断流、超时这类。 */
 export function transientFailure(status, body) {
-  return [502, 504, 520, 522, 529].includes(status) || ([0, 500, 503].includes(status) && TRANSIENT.test(String(body ?? "")));
+  return [502, 504, 520, 522, 524, 529].includes(status) || ([0, 500, 503].includes(status) && TRANSIENT.test(String(body ?? "")));
 }
 
 function isArk(baseUrl) {
@@ -228,7 +228,7 @@ export async function requestCompletion(options) {
   });
 }
 
-async function completion({ config, messages, tools, toolChoice, signal, fetchImpl = modelFetch, onText = () => undefined }) {
+async function completion({ config, messages, tools, toolChoice, jsonObject, signal, fetchImpl = modelFetch, onText = () => undefined }) {
   const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
   const response = await fetchImpl(`${config.baseUrl}/chat/completions`, {
     method: "POST",
@@ -239,6 +239,7 @@ async function completion({ config, messages, tools, toolChoice, signal, fetchIm
       stream: true,
       max_tokens: MAX_ANSWER_TOKENS,
       messages,
+      ...(jsonObject && new URL(config.baseUrl).origin === "https://api.deepseek.com" ? { response_format: { type: "json_object" } } : {}),
       ...(tools?.length ? { tools, tool_choice: toolChoice ?? "auto" } : {}),
       // 方舟的 seed 模型默认会先深度思考，查数据、点功能用不上，还慢
       ...(isArk(config.baseUrl) ? { thinking: { type: "disabled" } } : {}),

@@ -146,9 +146,30 @@ describe("native chat protocol",()=>{
     expect(JSON.parse(map.identity_security_token)).toEqual({token:"fake-identity"});
     expect(new URL(url).searchParams.get("msToken")).toHaveLength(176); expect(options.headers["bd-ticket-guard-client-data"]).toBeTruthy();
     expect(options.headers["x-secsdk-csrf-token"]).toBeUndefined();
-    api.raw=async()=>({buffer:imResponse(100,[n(1,serverId),n(3,0),s(4,"request-moderated-123"),n(5,1)])});
+    api.raw=async()=>({buffer:imResponse(100,[n(1,serverId),n(3,3),s(4,"request-moderated-123"),n(5,1)])});
     chat.refreshConversation=async()=>conversation();
     expect((await chat.send({...input,requestId:"request-moderated-123"})).outcome).toBe("rejected"); await api.close();
+  });
+  it("uses the send status for delivery and still requires a matching acknowledgement", async () => {
+    const input = { requestId: "request-check-code-123", conversationId: cid, text: "测试" };
+    let receipt = [];
+    const { api } = directApiFixture((url, options) => url.pathname.endsWith("/send")
+      ? { buffer: imResponse(100, receipt) } : handler(url, options));
+    const chat = new DirectChatClient(api);
+    chat.conversations.set(cid, conversation());
+    try {
+      receipt = [n(1, serverId), n(3, 0), s(4, input.requestId), n(5, 1)];
+      await expect(chat.send(input)).resolves.toMatchObject({ outcome: "confirmed" });
+      receipt = [n(3, 0), s(4, input.requestId), n(5, 1)];
+      await expect(chat.send(input)).resolves.toMatchObject({ outcome: "unknown" });
+      receipt = [n(3, 1), s(4, "another-request-123456")];
+      await expect(chat.send(input)).resolves.toMatchObject({ outcome: "unknown" });
+      receipt = [n(1, serverId), n(3, 0), n(4, 1)];
+      await expect(chat.send(input)).resolves.toMatchObject({ outcome: "unknown" });
+      receipt = [n(3, 1), s(4, input.requestId)];
+      await expect(chat.send(input)).resolves.toMatchObject({ outcome: "rejected", code: "not_conversation_member",
+        platformStatus: "1", message: expect.stringContaining("会话成员") });
+    } finally { await api.close(); }
   });
   it("creates a missing private conversation only for an explicit, matching comment recipient", async () => {
     let returned = "0:1:123:789";
@@ -179,6 +200,10 @@ describe("native chat protocol",()=>{
     expect(onDispatch).toHaveBeenCalledOnce(); expect(fetch.mock.calls.filter(([url])=>url.includes("/message/send"))).toHaveLength(1);
     chat.identity=null; api.raw=async()=>({text:JSON.stringify({message:"error"})});
     await expect(chat.send({requestId:"request-preflight-123",conversationId:cid,text:"测试"})).rejects.toMatchObject({code:"identity_token_rejected"});
+    api.raw=async()=>({text:JSON.stringify({message:"error",data:{error_code:3,description:"缺少参数"}})});
+    await expect(chat.send({requestId:"request-missing-params",conversationId:cid,text:"测试"},{onDispatch})).rejects.toMatchObject({
+      code:"identity_token_rejected",step:"identity_token",platformStatus:"3",message:expect.stringContaining("缺少参数"),
+    });
     expect(onDispatch).toHaveBeenCalledOnce(); await api.close();
   });
   it("falls back to the cached ticket when the pre-send info lookup is rejected, and names the step otherwise",async()=>{
@@ -189,7 +214,21 @@ describe("native chat protocol",()=>{
       await expect(chat.send({requestId:"request-fallback-123",conversationId:cid,text:"测试"})).resolves.toMatchObject({outcome:"confirmed"});
       chat.conversations.set(cid,{...conversation(),ticket:""});
       await expect(chat.send({requestId:"request-noticket-123",conversationId:cid,text:"测试"}))
-        .rejects.toMatchObject({code:"platform_rejected",step:"conversation_info",message:expect.stringContaining("回执码 1")});
+        .rejects.toMatchObject({code:"im_login_required",step:"conversation_info",platformStatus:"1"});
+    } finally { await api.close(); }
+  });
+  it("stops before dispatch when the session backing a cached ticket is no longer signed in", async () => {
+    const { api, fetch } = directApiFixture((url, options) => {
+      if (url.pathname.includes("get_info_list")) return { buffer: imResponse(610, [], 1) };
+      if (url.pathname.includes("/query/user/")) return { payload: { status_code: 8 } };
+      return handler(url, options);
+    });
+    const chat = new DirectChatClient(api);
+    chat.conversations.set(cid, conversation());
+    try {
+      await expect(chat.send({ requestId: "request-expired-before-send", conversationId: cid, text: "测试" }))
+        .rejects.toMatchObject({ code: "login_required", step: "conversation_info", platformStatus: "1" });
+      expect(fetch.mock.calls.some(([url]) => url.includes("/message/send"))).toBe(false);
     } finally { await api.close(); }
   });
   it("does not confirm a receipt belonging to a different client message",async()=>{
@@ -214,6 +253,55 @@ describe("native chat protocol",()=>{
       await vi.waitFor(()=>expect(received).toContain("90002"),{timeout:3000});
       expect(sockets).toHaveLength(2);expect(errors).toEqual([]);
     } finally {await chat.close();await api.close();}
+  });
+  it("reports login_required instead of missing params when identity token fails on an expired session", async () => {
+    const { api, fetch } = directApiFixture((url, options) => {
+      if (url.pathname.includes("get_identity_security_token")) {
+        expect(options.headers["x-tt-passport-trace-id"]).toBe(url.searchParams.get("biz_trace_id"));
+        return { payload: { message: "error", data: { error_code: 3, description: "缺少参数" } } };
+      }
+      if (url.pathname.includes("/query/user/")) return { payload: { status_code: 0, user_uid: "123", user_uid_type: 0, id: "777" } };
+      if (url.pathname.includes("/profile/self/")) return { payload: { status_code: 8, user: null } };
+      return handler(url, options);
+    });
+    const chat = new DirectChatClient(api);
+    chat.conversations.set(cid, conversation());
+    try {
+      await expect(chat.send({ requestId: "request-expired-token", conversationId: cid, text: "测试" }))
+        .rejects.toMatchObject({ code: "login_required", step: "identity_token", platformStatus: "3" });
+      expect(fetch.mock.calls.some(([url]) => url.includes("/message/send"))).toBe(false);
+    } finally { await api.close(); }
+  });
+  it("verifies user_uid_type=0 before opening the chat socket and stops reconnecting once signed out", async () => {
+    const sockets = [], errors = [];
+    const { api } = directApiFixture((url, options) => {
+      if (url.pathname.includes("/query/user/")) return { payload: { status_code: 0, user_uid: "123", user_uid_type: 0, id: "777" } };
+      if (url.pathname.includes("/profile/self/")) return { payload: { status_code: 8, user: null } };
+      return handler(url, options);
+    });
+    const chat = new DirectChatClient(api, { socketFactory: () => { const s = new EventEmitter(); sockets.push(s); return s; } });
+    try {
+      await chat.connect({ onPayload: () => {}, onConnection: () => {}, onError: error => errors.push(error) });
+      await chat.connectionPromise;
+      expect(sockets).toHaveLength(0);
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toMatchObject({ code: "login_required" });
+    } finally { await chat.close(); await api.close(); }
+  });
+  it("reports security gateway KICK on send as rejected login_required and clears identity token", async () => {
+    const { api } = directApiFixture((url, options) => {
+      if (url.pathname.includes("/v1/message/send")) {
+        return { buffer: Buffer.from('{"decision": "KICK"}'), headers: { "content-type": "application/x-protobuf", bd_passport_security_gateway: "1" } };
+      }
+      return handler(url, options);
+    });
+    const chat = new DirectChatClient(api);
+    await chat.initialize();
+    const outcome = await chat.send({ requestId: "req-gateway-kick-1", conversationId: cid, text: "hello" });
+    expect(outcome).toMatchObject({ outcome: "rejected", code: "login_required", platformStatus: "KICK" });
+    expect(outcome.message).toContain("安全网关");
+    expect(chat.identity).toBeNull();
+    await api.close();
   });
 });
 
@@ -287,11 +375,52 @@ describe("production HTTP chat entry",()=>{
       expect(JSON.stringify(collector.snapshot)).not.toContain("不得落盘的群正文");
       expect(collector.snapshot.chatConversations.find(c=>c.id===gid).messageCount).toBe(13);
       const input={requestId:"request-http-entry-123",conversationId:cid,text:"本机测试"};
-      const results=await Promise.all([collector.sendChatMessage(input),collector.sendChatMessage(input)]);
-      expect(results[0]).toEqual(results[1]);expect(results[0].outcome).toBe("confirmed");
-      expect(fetch.mock.calls.filter(([url])=>url.includes("/message/send"))).toHaveLength(1);
+      await expect(collector.sendChatMessage(input)).rejects.toMatchObject({code:"chat_send_disabled",status:403});
+      expect(fetch.mock.calls.filter(([url])=>url.includes("/message/send"))).toHaveLength(0);
       expect(collector.ensureBrowser).not.toHaveBeenCalled();
     } finally {await collector.stopChatObservation();await collector.close();}
     expect(collector.chatPromise).toBeNull();expect(collector.status.chat.state).toBe("idle");
+  });
+  it("marks credentials reconnect_required and stops chat when the live connection loses login", async () => {
+    const { api } = directApiFixture((url, options) => {
+      if (url.pathname.includes("get_message_by_init")) return { buffer: imResponse(2043, [n(2, 0)]) };
+      return handler(url, options);
+    });
+    let onErrorCb;
+    api.chatClient = {
+      conversations: new Map(),
+      initialize: async () => [],
+      connect: async ({ onConnection, onError }) => { onConnection("connected"); onErrorCb = onError; },
+      close: async () => {},
+    };
+    const store = { save: vi.fn(async (records, warnings, options) => ({ schemaVersion: 2, records, warnings, updatedAt: new Date().toISOString(), ...options })) };
+    const collector = new DouyinCollector({ dataDirectory: ".test", store, account: { id: "default", uid: "123" } });
+    collector.externalSessionState = "ready";
+    collector.snapshot = { schemaVersion: 2, records: createEmptyRecords(), chatMessages: [], chatConversations: [], warnings: [], updatedAt: null };
+    collector.ensureDirectApi = vi.fn(async () => api);
+    try {
+      expect(collector.startChatObservation()).toBe(true);
+      await vi.waitFor(() => expect(collector.chat?.historyReady).toBe(true));
+      onErrorCb(Object.assign(new Error("抖音登录已失效，请重新登录后再试。"), { code: "login_required" }));
+      await vi.waitFor(() => expect(collector.status.chat.state).toBe("error"));
+      expect(collector.status.chat.connection).toBeNull();
+      expect(collector.status.chat.code).toBe("browser_reconnect_required");
+      expect(collector.externalSessionState).toBe("reconnect_required");
+    } finally { await collector.close(); await api.close(); }
+  });
+  it("rejects collector.sendChatMessage with chat_send_disabled even while chat observation is active", async () => {
+    const { api } = directApiFixture((url, options) => handler(url, options));
+    api.chatClient = new DirectChatClient(api, { socketFactory: () => { const s = new EventEmitter(); s.terminate = () => s.emit("close"); queueMicrotask(() => s.emit("open")); return s; } });
+    const store = { save: vi.fn(async (records, warnings, options) => ({ schemaVersion: 2, records, warnings, updatedAt: new Date().toISOString(), ...options })) };
+    const collector = new DouyinCollector({ dataDirectory: ".test", store, account: { id: "default", uid: "123" } });
+    collector.externalSessionState = "ready";
+    collector.snapshot = { schemaVersion: 2, records: createEmptyRecords(), chatMessages: [], chatConversations: [], warnings: [], updatedAt: null };
+    collector.ensureDirectApi = vi.fn(async () => api);
+    try {
+      expect(collector.startChatObservation()).toBe(true);
+      await vi.waitFor(() => expect(collector.chat?.historyReady).toBe(true));
+      await expect(collector.sendChatMessage({ requestId: "req-collector-kick-1", conversationId: cid, text: "hi" }))
+        .rejects.toMatchObject({ code: "chat_send_disabled", status: 403 });
+    } finally { await collector.close(); await api.close(); }
   });
 });

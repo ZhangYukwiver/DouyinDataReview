@@ -40,6 +40,10 @@ function conversationUserId(id, ownUid) {
 
 const profileName = value => typeof value === "string" ? value.trim().slice(0, 300) || null : null;
 const PROFILE_CACHE_MS = 5 * 60_000;
+const CHAT_TERMINAL_SESSION_ERRORS = new Set([
+  "login_required", "im_login_required", "account_mismatch",
+  "direct_session_missing", "write_credentials_missing", "browser_reconnect_required",
+]);
 
 export class DirectChatClient {
   constructor(api, { socketFactory = (url, options) => new WebSocket(url, ["binary", "base64", "pbbp2"], options) } = {}) {
@@ -115,11 +119,33 @@ export class DirectChatClient {
     const response = await this.api.raw(signed, { method: "POST", body: bodyBytes, contentType: "application/x-protobuf", signal,
       referer: "https://www.douyin.com/", headers: { ...auth, Accept: "application/x-protobuf", Origin: "https://www.douyin.com" } });
     if (!response.buffer?.length || response.text?.trim() === "blocked") throw new DirectHistoryError("verification_required", "消息接口要求安全验证，请在登录窗口完成后重试。");
+    // 抖音安全网关（bd_passport_security_gateway）拦截写请求时会返回 {"decision": "KICK"} 并当场注销当前会话。
+    if (response.buffer.length <= 256 && response.buffer[0] === 0x7b) {
+      let gateway = null;
+      try { gateway = JSON.parse(response.buffer.toString("utf8")); } catch { /* fall through to protobuf decode */ }
+      if (gateway && typeof gateway === "object" && typeof gateway.decision === "string") {
+        const decision = gateway.decision.trim().toUpperCase();
+        if (decision === "KICK") {
+          this.identity = null;
+          const error = new DirectHistoryError("login_required", "抖音安全网关拦截了本次消息请求并退出了当前登录，消息未提交。请重新登录，或切换其他登录来源后再试。");
+          error.platformStatus = "KICK";
+          throw error;
+        }
+        const error = new DirectHistoryError("platform_rejected", `抖音安全网关拦截了本次消息请求（决策 ${decision}），消息未提交。`);
+        error.platformStatus = decision;
+        throw error;
+      }
+    }
     const fields = decodeProto(response.buffer);
     const status = protoInteger(fields, 3);
     if (protoInteger(fields, 1) !== String(command)) throw new DirectHistoryError("schema_changed", "消息接口回执类型不一致。");
-    if ((status && status !== "0") || (protoField(fields, 3)?.wire === 2 && protoText(fields, 3)))
-      { const error = new DirectHistoryError("platform_rejected", "抖音没有接收本次消息请求。"); error.platformStatus = status; throw error; }
+    if ((status && status !== "0") || (protoField(fields, 3)?.wire === 2 && protoText(fields, 3))) {
+      const error = status === "1" || status === "100"
+        ? new DirectHistoryError("im_login_required", `私信登录凭据无效或已过期（接口码 ${status}）。请在账号管理中重新登录当前抖音账号。`)
+        : new DirectHistoryError("platform_rejected", `抖音拒绝了这次消息请求（接口码 ${status ?? "无"}）。`);
+      error.platformStatus = status;
+      throw error;
+    }
     return { fields, buffer: response.buffer, body: protoChild(fields, 6) };
   }
   acceptConversations(section, initial = false) {
@@ -209,16 +235,38 @@ export class DirectChatClient {
   async identityToken() {
     if (this.identity && Date.now() - this.identity.createdAt < 240_000) return this.identity;
     const path = "/passport/safe/get_identity_security_token/", security = requireDirectCredentials(this.api.session);
+    const traceId = randomUUID().slice(0, 8);
     const url = new URL(path, "https://www.douyin.com");
     url.search = new URLSearchParams({ passport_jssdk_version: "4.2.3", passport_jssdk_type: "lite", is_from_ttaccountsdk: "1", aid: "6383",
       language: "zh", scene: "web_im", auto_retry_req: "0", skip_verify: "false", identity_token_force_get_tag: "0",
-      biz_trace_id: randomUUID().slice(0, 8), id_token_version: "1.2.10", msToken: security.msToken || this.api.cookie("msToken") }).toString();
+      biz_trace_id: traceId, id_token_version: "1.2.10", msToken: security.msToken || this.api.cookie("msToken") }).toString();
     const signed = await signDirectRequest(this.api, url);
     const response = await this.api.raw(signed, { referer: "https://www.douyin.com/chat?isPopup=1", headers: { ...directSecurityHeaders(this.api.session, path),
+      Accept: "application/json, text/javascript", "x-tt-passport-trace-id": traceId,
       "x-tt-passport-csrf-token": this.api.cookie("passport_csrf_token") || this.api.cookie("passport_csrf_token_default") } });
     const payload = parseDirectJson(response), token = payload.data?.identity_security_token, deviceId = String(payload.data?.device_id || "");
-    if (payload.message !== "success" || typeof token !== "string" || !token || token.length > 20_000 || !deviceId)
-      throw new ChatSendError("identity_token_rejected", "抖音暂未提供当前会话的消息发送令牌，请完成登录验证后重试。");
+    if (payload.message !== "success" || typeof token !== "string" || !token || token.length > 20_000 || !deviceId) {
+      const code = String(payload.data?.error_code ?? "");
+      const platformStatus = /^-?\d{1,12}$/u.test(code) ? code : null;
+      // 登录会话在服务端已失效时，get_identity_security_token 会直接回「接口码 3：缺少参数」。
+      // 先核对账号登录态，避免把已失效的会话误报成接口缺参。
+      try { await this.api.verifyIdentity(this.api.session.uid); }
+      catch (loginError) {
+        if (["login_required", "account_mismatch", "direct_session_missing"].includes(loginError?.code)) {
+          this.identity = null;
+          loginError.step = "identity_token";
+          loginError.platformStatus = platformStatus;
+          throw loginError;
+        }
+      }
+      const missing = payload.data?.description === "缺少参数";
+      const reason = missing ? "：缺少参数" : "";
+      const error = new ChatSendError("identity_token_rejected",
+        `抖音未签发私信发送令牌${platformStatus ? `（接口码 ${platformStatus}${reason}）` : reason}，消息未提交。`);
+      error.step = "identity_token";
+      error.platformStatus = platformStatus;
+      throw error;
+    }
     this.identity = { token, deviceId, createdAt: Date.now() };
     return this.identity;
   }
@@ -231,7 +279,7 @@ export class DirectChatClient {
     if (!this.conversations.has(conversationId) && !recipientUid)
       throw new ChatSendError("conversation_unavailable", "当前账号找不到这个会话。", 410);
     const identity = await this.identityToken();
-    const headers = { identity_security_token: JSON.stringify({ token: identity.token }), identity_security_device_id: identity.deviceId, identity_security_aid: "" };
+    const headers = { identity_security_token: JSON.stringify({ token: identity.token }), identity_security_device_id: identity.deviceId, identity_security_aid: "6383" };
     if (!this.conversations.has(conversationId)) {
       // 仅在用户发送第一条消息时向抖音申请单聊，核对回执里的双方账号后再发正文。
       const result = await this.request("/v2/conversation/create", 609, [m(609, [n(1, 1), n(2, recipientUid), n(2, selfUid)])]);
@@ -244,12 +292,19 @@ export class DirectChatClient {
     let conversation;
     try { conversation = await this.refreshConversation(conversationId); }
     catch (error) {
-      // 有的号查会话资料被拒（回执码 1），但接收时缓存的票据还能发；没缓存票据才报错，报错里带上是哪一步、回执码多少
+      // 会话查询和发送使用不同凭据。查询凭据失效时，先核对票据所属账号是否仍已登录。
       const cached = this.conversations.get(conversationId);
-      if (error.code !== "platform_rejected" || !cached?.ticket) {
-        if (error.code === "platform_rejected") error.message = `抖音拒绝了发送前的会话资料查询（回执码 ${error.platformStatus ?? "无"}），消息未提交。`;
-        error.step = "conversation_info";
+      error.step = "conversation_info";
+      if (error.code !== "im_login_required" || !cached?.ticket) {
+        if (error.code === "platform_rejected") error.message = `抖音拒绝了发送前的会话资料查询（接口码 ${error.platformStatus ?? "无"}），消息未提交。`;
         throw error;
+      }
+      try { await this.api.verifyIdentity(selfUid); }
+      catch (loginError) {
+        if (this.identity === identity) this.identity = null;
+        loginError.step = "conversation_info";
+        loginError.platformStatus = error.platformStatus;
+        throw loginError;
       }
       conversation = cached;
     }
@@ -268,21 +323,32 @@ export class DirectChatClient {
         onDispatch: () => { dispatched = true; onDispatch(); },
       });
       const acknowledgement = protoChild(response.body, 100), serverId = protoInteger(acknowledgement, 1);
-      const status = protoInteger(acknowledgement, 3), checkCode = protoInteger(acknowledgement, 5) ?? protoInteger(acknowledgement, 4);
-      if ((status && status !== "0") || (checkCode && checkCode !== "0"))
-        return { outcome: "rejected", code: "platform_rejected", platformStatus: status && status !== "0" ? status : checkCode,
-          message: `抖音没有接收这条消息（回执码 ${status && status !== "0" ? status : checkCode}）。` };
+      // 抖音用 status 判定发送结果。check_code 是附加检查信息，成功回执也可以携带。
+      const status = protoInteger(acknowledgement, 3);
       const echoedClientId = protoText(acknowledgement, 4);
-      if (!/^[1-9]\d*$/u.test(serverId || "") || protoText(response.fields, 4) !== "OK" || (echoedClientId && echoedClientId !== clientId))
+      const echoField = protoField(acknowledgement, 4);
+      if ((protoField(acknowledgement, 3) && status === null) || (echoField && echoField.wire !== 2)
+        || (echoedClientId && echoedClientId !== clientId))
+        return { outcome: "unknown", message: "回执与这条消息不匹配，请查看手机后再决定是否重发。" };
+      if (status === "1") return { outcome: "rejected", code: "not_conversation_member", platformStatus: status,
+        message: "抖音提示当前账号不在会话成员中，请核对账号和会话（发送状态 1）。" };
+      if (status && status !== "0") {
+        const checkCode = protoInteger(acknowledgement, 5);
+        const reason = status === "4" ? "这条消息仅自己可见" : "抖音没有接收这条消息";
+        return { outcome: "rejected", code: "message_rejected", platformStatus: status,
+          message: `${reason}（发送状态 ${status}${checkCode && checkCode !== "0" ? `，检查码 ${checkCode}` : ""}）。` };
+      }
+      if (!/^[1-9]\d*$/u.test(serverId || "") || protoText(response.fields, 4) !== "OK")
         return { outcome: "unknown", message: "还未确认发送结果，请查看手机后再决定是否重发。" };
       const chatMessage = normalizeChatPayload({ msgs: [{ server_id: serverId, sender_uid: this.api.session.uid, type_code: messageType,
         created_at: Date.now(), content_json: payload }] }, { conversationId: conversation.id, conversationType: conversation.type }).messages[0] || null;
       return { outcome: "confirmed", message: "已发送", chatMessage };
     } catch (error) {
       if (!dispatched) throw error;
-      return { outcome: error.code === "platform_rejected" ? "rejected" : "unknown", code: error.code || null, platformStatus: error.platformStatus ?? null,
-        message: error.code === "platform_rejected"
-          ? `抖音没有接收这条消息（回执码 ${error.platformStatus ?? "无"}）。` : "发送结果尚未确认，请查看手机后再决定是否重发。" };
+      if ((error.code === "im_login_required" || error.code === "login_required") && this.identity === identity) this.identity = null;
+      const rejected = error.code === "platform_rejected" || error.code === "im_login_required" || error.code === "login_required";
+      return { outcome: rejected ? "rejected" : "unknown", code: error.code || null, platformStatus: error.platformStatus ?? null,
+        message: rejected ? error.message : "发送结果尚未确认，请查看手机后再决定是否重发。" };
     }
   }
   async connect({ onPayload, onConnection, onError }) {
@@ -293,6 +359,8 @@ export class DirectChatClient {
         onConnection("connecting");
         try {
           const user = await this.api.request("/aweme/v1/web/query/user/", { query: { publish_video_strategy_type: "2" }, signal });
+          // 会话失效时 query/user 仍可能返回原 uid 但 user_uid_type=0；建连前必须核对登录态，避免死循环重连。
+          if ([0, "0"].includes(user.user_uid_type)) await this.api.verifyIdentity(this.api.session.uid, signal);
           const deviceId = String(user.id || "");
           if (!/^\d{1,30}$/u.test(deviceId) || String(user.user_uid) !== this.api.session.uid) throw new DirectHistoryError("account_mismatch", "实时消息账号身份不一致。");
           const url = new URL("wss://frontier-im.douyin.com/ws/v2");
@@ -310,14 +378,21 @@ export class DirectChatClient {
               backoff = 1_000; onConnection("connected");
               // Re-read the server's latest pages after every handshake. This
               // also recovers pushes that arrived during a disconnected window.
-              void this.initialize({ signal, onPayload }).catch(error=>{ if (!signal.aborted) onError(error); });
+              void this.initialize({ signal, onPayload }).catch(error=>{
+                if (signal.aborted) return;
+                onError(error);
+                if (CHAT_TERMINAL_SESSION_ERRORS.has(error?.code)) { this.controller?.abort(); socket.terminate(); }
+              });
             });
             socket.on("message", (data, binary) => { try { const payload = normalizeChatSocketPayload(binary ? data : data.toString());
               if (payload) void this.enrichPayload(payload, { signal }).then(onPayload).catch(onError); } catch (error) { onError(error); } });
             socket.on("error", () => { onConnection("reconnecting"); });
             socket.on("close", () => { signal.removeEventListener("abort", abort); this.socket = null; resolve(); });
           });
-        } catch (error) { if (!signal.aborted) onError(error); }
+        } catch (error) {
+          if (!signal.aborted) onError(error);
+          if (CHAT_TERMINAL_SESSION_ERRORS.has(error?.code)) break;
+        }
         if (signal.aborted) break;
         onConnection("reconnecting"); await delay(backoff, undefined, { signal }).catch(() => {}); backoff = Math.min(backoff * 2, 30_000);
       }

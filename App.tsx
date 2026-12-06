@@ -107,7 +107,7 @@ import { shouldAutoSync, shouldSuppressBrowserLoginAutoSync } from "./src/servic
 import { createChatAutomaticRequestTracker, createChatStartupRequest } from "./src/services/chatStartup";
 import { sparkRenewJob } from "./src/services/sparkRenew";
 import { commentDmJob } from "./src/services/commentDm";
-import { applyAppStyle, buildPosterStoryUrl, buildStoryEntryUrl, loadAppStyle, loadAssistantFabShown, loadAssistantInstalled, loadAutoSync, loadFeedShown, loadReadTypes, loadStoryStyle, resolveStoryStyle, saveAppStyle, saveAssistantFabShown, saveAssistantInstalled, saveAutoSync, saveFeedShown, saveReadTypes, saveStoryStyle, type AppStyle, type StoryStyle } from "./src/services/appStyle";
+import { applyAppPalette, applyAppStyle, buildPosterStoryUrl, buildStoryEntryUrl, loadAppPalette, loadAppStyle, loadAssistantFabShown, loadIdentity, saveAppPalette, saveIdentity, loadAssistantInstalled, loadAutoSync, loadFeedShown, loadReadTypes, loadStoryStyle, resolveStoryStyle, saveAppStyle, saveAssistantFabShown, saveAssistantInstalled, saveAutoSync, saveFeedShown, saveReadTypes, saveStoryStyle, type AppPalette, type AppStyle, type StoryStyle, type UserIdentity } from "./src/services/appStyle";
 import { getAssistant, type AssistantVideo, type AssistantView } from "./src/services/assistant";
 import { loadDismissedNotices, loadSiteNotices, saveDismissedNotices, type SiteNotices } from "./src/services/siteNotice";
 import { RELEASE_NOTES } from "./src/components/workspace/releaseNotes";
@@ -281,7 +281,7 @@ function opensExploreFromUrl(): boolean {
 function AppContent() {
   const [activeView, setActiveView] = useState<ViewKey>(Platform.OS === "web" ? "summary" : "sources");
   const [dashboardOpen, setDashboardOpen] = useState(Platform.OS === "web");
-  const [dashboardView, setDashboardView] = useState<LegacyWorkspaceViewKey>(() => opensExploreFromUrl() ? "explore" : "catalog");
+  const [dashboardView, setDashboardView] = useState<LegacyWorkspaceViewKey>(() => opensExploreFromUrl() ? "explore" : Platform.OS === "web" && loadAppStyle() === "minimal" ? "home" : "catalog");
   const returnAfterConnect = useRef<LegacyWorkspaceViewKey | null>(null);
   const [privacy, setPrivacy] = useState(false);
   const [selectedArchive, setSelectedArchive] = useState<SelectedArchive | null>(null);
@@ -369,6 +369,11 @@ function AppContent() {
   const [downloadChoice, setDownloadChoice] = useState<{ record: PersonalVideoRecord; keepExplore: boolean } | null>(null);
   const [batchDownloadActive, setBatchDownloadActive] = useState(false);
   const [appStyle, setAppStyle] = useState<AppStyle>(() => (Platform.OS === "web" ? loadAppStyle() : "minimal"));
+  const [appPalette, setAppPalette] = useState<AppPalette>(() => (Platform.OS === "web" ? loadAppPalette() : "douyin"));
+  // 第一次打开问一次「你主要想用它做什么」；null = 还没选
+  const [identity, setIdentity] = useState<UserIdentity[] | null>(() => (Platform.OS === "web" ? loadIdentity() : ["viewer"]));
+  // 顶栏「去抖音搜」带进探索页的词
+  const [exploreQuery, setExploreQuery] = useState<{ text: string; key: number } | null>(null);
   const [appUpdate, setAppUpdate] = useState<DesktopUpdateState | null>(null);
   // 内容年志入口卡的地址；非空时以应用内 iframe 盖在工作台上（见 StoryFrame）
   const [storySrc, setStorySrc] = useState<string | null>(null);
@@ -514,7 +519,8 @@ function AppContent() {
     if (Platform.OS !== "web" || typeof document === "undefined") return;
     ensureThemeStyles();
     applyAppStyle(appStyle);
-  }, [appStyle]);
+    applyAppPalette(appPalette);
+  }, [appStyle, appPalette]);
 
   // 内容年志卷尾的「进入持续报告」与导航上的「工作台」从 iframe 里回到应用
   useEffect(() => {
@@ -1868,7 +1874,7 @@ function AppContent() {
 
   function openDashboard() {
     setStorySrc(null);
-    setDashboardView("catalog");
+    setDashboardView(appStyle === "minimal" ? "home" : "catalog");
     setDashboardOpen(true);
     setActiveView("summary");
   }
@@ -2230,7 +2236,7 @@ function AppContent() {
           // 年志盖在工作台上面时别让刷视频在底下接着放
           feed={!feedShown ? undefined : storySrc ? null : <FeedWorkspace connection={collectorToken ? { baseUrl: collectorUrl, token: collectorToken } : null} accountId={collectorStatus?.account?.id ?? null} onOpenSettings={openSettings} onOpenRecord={openRecord}
             onDownloadRecord={(record) => downloadRecord(record, true)} downloadStates={downloadStates} />}
-          explore={<ExploreWorkspace connection={collectorToken ? { baseUrl: collectorUrl, token: collectorToken } : null} accountId={collectorStatus?.account?.id ?? null} onOpenSettings={openSettings} onOpenRecord={openRecord} onDownloadRecord={(record) => downloadRecord(record, true)} downloadStates={downloadStates} onBatchDownloadActiveChange={setBatchDownloadActive} />}
+          explore={<ExploreWorkspace initialQuery={exploreQuery} connection={collectorToken ? { baseUrl: collectorUrl, token: collectorToken } : null} accountId={collectorStatus?.account?.id ?? null} onOpenSettings={openSettings} onOpenRecord={openRecord} onDownloadRecord={(record) => downloadRecord(record, true)} downloadStates={downloadStates} onBatchDownloadActiveChange={setBatchDownloadActive} />}
           creator={<CreatorWorkspace connection={collectorToken ? { baseUrl: collectorUrl, token: collectorToken } : null} onOpenSettings={openSettings} onOpenRecord={openRecord} />}
           catalog={scopedCatalog("catalog")} topics={scopedCatalog("topics")} knowledge={scopedCatalog("knowledge")}
           allFeed={!feedShown || !(biliEnabled || kuaishouEnabled) ? undefined : storySrc ? null : privacy ? <Empty text="隐私模式已开启。" />
@@ -2239,7 +2245,7 @@ function AppContent() {
               additional={[...(biliPack.module && biliAccountId ? [{ createSource: biliPack.module.createBilibiliFeed, accountId: biliAccountId }] : []),
                 ...(ksPack.module && ksAccountId ? [{ createSource: ksPack.module.createKuaishouFeed, accountId: ksAccountId }] : [])]}
               title="全部推荐" onOpenRecord={openRecord} saveFile={triggerBrowserDownload} /> : waitingForDirectory}
-          platformSwitcher={space && (directory?.[space]?.accounts.length ?? 0) > 1 && <PlatformSwitcher platform={space} accounts={directory} disabled={switchingAccount || platformSwitching}
+          platformSwitcher={space && (directory?.[space]?.accounts.length ?? 0) > 1 && <PlatformSwitcher compact={appStyle === "minimal"} platform={space} accounts={directory} disabled={switchingAccount || platformSwitching}
             onSelect={id => void chooseAccount(space, id).catch(e => showAlert("无法切换账号", e.message))}
             onManage={() => openAccounts(space)} />}
           // 隐私模式下不开演绎台：画面上全是聊天正文和头像
@@ -2259,6 +2265,23 @@ function AppContent() {
           appStyle={appStyle}
           storyStyle={storyStyle}
           onOpenPreferences={openPreferences}
+          consumer={{
+            identity,
+            onChangeIdentity: (next) => { setIdentity(next); saveIdentity(next); },
+            feedShown,
+            autoSync: autoSyncEnabled,
+            onToggleAutoSync: toggleAutoSync,
+            onOpenAssistant: () => assistantInstalled ? changeDashboardView("assistant") : openPreferences("ai"),
+            onImport: openSettings,
+            onSearchDouyin: (text) => { setExploreQuery({ text, key: Date.now() }); changeDashboardView("explore"); },
+            platforms: [
+              { key: "douyin", label: "抖音", on: Boolean(collectorStatus?.account), note: collectorStatus?.account ? (displaySnapshot?.updatedAt ? `已登录 · ${new Date(displaySnapshot.updatedAt).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })} 同步` : "已登录") : "还没登录", onPress: () => openAccounts("douyin", !collectorStatus?.account) },
+              { key: "bilibili", label: "B 站", on: Boolean(biliAccount?.loggedIn), note: biliAccount?.loggedIn ? biliAccount.nickname ?? "已登录" : biliEnabled ? "还没登录" : "没装", onPress: () => biliEnabled ? openAccounts("bilibili", !biliAccount?.loggedIn) : openPreferences("platforms") },
+              { key: "kuaishou", label: "快手", on: Boolean(ksAccount?.loggedIn), note: ksAccount?.loggedIn ? ksAccount.nickname ?? "已登录" : kuaishouEnabled ? "还没登录" : "没装", onPress: () => kuaishouEnabled ? openAccounts("kuaishou", !ksAccount?.loggedIn) : openPreferences("platforms") },
+              { key: "heybox", label: "小黑盒", on: heyboxEnabled, note: heyboxEnabled ? "已添加" : "没装", onPress: () => heyboxEnabled ? openAccounts("heybox") : openPreferences("platforms") },
+            ],
+            version: `v${appUpdate?.currentVersion ?? RELEASE_NOTES[0]?.version ?? ""}`,
+          }}
           busy={collectorBusy}
           chatConversations={displaySnapshot?.chatConversations ?? NO_CHAT_CONVERSATIONS}
           chatMessages={displaySnapshot?.chatMessages ?? NO_CHAT_MESSAGES}
@@ -2331,6 +2354,11 @@ function AppContent() {
         onChangeAppStyle={(style) => {
           setAppStyle(style);
           saveAppStyle(style);
+        }}
+        appPalette={appPalette}
+        onChangeAppPalette={(palette) => {
+          setAppPalette(palette);
+          saveAppPalette(palette);
         }}
         storyStyle={storyStyle}
         onChangeStoryStyle={(style) => {
