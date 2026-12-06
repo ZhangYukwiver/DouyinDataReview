@@ -8,7 +8,7 @@ import type { ExploreConnection } from "../../services/explorer";
 import {
   cancelVideoAnalysis, getVideoAnalysis, startVideoAnalysis, videoAnalysisBatch,
   type StartVideoAnalysisInput, type VideoAnalysisBatch, type VideoAnalysisBatchItem,
-  type VideoAnalysisEngine, type VideoAnalysisKind, type VideoAnalysisResponse, type VideoAnalysisResult,
+  type VideoAnalysisEngine, type VideoAnalysisJob, type VideoAnalysisKind, type VideoAnalysisResponse, type VideoAnalysisResult,
 } from "../../services/videoAnalysis";
 
 const kinds = { script: "原片分镜脚本", notes: "学习笔记", transcript: "带时间戳的逐字稿" };
@@ -171,6 +171,16 @@ export function VideoAnalysisBatchDialog({ connection, accountId, items, onClose
   </Modal>;
 }
 
+export function bcutFallbackKey(previous: VideoAnalysisJob | null, job: VideoAnalysisJob | null) {
+  if (previous?.engine === "qwen" && job?.engine === "bcut" && previous.id === job.id && previous.resultKey !== job.resultKey) {
+    return job.resultKey;
+  }
+}
+
+export function jobForOptions(job: VideoAnalysisJob | null, kind: VideoAnalysisKind, engine: VideoAnalysisEngine, withFrames: boolean) {
+  return job?.kind === kind && job.engine === engine && job.withFrames === withFrames ? job : null;
+}
+
 export function VideoAnalysisPanel({ connection, accountId, videoId, title, onSeek, onClose, notify, initialNotes, dialog, prepareSource }: Props) {
   const assistantNotes = Boolean(initialNotes);
   const [kind, setKind] = useState<VideoAnalysisKind>(assistantNotes ? "notes" : "script");
@@ -184,6 +194,7 @@ export function VideoAnalysisPanel({ connection, accountId, videoId, title, onSe
   const [error, setError] = useState("");
   const [revision, refresh] = useState(0);
   const firstRead = useRef(true);
+  const previousJob = useRef<VideoAnalysisJob | null>(null);
   const read = useRef<AbortController | null>(null);
   const action = useRef<AbortController | null>(null);
   const job = state.job;
@@ -193,7 +204,8 @@ export function VideoAnalysisPanel({ connection, accountId, videoId, title, onSe
   const result = selectedKey
     ? matches.find(r => r.key === selectedKey) ?? (assistantNotes ? undefined : matches[0])
     : matches[0];
-  const failed = job?.status === "failed" && job.kind === kind && job.engine === engine && job.withFrames === withFrames;
+  const selectedJob = jobForOptions(job, kind, engine, withFrames);
+  const failed = selectedJob?.status === "failed";
   const model = modelName(config);
   const transcriptCached = state.results.some(r => r.kind === "transcript" && r.engine === engine);
   const audioNotice = transcriptCached ? "复用已保存的逐字稿。" : engine === "qwen" ? "有声时将音轨发给 Qwen3-ASR，它用不了时改发必剪。" : "有声时将音轨发给必剪。";
@@ -217,9 +229,6 @@ export function VideoAnalysisPanel({ connection, accountId, videoId, title, onSe
             selectKey("key" in last ? last.key : last.resultKey ?? "");
           }
           firstRead.current = false;
-        } else if (next.job?.note) {
-          // 采集器把 Qwen3-ASR 换成了必剪：面板跟着切过去，才对得上它存下的结果
-          setEngine(next.job.engine); selectKey(next.job.resultKey ?? "");
         }
         setState(next); setPending(false); setError("");
         if (next.job?.status === "running") timer = setTimeout(poll, 1000);
@@ -233,6 +242,14 @@ export function VideoAnalysisPanel({ connection, accountId, videoId, title, onSe
     void poll();
     return () => { controller.abort(); clearTimeout(timer); };
   }, [connection.baseUrl, connection.token, accountId, videoId, revision, assistantNotes, initialNotes?.key]);
+  useEffect(() => {
+    const fallbackKey = bcutFallbackKey(previousJob.current, job);
+    previousJob.current = job;
+    if (fallbackKey) {
+      setEngine("bcut");
+      selectKey(fallbackKey);
+    }
+  }, [job]);
   useEffect(() => () => action.current?.abort(), []);
 
   async function submit(operation: "start" | "cancel" | "voice") {
@@ -248,7 +265,9 @@ export function VideoAnalysisPanel({ connection, accountId, videoId, title, onSe
       const next = operation === "cancel" ? await cancelVideoAnalysis(connection, videoId, controller.signal, accountId) :
         await startVideoAnalysis(connection, videoId, { ...analysisRequest(voice ? "notes" : kind, engine, !voice && includeFrames, config, videoModel), title }, controller.signal, accountId);
       if (controller.signal.aborted) return;
-      setState(next); selectKey(next.job?.resultKey ?? "");
+      setState(next);
+      if (operation !== "cancel" && next.job) setEngine(next.job.engine);
+      selectKey(next.job?.resultKey ?? "");
       refresh(v => v + 1);
     } catch (cause) {
       if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "解析请求失败，请重试。");
@@ -294,7 +313,7 @@ export function VideoAnalysisPanel({ connection, accountId, videoId, title, onSe
       </div>
     </div>
     {(running || job?.status === "cancelled") && <p className="rv-analysis-status" role="status">{running && <span className="rv-spinner-small" />}{job?.message}</p>}
-    {!running && job?.note && job.kind === kind && job.engine === engine && <p className="rv-analysis-status" role="status">{job.note}</p>}
+    {selectedJob?.note && <p className="rv-analysis-status" role="status">{selectedJob.note}</p>}
     {(error || failed) && <p className="rv-analysis-error" role="alert">{error || job?.message}
       {failed && job?.errorCode === "vision_unsupported" && <button className="rv-text-button" onClick={() => void submit("voice")}>仅按口播生成笔记</button>}</p>}
     {initialNotes?.key && selectedKey === initialNotes.key && !pending && !error && !result &&

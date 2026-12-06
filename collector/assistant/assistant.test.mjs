@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { DouyinCollector } from "../douyinCollector.mjs";
 import { startCollectorServer } from "../server.mjs";
 import { createConfirmDesk } from "./confirm.mjs";
+import { transientFailure } from "./chat.mjs";
 import { countBy, filterRecords, listConversations, sendEach } from "./tools.mjs";
 
 const cleanups = [];
@@ -455,5 +456,13 @@ describe("the MCP endpoint for the user's own AI client", () => {
     cleanups.push(() => again.close());
     await fetch(`${again.baseUrl}/mcp`, { method: "POST", body: "{}" });
     expect(await readFile(path.join(dataDirectory, "mcp-token"), "utf8")).toBe(first);
+  });
+});
+
+describe("provider transient error classification", () => {
+  it("classifies 524 gateway timeout as transient alongside 502/504/520/522/529", () => {
+    for (const status of [502, 504, 520, 522, 524, 529]) expect(transientFailure(status, "")).toBe(true);
+    expect(transientFailure(400, "too many images")).toBe(false);
+    expect(transientFailure(413, "payload too large")).toBe(false);
   });
 });

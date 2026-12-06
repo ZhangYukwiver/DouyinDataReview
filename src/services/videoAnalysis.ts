@@ -39,7 +39,7 @@ export interface VideoAnalysisJob {
   withFrames: boolean;
   errorCode?: string;
   resultKey?: string;
-  /** 首选的 Qwen3-ASR 没转写成功、改用了必剪时的一句说明；这时 engine 和 resultKey 已经是必剪的 */
+  /** 降级或回退说明（如改用必剪、整段视频退回关键帧、缩小识图批次）；改用必剪时 engine 和 resultKey 也会同步切换 */
   note?: string;
 }
 
