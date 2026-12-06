@@ -7,6 +7,7 @@ const projectDirectory = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SCENE_THRESHOLD = 0.35;
 const MIN_FRAME_INTERVAL_SECONDS = 0.5;
 const FRAME_BUDGET = 300;
+const FRAME_SCALE_FILTER = "scale='if(gt(iw,ih),min(960,iw),-2)':'if(gt(iw,ih),-2,min(960,ih))'";
 const MAX_DIAGNOSTIC_BYTES = 1_000_000;
 
 export class VideoAnalysisMediaError extends Error {
@@ -162,11 +163,11 @@ export async function extractFrames(filePath, outputDirectory, signal, metadata)
   const sceneGapSeconds = Math.max(MIN_FRAME_INTERVAL_SECONDS, durationSeconds / FRAME_BUDGET);
   const periodicGapSeconds = Math.max(7, sceneGapSeconds);
   const tailFrameStartSeconds = Math.max(0, durationSeconds - 0.75);
-  const filter = `select='isnan(prev_selected_t)+gt(scene\\,${SCENE_THRESHOLD})*gte(t-prev_selected_t\\,${sceneGapSeconds})+gte(t-prev_selected_t\\,${periodicGapSeconds})+gte(t\\,${tailFrameStartSeconds})*lt(prev_selected_t\\,${tailFrameStartSeconds})',showinfo`;
+  const filter = `select='isnan(prev_selected_t)+gt(scene\\,${SCENE_THRESHOLD})*gte(t-prev_selected_t\\,${sceneGapSeconds})+gte(t-prev_selected_t\\,${periodicGapSeconds})+gte(t\\,${tailFrameStartSeconds})*lt(prev_selected_t\\,${tailFrameStartSeconds})',${FRAME_SCALE_FILTER},showinfo`;
   const result = await runTool(ffmpeg, [
     "-hide_banner", "-loglevel", "info", "-i", inputPath,
     "-map", "0:v:0", "-an", "-vf", filter, "-fps_mode", "passthrough",
-    "-q:v", "3", join(directory, "frame-%06d.jpg"),
+    "-q:v", "4", join(directory, "frame-%06d.jpg"),
   ], { signal });
   const files = (await readdir(directory))
     .filter((name) => /^frame-\d{6}\.jpg$/u.test(name))
@@ -186,7 +187,7 @@ export async function extractFrameAt(filePath, outputPath, timeMs, signal) {
   const ffmpeg = await resolveTool("ffmpeg");
   await runTool(ffmpeg, [
     "-hide_banner", "-loglevel", "error", "-y", "-ss", (timeMs / 1000).toFixed(3), "-i", ensurePath(filePath, "filePath"),
-    "-map", "0:v:0", "-an", "-frames:v", "1", "-vf", "scale='if(gt(iw,ih),min(960,iw),-2)':'if(gt(iw,ih),-2,min(960,ih))'",
+    "-map", "0:v:0", "-an", "-frames:v", "1", "-vf", FRAME_SCALE_FILTER,
     "-q:v", "4", "-update", "1", ensurePath(outputPath, "outputPath"),
   ], { signal });
 }

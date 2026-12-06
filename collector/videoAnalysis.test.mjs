@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -13,33 +13,38 @@ afterEach(async () => {
 
 const config = { baseUrl: "http://127.0.0.1:54321/v1", apiKey: "example-test-only", model: "test-model" };
 const input = (kind, extra = {}) => ({ kind, engine: "bcut", config, ...extra });
-async function setup(hasAudio = true) {
+async function setup(hasAudio = true, frameList = [0, 3500], extra = {}) {
   const directory = await mkdtemp(path.join(tmpdir(), "analysis-test-"));
   roots.push(directory);
   const source = path.join(directory, "sample.mp4");
   await writeFile(source, "fixture");
+  const durationMs = Math.max(6000, (frameList.at(-1) ?? 0) + 1000);
   const deps = { directory, download: vi.fn(async () => source),
     transcribe: vi.fn(async () => [{ startMs: 3800, endMs: 5500, text: "第二张图" }]),
     media: {
-      inspectVideo: vi.fn(async () => ({ hasAudio, durationMs: 6000 })),
+      inspectVideo: vi.fn(async () => ({ hasAudio, durationMs })),
       extractAudio: vi.fn(async (_, dest) => { await writeFile(dest, "audio"); return { silent: false }; }),
       extractFrameAt: vi.fn(async (_, dest) => writeFile(dest, "jpg")),
-      extractFrames: vi.fn(async (_, dir) => Promise.all([0, 3500].map(async timeMs => {
+      extractFrames: vi.fn(async (_, dir) => Promise.all(frameList.map(async timeMs => {
         const filePath = path.join(dir, timeMs + ".jpg");
-        await writeFile(filePath, "frame");
+        await writeFile(filePath, String(timeMs));
         return { timeMs, filePath };
       }))),
-    } };
+    }, ...extra };
   return { service: new VideoAnalysis(deps), deps };
 }
-async function run(service, request) {
-  await service.start("123", request);
-  await service.jobs.get("123").done;
-  return service.view("123");
+async function run(service, request, videoId = "123") {
+  await service.start(videoId, request);
+  await service.jobs.get(videoId).done;
+  return service.view(videoId);
 }
 const answer = text => Response.json({ choices: [{ message: { content: JSON.stringify(text) } }] });
-const frameTimes = init => JSON.parse(init.body).messages[1].content.flatMap(item => /原片位置 (\d+)/.exec(item.text ?? "")?.[1] ?? []).map(Number);
-const frameAnswer = (init, scene, screenText = "") => answer({ frames: frameTimes(init).map(timeMs => ({ timeMs, scene, screenText })) });
+const frameTimes = init => JSON.parse(init.body).messages[1].content
+  .filter(item => item.type === "image_url")
+  .map(item => Number(Buffer.from(item.image_url.url.split(",")[1], "base64").toString("utf8")));
+const frameAnswer = (init, scene, screenText = "") => answer({
+  frames: frameTimes(init).map((timeMs, i) => ({ index: i + 1, scene: typeof scene === "function" ? scene(timeMs, i + 1) : scene, screenText })),
+});
 
 const articleAnswer = source => ({ title: "如何验证想法", overview: "用实验找出问题。", summary: "根据证据做取舍。",
   chapters: [{ source, title: "先做实验", text: "### 验证方法\n\n先用真实样本检查假设，再决定是否继续。" }] });
@@ -93,21 +98,25 @@ it("writes one article across long-video batches and corrects an invalid chapter
   expect(notes.title).toBe("如何验证想法");
 });
 
-it("attaches the keyframe files to Codex and saves descriptions only when they match the timestamps", async () => {
+it("retries the same Codex attachments once and aligns the valid reply by 1-based index", async () => {
   const { deps } = await setup();
-  let times = [3500, 0];
+  const invalid = [{ index: 1, scene: "画面 0", screenText: "" }, { index: 3, scene: "越界", screenText: "" }];
+  const valid = [{ index: 2, scene: "画面 3500", screenText: "" }, { index: 1, scene: "画面 0", screenText: "" }];
+  const replies = [invalid, invalid, invalid, valid];
   const converse = vi.fn(async (runtime, { imagePaths, prompt, onText }) => {
     expect(runtime).toBe("codex");
     expect(imagePaths.map(file => path.basename(file))).toEqual(["0.jpg", "3500.jpg"]);
-    expect(prompt).toContain("0、3500");
-    onText(JSON.stringify(times.map(timeMs => ({ timeMs, scene: `画面 ${timeMs}`, screenText: "" }))));
+    expect(prompt).toContain("1 到 2");
+    onText(JSON.stringify(replies.shift()));
   });
   const service = new VideoAnalysis({ ...deps, localAi: { converse } });
   const request = input("script", { config: { runtime: "codex", model: "" } });
   expect((await run(service, request)).job.errorCode).toBe("invalid_model_output");
-  times = [0, 3500];
+  expect(converse).toHaveBeenCalledTimes(2);
   const script = (await run(service, request)).results.find(r => r.kind === "script");
-  expect(script.entries.map(e => e.startMs)).toEqual(times);
+  expect(converse).toHaveBeenCalledTimes(4);
+  expect(script.entries.map(e => e.startMs)).toEqual([0, 3500]);
+  expect(script.entries[0].text).toContain("画面 0");
   expect(script.entries[1].text).toContain("画面 3500");
   expect(deps.transcribe).toHaveBeenCalledTimes(1);
 });
@@ -311,4 +320,261 @@ it("coalesces duplicate starts, cancels a running stage and retries without publ
   expect(await service.cancel("123")).toMatchObject({ job: { status: "cancelled" }, results: [] });
   expect((await run(service, input("transcript"))).job.status).toBe("completed");
   expect(deps.download).toHaveBeenCalledTimes(1);
+});
+
+it("retries invalid_model_output once on the same batch, then splits only that batch without shrinking later batches", async () => {
+  const frames = Array.from({ length: 18 }, (_, i) => i * 1000);
+  const { service } = await setup(false, frames);
+  const batchSizes = [];
+  let badFirst = 0;
+  let badSecond = 0;
+  vi.stubGlobal("fetch", vi.fn(async (_, init) => {
+    const { content } = JSON.parse(init.body).messages[1];
+    if (content.some(item => item.type === "video_url"))
+      return Response.json({ error: { message: "video unsupported" } }, { status: 400 });
+    const times = frameTimes(init);
+    batchSizes.push(times.length);
+    // 第一批 6 张：连续 2 次错乱 index（原批重试 1 次仍失败 → 当前批拆成 3+3）
+    if (times[0] === 0 && times.length === 6 && badFirst++ < 2)
+      return answer({ frames: times.map(() => ({ index: 1, scene: "重复", screenText: "" })) });
+    // 第二批 6 张：仅第 1 次格式错 → 原批重试 1 次直接成功（不拆批），且乱序 index 可映回原 timeMs
+    if (times[0] === 6000 && times.length === 6) {
+      if (badSecond++ === 0) return answer({ frames: [] });
+      return answer({ frames: [...times].reverse().map((timeMs, idx) => ({
+        index: times.length - idx, scene: `镜头 ${timeMs}`, screenText: "",
+      })) });
+    }
+    // 第三批 6 张：不带 index 字段时按返回顺序对齐
+    if (times[0] === 12000 && times.length === 6)
+      return answer({ frames: times.map(timeMs => ({ scene: `顺序 ${timeMs}`, screenText: "" })) });
+    return frameAnswer(init, timeMs => `镜头 ${timeMs}`);
+  }));
+  const { job, results } = await run(service, input("script"));
+  expect(job.status).toBe("completed");
+  expect(job.note).toContain("不支持直接读取整段视频");
+  expect(job.note).not.toContain("每批");
+  // 三批共发 5 次 6 张请求（第 1 批 2 次失败 + 第 2 批 1 次失败 1 次成功 + 第 3 批 1 次成功）和 2 次 3 张请求
+  expect(batchSizes.filter(n => n === 6)).toHaveLength(5);
+  expect(batchSizes.filter(n => n === 3)).toHaveLength(2);
+  const script = results.find(r => r.kind === "script");
+  expect(script.entries.map(e => e.startMs)).toEqual(frames);
+  expect(script.entries[6].text).toContain("镜头 6000");
+  expect(script.entries[12].text).toContain("顺序 12000");
+  expect(script.entries[17].text).toContain("顺序 17000");
+});
+
+it("notes why whole-video analysis fell back to keyframes when the source exceeds 45 MB", async () => {
+  const { service, deps } = await setup(false, [0, 3500]);
+  const big = path.join(deps.directory, "big.mp4");
+  await writeFile(big, "");
+  await truncate(big, 46 * 1024 * 1024);
+  deps.download.mockResolvedValue(big);
+  const fetch = vi.fn(async (_, init) => frameAnswer(init, "大图关键帧"));
+  vi.stubGlobal("fetch", fetch);
+  const { job } = await run(service, input("script"));
+  expect(job.status).toBe("completed");
+  expect(job.note).toContain("45 MB");
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it("shrinks batch size for the current task after verified multi-image 400 rejection, without locking later videos", async () => {
+  const frames = Array.from({ length: 24 }, (_, i) => i * 1000);
+  const { service } = await setup(false, frames);
+  const sizesByVideo = { first: [], second: [] };
+  let phase = "first";
+  vi.stubGlobal("fetch", vi.fn(async (_, init) => {
+    const { content } = JSON.parse(init.body).messages[1];
+    if (content.some(item => item.type === "video_url"))
+      return Response.json({ error: { message: "video unsupported" } }, { status: 400 });
+    const times = frameTimes(init);
+    sizesByVideo[phase].push({ start: times[0], size: times.length });
+    if (phase === "first" && times.length > 1)
+      return Response.json({ error: { message: "only one image is allowed" } }, { status: 400 });
+    return frameAnswer(init, timeMs => `帧 ${timeMs}`);
+  }));
+  const first = await run(service, input("script"), "101");
+  expect(first.job.status).toBe("completed");
+  expect(first.job.note).toContain("每批 1 张");
+  expect(sizesByVideo.first.filter(call => call.start >= 18000).map(call => call.size)).toEqual([1, 1, 1, 1, 1, 1]);
+  // 同一进程下一条视频重新从 6 张/批开始，不被上一条永久锁死
+  phase = "second";
+  const second = await run(service, input("script"), "102");
+  expect(second.job.status).toBe("completed");
+  expect(sizesByVideo.second.map(call => call.size)).toEqual([6, 6, 6, 6]);
+  expect(second.job.note).not.toContain("每批");
+});
+
+it.each([3, 1])("after 413, uses the verified size %i for later batches", async validSize => {
+  const frames = Array.from({ length: 24 }, (_, i) => i * 1000);
+  const { service } = await setup(false, frames);
+  const sizes = [];
+  vi.stubGlobal("fetch", vi.fn(async (_, init) => {
+    const { content } = JSON.parse(init.body).messages[1];
+    if (content.some(item => item.type === "video_url"))
+      return Response.json({ error: { message: "video unsupported" } }, { status: 400 });
+    const times = frameTimes(init);
+    sizes.push({ start: times[0], size: times.length });
+    if (times.length > 3) return Response.json({ error: { message: "request entity too large" } }, { status: 413 });
+    if (times.length > validSize) return answer({ frames: [] });
+    return frameAnswer(init, timeMs => `帧 ${timeMs}`);
+  }));
+  const { job, results } = await run(service, input("script"));
+  expect(job.status).toBe("completed");
+  expect(job.note).toContain("单批图片体积超出接口限制");
+  expect(job.note).toContain(`每批 ${validSize} 张`);
+  expect(sizes.filter(call => call.start >= 18000).map(call => call.size)).toEqual(Array(6 / validSize).fill(validSize));
+  expect(results.find(r => r.kind === "script").entries).toHaveLength(24);
+});
+
+it("treats HTTP 524 as transient retry instead of misclassifying as single-image fallback", async () => {
+  const frames = Array.from({ length: 6 }, (_, i) => i * 1000);
+  const { service } = await setup(false, frames);
+  const sizes = [];
+  let timedOut = false;
+  vi.stubGlobal("fetch", vi.fn(async (_, init) => {
+    const { content } = JSON.parse(init.body).messages[1];
+    if (content.some(item => item.type === "video_url"))
+      return Response.json({ error: { message: "video unsupported" } }, { status: 400 });
+    const times = frameTimes(init);
+    sizes.push(times.length);
+    if (!timedOut) {
+      timedOut = true;
+      return new Response("<html>524 timeout</html>", { status: 524 });
+    }
+    return frameAnswer(init, timeMs => `帧 ${timeMs}`);
+  }));
+  const { job } = await run(service, input("script"));
+  expect(job.status).toBe("completed");
+  expect(sizes).toEqual([6, 6]);
+  expect(job.note).not.toContain("每批");
+});
+
+it.each([{ index: true }, { index: [1] }, { index: "1" }, { index: null }])("retries an invalid index on a single frame without coercion ($index)", async ({ index }) => {
+  const { service } = await setup(false, [0]);
+  let imageCalls = 0;
+  vi.stubGlobal("fetch", async (_, init) => {
+    const { content } = JSON.parse(init.body).messages[1];
+    if (content.some(item => item.type === "video_url")) return answer({ shots: [] });
+    imageCalls++;
+    return imageCalls === 1 ? answer({ frames: [{ index, scene: "错位", screenText: "" }] }) : frameAnswer(init, "重试成功");
+  });
+  const { job, results } = await run(service, input("script"));
+  expect(job.status).toBe("completed");
+  expect(imageCalls).toBe(2);
+  expect(results.find(r => r.kind === "script").entries[0].text).toContain("重试成功");
+});
+
+it.each([
+  [500, "internal server error"],
+  [400, "invalid image data"],
+  [400, "only one image format is supported"],
+])("preserves HTTP %i (%s) without splitting", async (status, message) => {
+  const { service } = await setup(false, [0, 1000, 2000, 3000, 4000, 5000]);
+  const model = vi.fn(async () => Response.json({ error: { message } }, { status }));
+  vi.stubGlobal("fetch", model);
+  const { job } = await run(service, input("notes", { withFrames: true }));
+  expect(job).toMatchObject({ status: "failed", errorCode: "provider_error", message: expect.stringContaining(message) });
+  expect(job.note).toBeUndefined();
+  expect(model).toHaveBeenCalledOnce();
+});
+
+it("keeps frame order and monotonic progress when concurrent batches finish out of order", async () => {
+  const frames = Array.from({ length: 18 }, (_, i) => i * 1000);
+  const { service } = await setup(false, frames, { rateLimitDelayMs: 15 });
+  let inFlight = 0;
+  let peak = 0;
+  let rateLimited = false;
+  const seenCompleted = [];
+  vi.stubGlobal("fetch", vi.fn(async (_, init) => {
+    const { content } = JSON.parse(init.body).messages[1];
+    if (content.some(item => item.type === "video_url"))
+      return Response.json({ error: { message: "video unsupported" } }, { status: 400 });
+    const times = frameTimes(init);
+    inFlight++;
+    peak = Math.max(peak, inFlight);
+    try {
+      // 后面的批次故意更快返回，验证输出仍按时间排序、进度单调递增
+      await new Promise(resolve => setTimeout(resolve, times[0] === 0 ? 35 : 5));
+      if (!rateLimited && times[0] === 6000) {
+        rateLimited = true;
+        return Response.json({ error: { message: "rate limit" } }, { status: 429 });
+      }
+      return frameAnswer(init, timeMs => `并发 ${timeMs}`);
+    } finally {
+      inFlight--;
+      const match = /正在识别画面 (\d+)\/18/.exec(service.jobs.get("123")?.view.message ?? "");
+      if (match) seenCompleted.push(Number(match[1]));
+    }
+  }));
+  const { job, results } = await run(service, input("script"));
+  expect(job.status).toBe("completed");
+  expect(peak).toBeGreaterThan(1);
+  expect(peak).toBeLessThanOrEqual(3);
+  for (let i = 1; i < seenCompleted.length; i++) expect(seenCompleted[i]).toBeGreaterThanOrEqual(seenCompleted[i - 1]);
+  const script = results.find(r => r.kind === "script");
+  expect(script.entries.map(e => e.startMs)).toEqual(frames);
+  expect(script.entries[0].text).toContain("并发 0");
+  expect(script.entries[17].text).toContain("并发 17000");
+});
+
+it("serializes retries and new batches after three simultaneous 429 responses", async () => {
+  const frames = Array.from({ length: 24 }, (_, i) => i * 1000);
+  const backoffMs = 20;
+  const { service } = await setup(false, frames, { rateLimitDelayMs: backoffMs });
+  const firstWave = Promise.withResolvers();
+  const starts = [];
+  let active = 0, peakAfter429 = 0;
+  let waveTime, retryTime;
+  vi.stubGlobal("fetch", async (_, init) => {
+    const { content } = JSON.parse(init.body).messages[1];
+    if (content.some(item => item.type === "video_url")) return answer({ shots: [] });
+    const times = frameTimes(init);
+    starts.push(times[0]);
+    if (starts.length <= 3) {
+      if (starts.length === 3) {
+        waveTime = Date.now();
+        firstWave.resolve();
+      }
+      await firstWave.promise;
+      return new Response(null, { status: 429 });
+    }
+    retryTime ??= Date.now();
+    peakAfter429 = Math.max(peakAfter429, ++active);
+    await new Promise(resolve => setTimeout(resolve, 15));
+    active--;
+    return frameAnswer(init, timeMs => `画面 ${timeMs}`);
+  });
+  const { job, results } = await run(service, input("script"));
+  expect(job.status).toBe("completed");
+  expect(peakAfter429).toBe(1);
+  expect(retryTime - waveTime).toBeGreaterThanOrEqual(backoffMs);
+  expect(starts.slice(0, 3).sort((a, b) => a - b)).toEqual([0, 6000, 12000]);
+  expect(starts.slice(3).sort((a, b) => a - b)).toEqual([0, 6000, 12000, 18000]);
+  expect(results.find(r => r.kind === "script").entries.map(entry => entry.startMs)).toEqual(frames);
+});
+
+it("cancels all three in-flight frame requests before returning", async () => {
+  const frames = Array.from({ length: 24 }, (_, i) => i * 1000);
+  const { service: cancelling } = await setup(false, frames);
+  let started = 0, aborted = 0, settled = 0;
+  vi.stubGlobal("fetch", vi.fn((_, init) => {
+    const { content } = JSON.parse(init.body).messages[1];
+    if (content.some(item => item.type === "video_url"))
+      return Promise.resolve(Response.json({ error: { message: "video unsupported" } }, { status: 400 }));
+    return new Promise((_, reject) => {
+      started++;
+      init.signal.addEventListener("abort", () => { aborted++; reject(init.signal.reason); }, { once: true });
+    }).finally(async () => {
+      await new Promise(resolve => setTimeout(resolve, 5));
+      settled++;
+    });
+  }));
+  await cancelling.start("999", input("script"));
+  await vi.waitFor(() => expect(started).toBe(3));
+  const cancelled = await cancelling.cancel("999");
+  expect(cancelled.job.status).toBe("cancelled");
+  expect(aborted).toBe(3);
+  expect(settled).toBe(3);
+  expect(started).toBe(3);
+  expect(cancelled.results.map(result => result.kind)).toEqual(["transcript"]);
 });
