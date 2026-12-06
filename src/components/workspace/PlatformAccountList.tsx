@@ -5,12 +5,12 @@ import type { ExploreConnection } from "../../services/explorer";
 import { accountChoiceLabel, accountLabel, platformLabels, withPlatform, workspacePlatforms, workspaceRequest, type LoginPlatform, type WorkspacePlatform, type PlatformAccount, type PlatformDirectory } from "../../services/contentWorkspace";
 import { workspacePacks } from "../../platforms/workspacePacks";
 import { findTwinAccount, formatAccountAddedDay, type CollectorStatus } from "../../services/localCollector";
-import { canPickLists, canStopCollect, COLLECT_LISTS, collectKey, readPlatformRecords, type CollectPlatform, type CollectState, type PlatformRecords } from "../../services/platformCollect";
+import { COLLECT_LISTS, collectKey, readPlatformRecords, type CollectPlatform, type CollectPrefs, type CollectState, type PlatformRecords } from "../../services/platformCollect";
 import { useContextMenu, type MenuEntry } from "./ContextMenu";
 import { contentStyles as style, SearchField } from "./ContentWorkspaceControls";
 import { ErrorLine, kit, Loading, SmallButton, Tabs } from "./CreatorKit";
 import { ease } from "./motion";
-import { douyinAccountLoginState, formatDate } from "./setupModel";
+import { douyinAccountLoginState, formatDate, platformReadActions, type ReadCommand } from "./setupModel";
 import { workspaceColors as color, workspaceFonts as font } from "./workspaceTheme";
 
 const base = "/v1/platform-accounts";
@@ -87,8 +87,13 @@ export interface SetupPlatforms {
   onLogin: (platform: LoginPlatform | null) => void;
   /** B 站、快手、小黑盒的采集状态，键见 collectKey */
   collecting: Readonly<Record<string, CollectState>>;
-  onCollect: (platform: CollectPlatform, lists?: readonly string[]) => void;
+  /** 手动采集，先问一声 */
+  onCollect: (platform: CollectPlatform, full: boolean) => void;
   onStopCollect: (platform: CollectPlatform) => void;
+  /** 刚登录好：接着采一次 */
+  onLoggedIn: (platform: CollectPlatform) => void;
+  prefs: Readonly<Record<CollectPlatform, CollectPrefs>>;
+  onChangePrefs: (platform: CollectPlatform, change: Partial<CollectPrefs>) => void;
 }
 
 /** 这个平台正在用的账号 */
@@ -119,7 +124,6 @@ function usePlatformRecords({ connection, directory }: SetupPlatforms, platform:
 /** 选中的不是抖音时，采集控制和记录那两块要显示什么；选的是抖音就是 null，照旧用抖音那一套 */
 export function usePlatformCollect(platforms: SetupPlatforms) {
   const platform = platforms.selected === "douyin" ? null : platforms.selected;
-  const [lists, setLists] = useState<Partial<Record<CollectPlatform, string[]>>>({});
   const state = platform ? collectStateOf(platforms, platform) : undefined;
   const busy = Boolean(state?.busy);
   const stored = usePlatformRecords(platforms, platform, busy);
@@ -128,25 +132,28 @@ export function usePlatformCollect(platforms: SetupPlatforms) {
   const account = activeAccount(platforms.directory, platform);
   const loggedIn = Boolean(account?.loggedIn);
   const options = COLLECT_LISTS[platform];
-  const picked = lists[platform] ?? options.map(option => option.id);
+  const { lists, auto } = platforms.prefs[platform];
   const names = options.map(option => option.label).join("、");
   return {
-    platform, label, loggedIn, options, picked, busy, stored,
+    platform, label, loggedIn, options, busy, stored,
     name: loggedIn ? accountLabel(account!) : "未登录",
-    /** 小黑盒两类一起读，不能挑 */
-    pickable: canPickLists(platform),
+    picked: lists,
     toggle: (id: string) => {
       // 按原来的顺序留着，至少留一类
-      const next = options.map(option => option.id).filter(item => (item === id) !== picked.includes(item));
-      if (next.length) setLists(current => ({ ...current, [platform]: next }));
+      const next = options.map(option => option.id).filter(item => (item === id) !== lists.includes(item));
+      if (next.length) platforms.onChangePrefs(platform, { lists: next });
     },
     counts: options.map(option => ({ label: option.label, value: stored?.records[option.record].length ?? 0 })),
-    action: !loggedIn ? { label: withPlatform("登录", platform), icon: "login" as const, busy: false, disabled: platforms.disabled || !platforms.connection, onPress: () => platforms.onLogin(platform) }
-      : busy ? { label: canStopCollect(platform) ? "停止采集" : "正在采集…", icon: "pause" as const, busy: !canStopCollect(platform), disabled: !canStopCollect(platform), onPress: () => platforms.onStopCollect(platform) }
-        : { label: "开始采集", icon: "play" as const, busy: false, disabled: platforms.disabled, onPress: () => platforms.onCollect(platform, picked) },
+    actions: platformReadActions({ busy, full: Boolean(state?.full), stopping: Boolean(state?.stopping), disabled: platforms.disabled || !platforms.connection }),
+    run: (command: ReadCommand) => {
+      if (command === "stop-sync") platforms.onStopCollect(platform);
+      else if (!loggedIn) platforms.onLogin(platform);
+      else platforms.onCollect(platform, command === "start-full");
+    },
+    auto: { on: auto && loggedIn, disabled: !loggedIn, state: !loggedIn ? "未登录" : auto ? "已开启" : "已暂停", toggle: () => platforms.onChangePrefs(platform, { auto: !auto }) },
     failed: Boolean(state?.failed) && !busy,
-    hint: state?.note || stored?.error || (!loggedIn ? `登录后采集${names}，记录只存在这台电脑上。`
-      : `${account!.lastSyncedAt ? `${formatDate(account!.lastSyncedAt)} 采集过` : "还没采集过"}。采集到的${names}会进内容库和专题。`),
+    hint: state?.note || stored?.error || (!loggedIn ? `${account?.lastSyncedAt ? "登录失效或已退出，重新登录后" : "登录后"}才能采集${names}，记录只存在这台电脑上。`
+      : `${account!.lastSyncedAt ? `${formatDate(account!.lastSyncedAt)} 采集过` : "还没采集过"}。${platform === "kuaishou" ? "快手网页版没有观看历史，只能采集喜欢和收藏。" : `采集到的${names}会进内容库和专题。`}`),
   };
 }
 
@@ -192,7 +199,7 @@ export function PlatformAccountList({ platforms, douyinStatus, extra, compact }:
     if (!active) return { name, loggedIn, note: [added && `${added}添加`, loggedIn ? "已登录" : "未登录"].filter(Boolean).join(" · ") };
     const collect = collectStateOf(platforms, platform);
     return { name: loggedIn ? name : account?.note || "未登录", loggedIn, busy: collect?.busy,
-      note: collect?.busy ? collect.note || "正在采集…" : !loggedIn ? "扫码后才能采集" : account?.lastSyncedAt ? `${formatDate(account.lastSyncedAt)} 采集过` : "已登录，还没采集过" };
+      note: collect?.busy ? collect.note || "正在采集…" : !loggedIn ? account?.lastSyncedAt ? "登录失效或已退出" : "扫码后才能采集" : account?.lastSyncedAt ? `${formatDate(account.lastSyncedAt)} 采集过` : "已登录，还没采集过" };
   };
   const twinNote = ({ platform, account }: Row) => {
     const accounts = directory[platform]?.accounts ?? [];

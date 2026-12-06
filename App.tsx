@@ -128,12 +128,12 @@ import { KnowledgeWorkspace } from "./src/components/workspace/KnowledgeWorkspac
 import { workspacePacks, useWorkspacePack } from "./src/platforms/workspacePacks";
 import { PlatformFeedWorkspace } from "./src/components/workspace/PlatformFeedWorkspace";
 import { createDouyinFeed } from "./src/services/douyinFeed";
-import { collectKey, collectPlatform, COLLECT_LISTS, stopCollect, type CollectPlatform, type CollectState } from "./src/services/platformCollect";
+import { collectKey, collectPlatform, COLLECT_LISTS, COLLECT_PLATFORMS, loadCollectPrefs, saveCollectPrefs, shouldAutoCollect, stopCollect, type CollectPlatform, type CollectState } from "./src/services/platformCollect";
 import { CatalogWorkspace } from "./src/components/workspace/CatalogWorkspace";
 import { activeAccount, PlatformSwitcher, accountPath, type SetupPlatforms } from "./src/components/workspace/PlatformAccountList";
 import { LoginGate, useWorkspaceRead } from "./src/components/workspace/ContentWorkspaceControls";
 import { isBilibiliSpace, isDouyinSpace, isKuaishouSpace } from "./src/components/workspace/LegacyContentWorkspace";
-import { libraryPlatforms, platformLabels, type AccountGroup, type LoginPlatform, type PlatformDirectory, type WorkspacePlatform, workspaceRequest } from "./src/services/contentWorkspace";
+import { libraryPlatforms, platformLabels, withPlatform, type AccountGroup, type LoginPlatform, type PlatformDirectory, type WorkspacePlatform, workspaceRequest } from "./src/services/contentWorkspace";
 import { clearCreatorCache, Empty, ErrorLine, Loading, SmallButton } from "./src/components/workspace/CreatorKit";
 // @ts-expect-error react-native-web 没给内部模块出类型
 import VirtualizedList from "react-native-web/dist/vendor/react-native/VirtualizedList";
@@ -340,8 +340,10 @@ function AppContent() {
   const [setupPlatform, setSetupPlatform] = useState<LoginPlatform>("douyin");
   const [loginTarget, setLoginTarget] = useState<LoginPlatform | null>(null);
   const [collecting, setCollecting] = useState<Record<string, CollectState>>({});
+  const [collectPrefs, setCollectPrefs] = useState(() => loadCollectPrefs());
   const collectInFlightRef = useRef(new Set<string>());
-  const platformAutoSyncedRef = useRef<Set<string>>(new Set());
+  const collectTriedRef = useRef(new Map<string, number>());
+  const autoCollectRef = useRef<() => void>(() => undefined);
   const [platformSelection, setPlatformSelection] = useState<{ platform: "bilibili" | "kuaishou"; connection: typeof workspaceConnection; previousId: string | null; group: AccountGroup }>();
   const [biliAuthorTarget, setBiliAuthorTarget] = useState<string | null>(null);
   const [ksAuthorTarget, setKsAuthorTarget] = useState<string | null>(null);
@@ -983,7 +985,10 @@ function AppContent() {
     void beginSync(collectorUrl, token, true, { timer: options.timer === true });
   }
 
-  autoSyncTriggerRef.current = triggerAutoSync;
+  autoSyncTriggerRef.current = (options) => {
+    triggerAutoSync(options);
+    autoCollectRef.current();
+  };
 
   // 聊天这条线自己的忙：正在起停、正在整理历史，或者可见浏览器被别的任务占着
   const chatControlBusy = chatBusy
@@ -2010,38 +2015,59 @@ function AppContent() {
   const browserConnection = collectorToken && !isDesktopApp() ? { baseUrl: collectorUrl, token: collectorToken, status: collectorStatus,
     onBusyChange: setSwitchingAccount, onChange: adoptBrowserLogin } : undefined;
   // B 站、快手、小黑盒各采各的；抖音的读取不再顺带它们
-  const collect = useCallback(async (platform: CollectPlatform, lists?: readonly string[]) => {
+  const collect = useCallback(async (platform: CollectPlatform, full = false) => {
     if (!workspaceConnection) return;
     const accountId = activeAccount(directory, platform)?.id ?? "default";
     const key = collectKey(platform, accountId);
     if (collectInFlightRef.current.has(key)) return;
     collectInFlightRef.current.add(key);
-    const report = (state: CollectState) => setCollecting((current) => ({ ...current, [key]: state }));
-    report({ busy: true, note: null });
+    collectTriedRef.current.set(key, Date.now());
+    // 点过「停止读取」后进度还会再来一两次，别把「正在停」冲掉
+    const progress = (note: string | null, running: boolean) => setCollecting((current) => ({ ...current, [key]: { busy: true, full: running, stopping: current[key]?.busy === true && current[key].stopping === true, note } }));
+    progress(null, full);
     try {
-      const note = await collectPlatform(workspaceConnection, platform, accountId, lists ?? COLLECT_LISTS[platform].map((list) => list.id), (progress) => report({ busy: true, note: progress }));
-      report({ busy: false, note });
+      const note = await collectPlatform(workspaceConnection, platform, accountId, { lists: collectPrefs[platform].lists, full }, progress);
+      setCollecting((current) => ({ ...current, [key]: { busy: false, full, note } }));
     } catch (error) {
-      report({ busy: false, failed: true, note: error instanceof Error ? error.message : "采集失败，请重试。" });
+      setCollecting((current) => ({ ...current, [key]: { busy: false, full, failed: true, note: error instanceof Error ? error.message : "采集失败，请重试。" } }));
     } finally {
       collectInFlightRef.current.delete(key);
       refreshDirectory();
     }
-  }, [directory, workspaceConnection]);
+  }, [collectPrefs, directory, workspaceConnection]);
 
-  // 已登录但从未采集过的 B 站 / 快手账号，连上采集器后自动补采一次，无需手动再点（小黑盒扫完码自己接着读）
-  useEffect(() => {
-    if (!workspaceConnection || !directory || !autoSyncEnabled) return;
-    for (const plat of ["bilibili", "kuaishou"] as const) {
-      if ((plat === "bilibili" && !biliEnabled) || (plat === "kuaishou" && !kuaishouEnabled)) continue;
-      const active = activeAccount(directory, plat);
-      if (!active?.loggedIn || active.lastSyncedAt) continue;
-      const key = collectKey(plat, active.id);
-      if (platformAutoSyncedRef.current.has(key)) continue;
-      platformAutoSyncedRef.current.add(key);
-      void collect(plat);
+  // 手动采集先问一声，和抖音一样
+  const confirmCollect = (platform: CollectPlatform, full: boolean) => {
+    if (syncConfirmationOpenRef.current) return;
+    syncConfirmationOpenRef.current = true;
+    const names = COLLECT_LISTS[platform].filter((list) => collectPrefs[platform].lists.includes(list.id)).map((list) => list.label).join("和");
+    confirmAlert(
+      full ? "开始读取全部可见记录" : "增量读取",
+      full ? `${withPlatform("从头读取", platform, "的")}${names}，读到底为止，在平台上取消了的收藏和喜欢也会跟着消失。`
+        : `${withPlatform("这次读", platform, "的")}${names}。没完整读过的分类会读取全部可见记录；读过的只读到本地已有的记录为止。`,
+      full ? "开始" : "读取新记录",
+      (confirmed) => {
+        syncConfirmationOpenRef.current = false;
+        if (confirmed) void collect(platform, full);
+      },
+    );
+  };
+
+  // 自动补读：和抖音同样的时机（连上采集器、回到前台、托盘定时），各平台看各自的开关
+  autoCollectRef.current = () => {
+    if (!workspaceConnection || !directory || switchingAccount || platformSwitching) return;
+    for (const platform of COLLECT_PLATFORMS) {
+      if (!setupPlatforms.available.includes(platform)) continue;
+      // 正在这个平台的页面上看东西就不自己开读取，同一个账号的操作要排队
+      if (!pageHidden() && (space === platform || (space === null && dashboardView === "allFeed" && activeView !== "sources"))) continue;
+      const account = activeAccount(directory, platform);
+      const key = collectKey(platform, account?.id);
+      if (shouldAutoCollect({ platform, auto: collectPrefs[platform].auto, loggedIn: Boolean(account?.loggedIn), busy: collectInFlightRef.current.has(key),
+        lastSyncedAt: account?.lastSyncedAt ?? null, lastTriedAt: collectTriedRef.current.get(key) ?? null })) void collect(platform);
     }
-  }, [autoSyncEnabled, biliEnabled, collect, directory, kuaishouEnabled, workspaceConnection]);
+  };
+  const autoCollectKey = COLLECT_PLATFORMS.map((platform) => collectPrefs[platform].auto).join();
+  useEffect(() => { autoCollectRef.current(); }, [autoCollectKey, directory, workspaceConnection]);
 
   useEffect(refreshDirectory, [collectorAccounts, space, activeView === "sources"]);
   const chooseAccount = async (p: WorkspacePlatform, id: string) => {
@@ -2087,10 +2113,22 @@ function AppContent() {
     loginTarget: loginTarget && availablePlatforms.includes(loginTarget) ? loginTarget : null,
     onLogin: (platform) => { if (platform) setSetupPlatform(platform); setLoginTarget(platform); },
     collecting,
-    onCollect: (platform, lists) => void collect(platform, lists),
+    onCollect: confirmCollect,
     onStopCollect: (platform) => {
-      if (workspaceConnection) void stopCollect(workspaceConnection, platform, activeAccount(directory, platform)?.id ?? "default").catch((e: Error) => showAlert("没能停下采集", e.message));
+      if (!workspaceConnection) return;
+      const accountId = activeAccount(directory, platform)?.id ?? "default";
+      const key = collectKey(platform, accountId);
+      const stopping = (value: boolean) => setCollecting((current) => (current[key]?.busy ? { ...current, [key]: { ...current[key], stopping: value } } : current));
+      stopping(true);
+      void stopCollect(workspaceConnection, platform, accountId).catch((e: Error) => { stopping(false); showAlert("没能停下采集", e.message); });
     },
+    onLoggedIn: (platform) => void collect(platform),
+    prefs: collectPrefs,
+    onChangePrefs: (platform, change) => setCollectPrefs((current) => {
+      const next = { ...current, [platform]: { ...current[platform], ...change } };
+      saveCollectPrefs(next);
+      return next;
+    }),
   };
   // web 上「账号与采集」是工作台外壳里的一页，侧栏一直在；native 还是整屏
   const setupPage = activeView === "sources" ? (

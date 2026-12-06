@@ -55,6 +55,16 @@ function fakeContext({ fail = false, mid = 123, loggedIn = true, favoritePageOne
   return { pages: () => [page], newPage: async () => page, close: async () => {} };
 }
 
+/** 把按网址回 { status, body } 的假页面当接口会话用 */
+const apiOf = context => ({
+  request: { fetch: async url => {
+    const { status, body } = await context.pages()[0].evaluate(null, url);
+    return { status: () => status, text: async () => JSON.stringify(body), dispose: async () => {} };
+  } },
+  cookies: async () => [],
+  close: async () => {},
+});
+
 async function waitForJob(service, accountId, id) {
   for (let index = 0; index < 100; index += 1) {
     const status = await service.status(accountId);
@@ -69,7 +79,7 @@ describe("bilibili sync safety", () => {
     const directory = await mkdtemp(path.join(tmpdir(), "bilibili-sync-"));
     let context = fakeContext();
     try {
-      const service = createBilibili({ dataDirectory: directory, openContext: async () => context });
+      const service = createBilibili({ dataDirectory: directory, openApi: async () => apiOf(context), requestDelayMs: 0, retryBaseDelayMs: 0 });
       const first = service.startSync("default", { expectedMid: "123" });
       const done = await waitForJob(service, "default", first.id);
       expect(done.job.state).toBe("done");
@@ -83,7 +93,7 @@ describe("bilibili sync safety", () => {
       context = fakeContext({ fail: true });
       const failed = service.startSync("default", { expectedMid: "123" });
       const failedStatus = await waitForJob(service, "default", failed.id);
-      expect(failedStatus.job.error).toBe("bilibili_failed");
+      expect(failedStatus.job.error).toBe("bilibili_upstream_failed");
       expect((await service.status("default")).snapshot.items.map(item => item.key)).toEqual(cachedKeys);
 
       context = fakeContext({ mid: 456 });
@@ -99,7 +109,7 @@ describe("bilibili sync safety", () => {
     let context = fakeContext();
     const identities = [];
     try {
-      const service = createBilibili({ dataDirectory: directory, openContext: async () => context, onAccountIdentity: value => identities.push(value) });
+      const service = createBilibili({ dataDirectory: directory, openApi: async () => apiOf(context), requestDelayMs: 0, retryBaseDelayMs: 0, onAccountIdentity: value => identities.push(value) });
       const initial = service.startSync("default", { expectedMid: "123" });
       const seeded = await waitForJob(service, "default", initial.id);
       const before = seeded.snapshot;
@@ -132,7 +142,7 @@ describe("bilibili sync safety", () => {
       return { status: 200, body: { code: 0, data: [] } };
     } }], close: async () => {} };
     try {
-      const service = createBilibili({ dataDirectory: directory, openContext: async () => context });
+      const service = createBilibili({ dataDirectory: directory, openApi: async () => apiOf(context), requestDelayMs: 0, retryBaseDelayMs: 0 });
       const job = service.startSync("default", { lists: ["history"] });
       await started;
       await expect(service.logout("default")).rejects.toMatchObject({ code: "bilibili_busy" });
@@ -154,7 +164,7 @@ describe("bilibili sync safety", () => {
       return { status: 200, body: { code: 0, data: [] } };
     } }], close: async () => {} };
     try {
-      const service = createBilibili({ dataDirectory: directory, openContext: async () => context });
+      const service = createBilibili({ dataDirectory: directory, openApi: async () => apiOf(context), requestDelayMs: 0, retryBaseDelayMs: 0 });
       const job = service.startSync("default", { lists: ["history"] });
       await started;
       const closing = service.close();
@@ -168,7 +178,7 @@ describe("bilibili sync safety", () => {
     const directory = await mkdtemp(path.join(tmpdir(), "bilibili-replace-"));
     let context = fakeContext();
     try {
-      const service = createBilibili({ dataDirectory: directory, openContext: async () => context });
+      const service = createBilibili({ dataDirectory: directory, openApi: async () => apiOf(context), requestDelayMs: 0, retryBaseDelayMs: 0 });
       const initial = service.startSync("default");
       const first = await waitForJob(service, "default", initial.id);
       expect(first.job.state).toBe("done");
@@ -195,6 +205,53 @@ describe("bilibili sync safety", () => {
       const failed = await waitForJob(service, "default", repeated.id);
       expect(failed.job.error).toBe("bilibili_pagination_incomplete");
       expect((await service.status("default")).snapshot.items.map(item => item.key)).toEqual(cachedKeys);
+    } finally { await rm(directory, { recursive: true, force: true }); }
+  });
+
+  it("增量碰到没变的整页就停、只并不删；停下时读到的先存，下次从头翻到底", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "bilibili-incremental-"));
+    const row = (n, viewAt) => ({ bvid: `BV1${String(n).padStart(9, "0")}`, title: `视频${n}`, view_at: viewAt });
+    const all = Array.from({ length: 60 }, (_, index) => row(index + 1, 1_760_000_000 - index));
+    let rows = all;
+    let onHistoryPage = async () => {};
+    let requested = [];
+    const context = { pages: () => [{ goto: async () => {}, evaluate: async (_callback, target) => {
+      if (target.includes("/x/web-interface/nav")) return { status: 200, body: { code: 0, data: { isLogin: true, mid: 123, uname: "测试账号" } } };
+      const page = Number(new URL(target).searchParams.get("pn"));
+      requested.push(page);
+      await onHistoryPage(page);
+      return { status: 200, body: { code: 0, data: rows.slice((page - 1) * 20, page * 20) } };
+    } }], close: async () => {} };
+    const ids = (snapshot) => snapshot.items.filter(item => item.sources.includes("history")).map(item => item.bvid);
+    try {
+      const service = createBilibili({ dataDirectory: directory, openApi: async () => apiOf(context), requestDelayMs: 0, retryBaseDelayMs: 0 });
+      const sync = async (full) => {
+        requested = [];
+        const job = service.startSync("default", { lists: ["history"], full });
+        expect(job.full).toBe(full);
+        return waitForJob(service, "default", job.id);
+      };
+      // 还没读过：增量也翻到底
+      expect((await sync(false)).job).toMatchObject({ state: "done", message: "增量读完：观看历史新增 60 条" });
+      // 新看了一条、服务器那边删了最后 20 条：增量只翻到没变的那页，删的不动
+      rows = [row(99, 1_760_000_100), ...all.slice(0, 40)];
+      const next = await sync(false);
+      expect(next.job.message).toBe("增量读完：观看历史新增 1 条");
+      expect(requested).toEqual([1, 2]);
+      expect(ids(next.snapshot)).toHaveLength(61);
+      // 完整读取整份替换
+      expect(ids((await sync(true)).snapshot)).toHaveLength(41);
+      // 读了一页就停下：那一页并进去，旧的都在；缺口要靠下次翻到底补上
+      rows = [...Array.from({ length: 25 }, (_, index) => row(200 + index, 1_760_000_500 - index)), ...all];
+      onHistoryPage = async (page) => { if (page === 2) service.cancel(null, "default"); };
+      const stopped = await sync(false);
+      expect(stopped.job).toMatchObject({ state: "cancelled", message: "已停止，读到的已存好。" });
+      expect(ids(stopped.snapshot).length).toBeGreaterThan(41);
+      expect(stopped.snapshot.complete.history).toBe(false);
+      onHistoryPage = async () => {};
+      const healed = await sync(false);
+      expect(requested).toEqual([1, 2, 3, 4, 5]);
+      expect(healed.snapshot.complete.history).toBe(true);
     } finally { await rm(directory, { recursive: true, force: true }); }
   });
 
@@ -303,7 +360,7 @@ describe("bilibili sync safety", () => {
     try {
       const service = createBilibili({
         dataDirectory: directory,
-        openContext: async () => context,
+        openApi: async () => apiOf(context),
         requestDelayMs: 5,
         retryBaseDelayMs: 5,
       });
@@ -335,7 +392,7 @@ describe("bilibili sync safety", () => {
     try {
       const service = createBilibili({
         dataDirectory: directory,
-        openContext: async () => context,
+        openApi: async () => apiOf(context),
         requestDelayMs: 0,
         retryBaseDelayMs: 5,
         maxRetries: 1,

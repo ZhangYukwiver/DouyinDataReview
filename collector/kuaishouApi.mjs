@@ -161,34 +161,13 @@ query visionProfilePhotoList($pcursor: String, $userId: String, $page: String, $
   }
 }`,
   visionProfileLikePhotoList: `${PHOTO_FRAGMENT}
-query visionProfileLikePhotoList($pcursor: String, $userId: String, $page: String, $webPageArea: String) {
-  visionProfileLikePhotoList(pcursor: $pcursor, userId: $userId, page: $page, webPageArea: $webPageArea) {
+query visionProfileLikePhotoList($pcursor: String, $page: String, $webPageArea: String) {
+  visionProfileLikePhotoList(pcursor: $pcursor, page: $page, webPageArea: $webPageArea) {
     result
     llsid
     webPageArea
     feeds { ...feedContent __typename }
     hostName
-    pcursor
-    __typename
-  }
-}`,
-  visionProfileCollectPhotoList: `${PHOTO_FRAGMENT}
-query visionProfileCollectPhotoList($pcursor: String, $userId: String, $page: String, $webPageArea: String) {
-  visionProfileCollectPhotoList(pcursor: $pcursor, userId: $userId, page: $page, webPageArea: $webPageArea) {
-    result
-    llsid
-    webPageArea
-    feeds { ...feedContent __typename }
-    hostName
-    pcursor
-    __typename
-  }
-}`,
-  visionWatchHistory: `${PHOTO_FRAGMENT}
-query visionWatchHistory($pcursor: String, $page: String) {
-  visionWatchHistory(pcursor: $pcursor, page: $page) {
-    result
-    feeds { ...feedContent __typename }
     pcursor
     __typename
   }
@@ -464,6 +443,8 @@ function validateSession(value) {
     userAgent: validateKuaishouUserAgent(value.userAgent),
     cookies,
     savedAt: value.savedAt ?? null,
+    // 快手那边已经把这次登录作废（采集时回 109）：资料留着，状态算没登录，重新扫码会写一份新的
+    expiredAt: typeof value.expiredAt === "string" ? value.expiredAt : null,
   };
 }
 
@@ -501,7 +482,7 @@ export async function readKuaishouStatus(dataDirectory, { accountDirectory = nul
   try {
     const session = await loadKuaishouSession(dataDirectory, { accountDirectory });
     return {
-      loggedIn: true,
+      loggedIn: !session.expiredAt,
       uid: session.uid,
       eid: session.eid ?? null,
       nickname: session.nickname,

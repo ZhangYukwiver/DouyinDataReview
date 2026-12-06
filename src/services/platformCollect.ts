@@ -4,66 +4,111 @@ import type { LoginPlatform } from "./contentWorkspace";
 import type { ExploreConnection } from "./explorer";
 import type { KuaishouRecordList } from "./kuaishou";
 import { workspacePacks } from "../platforms/workspacePacks";
+import { loadAutoSync } from "./appStyle";
 
-// 抖音的采集（增量、完整、聊天、自动补读）由 App 自己管；这里是另外三个平台：能采哪几类、怎么发起和停下、本机已有哪些记录。
+// 抖音的采集（增量、完整、聊天、自动补读）由 App 自己管；这里是另外三个平台：能采哪几类、增量和完整怎么发起和停下、
+// 自动补读的开关、本机已有哪些记录。
 
 export type CollectPlatform = Exclude<LoginPlatform, "douyin">;
 /** id 是平台接口认的名字，record 是它对应抖音那三类里的哪一类（记录图表共用一套） */
 export interface CollectList { id: string; label: string; record: PersonalRecordType }
+// 快手网页版没有观看历史
 export const COLLECT_LISTS: Record<CollectPlatform, readonly CollectList[]> = {
   bilibili: [{ id: "history", label: "观看历史", record: "watch_history" }, { id: "favorites", label: "收藏夹", record: "favorite_videos" }],
-  kuaishou: [{ id: "history", label: "观看历史", record: "watch_history" }, { id: "likes", label: "喜欢", record: "liked_videos" }, { id: "favorites", label: "收藏", record: "favorite_videos" }],
+  kuaishou: [{ id: "likes", label: "喜欢", record: "liked_videos" }, { id: "favorites", label: "收藏", record: "favorite_videos" }],
   heybox: [{ id: "history", label: "浏览历史", record: "watch_history" }, { id: "favorites", label: "收藏", record: "favorite_videos" }],
 };
-/** 小黑盒一次把两类都读完；快手是一次请求读到底，中途停不下来 */
-export const canPickLists = (platform: CollectPlatform) => platform !== "heybox";
-export const canStopCollect = (platform: CollectPlatform) => platform !== "kuaishou";
+export const COLLECT_PLATFORMS = Object.keys(COLLECT_LISTS) as CollectPlatform[];
 
-export interface CollectState { busy: boolean; note: string | null; failed?: boolean }
+export interface CollectState {
+  busy: boolean;
+  /** 在跑的这一轮是不是完整读取：哪个按钮发起的就由哪个变成停止键 */
+  full: boolean;
+  stopping?: boolean;
+  note: string | null;
+  failed?: boolean;
+}
 /** 一个账号一份采集状态：换号以后不会把上一个号的进度算到它头上。小黑盒同时只有一个号 */
 export const collectKey = (platform: CollectPlatform, accountId: string | null | undefined) =>
   platform === "heybox" ? platform : `${platform}:${accountId ?? "default"}`;
 
-type Job = { state: string; message: string } | null;
+// ---------- 读哪几类、自动补读：各平台各记各的 ----------
+
+export interface CollectPrefs { lists: string[]; auto: boolean }
+const PREFS_KEY = "content-insights.platform-collect";
+
+export function loadCollectPrefs(storage: Pick<Storage, "getItem"> | undefined = globalThis.localStorage): Record<CollectPlatform, CollectPrefs> {
+  let saved: Partial<Record<string, { lists?: unknown; auto?: unknown }>> = {};
+  try { saved = JSON.parse(storage?.getItem(PREFS_KEY) ?? "{}") ?? {}; } catch { /* 读不了就按默认 */ }
+  return Object.fromEntries(COLLECT_PLATFORMS.map((platform) => {
+    const all = COLLECT_LISTS[platform].map((list) => list.id);
+    const own = saved[platform];
+    const lists = Array.isArray(own?.lists) ? all.filter((id) => (own.lists as unknown[]).includes(id)) : [];
+    // 没单独设过就跟着抖音那个开关走
+    return [platform, { lists: lists.length ? lists : all, auto: typeof own?.auto === "boolean" ? own.auto : loadAutoSync(storage as Storage) }];
+  })) as Record<CollectPlatform, CollectPrefs>;
+}
+
+export function saveCollectPrefs(prefs: Record<CollectPlatform, CollectPrefs>, storage: Pick<Storage, "setItem"> | undefined = globalThis.localStorage): void {
+  try { storage?.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch { /* 存不了就只在这次打开时有效 */ }
+}
+
+/** 自动补读至少隔多久：B 站和小黑盒直接请求接口，快手的收藏要在后台开一次浏览器，隔久一点 */
+export const AUTO_COLLECT_GAP_MS: Record<CollectPlatform, number> = { bilibili: 5 * 60_000, heybox: 5 * 60_000, kuaishou: 30 * 60_000 };
+
+/** 这会儿要不要自动补读：开着、登录着、没在采、离上一次（采完或试过）够久 */
+export function shouldAutoCollect({ platform, auto, loggedIn, busy, lastSyncedAt, lastTriedAt, now = Date.now() }: {
+  platform: CollectPlatform; auto: boolean; loggedIn: boolean; busy: boolean; lastSyncedAt: string | null; lastTriedAt: number | null; now?: number;
+}): boolean {
+  if (!auto || !loggedIn || busy) return false;
+  const last = Math.max(lastTriedAt ?? 0, lastSyncedAt ? Date.parse(lastSyncedAt) || 0 : 0);
+  return now - last >= AUTO_COLLECT_GAP_MS[platform];
+}
+
+// ---------- 采集 ----------
+
+type Job = { type?: "login" | "sync"; state: string; message: string; full?: boolean } | null;
 const running = (job: Job) => job !== null && ["starting", "login", "syncing"].includes(job.state);
 const pause = (milliseconds: number) => new Promise<void>((resolve) => { setTimeout(resolve, milliseconds); });
 
 /** 采集一次，做完返回一句话；已经有一轮在跑就跟着它，不另起一轮。失败抛错。 */
-export async function collectPlatform(connection: ExploreConnection, platform: CollectPlatform, accountId: string, lists: readonly string[],
-  onProgress: (message: string) => void, intervalMs = 1_200): Promise<string> {
-  if (platform === "kuaishou") {
-    const { api } = await workspacePacks.kuaishou();
-    const result = await api.syncKuaishou(connection, accountId, { lists: lists as KuaishouRecordList[] });
-    const counts = COLLECT_LISTS.kuaishou.flatMap((list) => (result.lists[list.id] ? [`${list.label} ${result.lists[list.id]!.count}`] : []));
-    return [`已采集 ${counts.join(" · ") || "0 条"}`, ...result.warnings].join("。");
-  }
+export async function collectPlatform(connection: ExploreConnection, platform: CollectPlatform, accountId: string, { lists, full }: { lists: readonly string[]; full: boolean },
+  onProgress: (message: string, full: boolean) => void, intervalMs = 1_200): Promise<string> {
   let read: () => Promise<{ job: Job }>;
   let start: () => Promise<{ job?: Job }>;
   if (platform === "bilibili") {
     const { api } = await workspacePacks.bilibili();
     read = () => api.getBilibiliStatus(connection, accountId);
-    start = () => api.startBilibiliSync(connection, accountId, lists as BilibiliListKey[]);
+    start = () => api.startBilibiliSync(connection, accountId, lists as BilibiliListKey[], full);
+  } else if (platform === "kuaishou") {
+    const { api } = await workspacePacks.kuaishou();
+    read = () => api.getKuaishouSyncJob(connection, accountId);
+    start = () => api.startKuaishouSync(connection, accountId, lists as KuaishouRecordList[], full);
   } else {
     const { api } = await workspacePacks.heybox();
     read = () => api.getHeyboxJob(connection);
-    start = () => api.postHeybox(connection, "sync");
+    start = () => api.postHeybox(connection, "sync", { lists, full });
   }
   let { job } = await read();
+  if (running(job) && job?.type === "login") throw new Error("请等待登录完成后再采集。");
   if (!running(job)) job = (await start()).job ?? null;
   while (running(job)) {
-    onProgress(job!.message);
+    onProgress(job!.message, job!.full ?? full);
     await pause(intervalMs);
     job = (await read()).job;
   }
   if (job?.state === "failed") throw new Error(job.message || "采集失败，请重试。");
-  return job?.state === "cancelled" ? "已停止采集。" : job?.message || "采集完成。";
+  return job?.message || (job?.state === "cancelled" ? "已停止采集。" : "采集完成。");
 }
 
 export async function stopCollect(connection: ExploreConnection, platform: CollectPlatform, accountId: string): Promise<void> {
   if (platform === "bilibili") {
     const { api } = await workspacePacks.bilibili();
     await api.cancelBilibiliJob(connection, accountId);
-  } else if (platform === "heybox") {
+  } else if (platform === "kuaishou") {
+    const { api } = await workspacePacks.kuaishou();
+    await api.cancelKuaishouSync(connection, accountId);
+  } else {
     const { api } = await workspacePacks.heybox();
     await api.postHeybox(connection, "cancel");
   }

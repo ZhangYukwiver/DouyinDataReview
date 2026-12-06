@@ -302,6 +302,7 @@ export async function startCollectorServer({
   usageBrowserDiscovery = discoverUsageBrowser,
   heyboxFetch,
   bilibiliContext,
+  bilibiliApi,
   bilibiliEnabled: allowBilibili = process.env.DY_BILIBILI_ENABLED !== "0",
   kuaishouOptions = {},
   kuaishouEnabled: allowKuaishou = process.env.DY_KUAISHOU_ENABLED !== "0",
@@ -427,7 +428,7 @@ export async function startCollectorServer({
     async prepare(id, load) {
       if (id === "bilibili") {
         const { createBilibiliRoutes } = await load("bilibiliRoutes");
-        return createBilibiliRoutes({ dataDirectory: bilibiliAccountRoot, accountRegistry: bilibiliAccounts, contentLibrary, enabled: true, openContext: bilibiliContext });
+        return createBilibiliRoutes({ dataDirectory: bilibiliAccountRoot, accountRegistry: bilibiliAccounts, contentLibrary, enabled: true, openContext: bilibiliContext, openApi: bilibiliApi });
       }
       if (id === "kuaishou") {
         const [{ createKuaishouRoutes }, { createKuaishouFeedRoutes }, library] = await Promise.all(
@@ -1073,7 +1074,12 @@ export async function startCollectorServer({
       return;
     }
 
-    const heyboxReply = await heybox?.handle({ method: request.method, pathname: url.pathname, loopback: isLoopbackAddress(request.socket.remoteAddress ?? "") });
+    let heyboxBody;
+    if (heybox && request.method === "POST" && ["/v1/heybox/login", "/v1/heybox/sync"].includes(url.pathname)) {
+      try { heyboxBody = await readJsonBody(request); }
+      catch { sendJson(response, 400, { error: "invalid_request", message: "请求格式无效。" }); return; }
+    }
+    const heyboxReply = await heybox?.handle({ method: request.method, pathname: url.pathname, body: heyboxBody, loopback: isLoopbackAddress(request.socket.remoteAddress ?? "") });
     if (heyboxReply) {
       sendJson(response, heyboxReply.status, heyboxReply.body);
       return;

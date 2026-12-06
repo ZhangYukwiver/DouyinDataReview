@@ -16,6 +16,7 @@ import {
   hourName,
   recordSummary,
   hasAppUpdate,
+  platformReadActions,
   readActions,
   runReadCommand,
   tipNotes,
@@ -361,5 +362,17 @@ describe("diagnosticText", () => {
 
   it("still says something useful before the collector is reachable", () => {
     expect(diagnosticText({ ...base, connected: false, status: null, error: "连不上采集器" })).toContain("采集器：未连接\n页面报错：连不上采集器");
+  });
+});
+
+describe("platformReadActions", () => {
+  const labels = (input: Partial<Parameters<typeof platformReadActions>[0]>) =>
+    platformReadActions({ busy: false, full: false, stopping: false, disabled: false, ...input }).map((item) => [item.label, item.command, item.disabled, item.busy]);
+  it("和抖音同样的两个按钮：谁发起的谁变成停止键，另一个先不能点", () => {
+    expect(labels({})).toEqual([["增量读取", "start-incremental", false, false], ["完整读取", "start-full", false, false]]);
+    expect(labels({ busy: true })).toEqual([["停止读取", "stop-sync", false, false], ["完整读取", "start-full", true, false]]);
+    expect(labels({ busy: true, full: true })).toEqual([["增量读取", "start-incremental", true, false], ["停止读取", "stop-sync", false, false]]);
+    expect(labels({ busy: true, stopping: true })[0]).toEqual(["停止读取", "stop-sync", true, true]);
+    expect(labels({ disabled: true }).every((item) => item[2])).toBe(true);
   });
 });

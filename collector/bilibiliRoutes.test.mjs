@@ -114,15 +114,15 @@ describe("bilibili route adapter", () => {
       if (target.pathname === "/x/player/wbi/playurl") return { data: { durl: [{ url: "https://xy.bilivideo.com/video.mp4" }] } };
       throw new Error(`unexpected ${target.pathname}`);
     });
-    const openContext = vi.fn(async () => context);
-    const routes = createBilibiliRoutes({ dataDirectory: directory, enabled: true, openContext });
+    const openApi = vi.fn(async () => context);
+    const routes = createBilibiliRoutes({ dataDirectory: directory, enabled: true, openApi });
     try {
       expect(await request(routes, "/search", { keyword: "", url: "https://example.com" })).toMatchObject({ status: 400 });
       expect(await request(routes, "/feed", [], {})).toMatchObject({ status: 400 });
       expect(await request(routes, "/feed", {}, { loopback: false })).toMatchObject({ status: 403 });
       expect(await request(routes, "/feed", {}, { accountChanging: true })).toMatchObject({ status: 409 });
       expect(await request(routes, "/interact", { action: "like", bvid: BVID, enabled: true })).toMatchObject({ status: 400 });
-      expect(openContext).not.toHaveBeenCalled();
+      expect(openApi).not.toHaveBeenCalled();
 
       expect(await request(routes, "/search", { keyword: "教程 & 音乐", type: "bili_user", page: 2 })).toEqual({
         status: 200, body: { accountId: "default", data: { result: [] } },
@@ -162,7 +162,7 @@ describe("bilibili route adapter", () => {
       if (target.pathname === "/x/v3/fav/resource/deal") return { data: { success: true } };
       throw new Error(`unexpected ${target.pathname}`);
     });
-    const routes = createBilibiliRoutes({ dataDirectory: directory, enabled: true, accountRegistry: registry, openContext: async () => context });
+    const routes = createBilibiliRoutes({ dataDirectory: directory, enabled: true, accountRegistry: registry, openApi: async () => context });
     const body = { accountId: "default", action: "comment", bvid: BVID, root: "111", text: "测试评论" };
     try {
       expect(await request(routes, "/interact", body)).toMatchObject({ status: 409, body: { error: "bilibili_account_mismatch" } });
@@ -220,7 +220,7 @@ describe("bilibili route adapter", () => {
       if (target.pathname === "/x/player/wbi/v2") return { data: { subtitle: { subtitles: [{ lan: "zh-CN", subtitle_url: subtitleUrl }] } } };
       throw new Error(`unexpected ${target.pathname}`);
     });
-    const routes = createBilibiliRoutes({ dataDirectory: directory, enabled: true, openContext: async () => context });
+    const routes = createBilibiliRoutes({ dataDirectory: directory, enabled: true, openApi: async () => context });
     vi.stubGlobal("fetch", cdnFetch);
     try {
       const body = { bvid: BVID, cid: "678", language: "zh-CN" };
@@ -242,15 +242,15 @@ describe("bilibili route adapter", () => {
     const firstRead = Promise.withResolvers();
     const releaseFirst = Promise.withResolvers();
     const otherId = "abcdef123456";
-    const openContext = vi.fn(async profile => protocolContext(async target => {
+    const openApi = vi.fn(async accountDirectory => protocolContext(async target => {
       if (target.pathname === "/x/web-interface/nav") return { data: nav };
       if (target.pathname !== "/x/space/like/video") throw new Error(`unexpected ${target.pathname}`);
-      if (path.basename(path.dirname(profile)) === otherId) return { data: [] };
+      if (path.basename(accountDirectory) === otherId) return { data: [] };
       firstRead.resolve();
       await releaseFirst.promise;
       return { status: 412, body: "" };
     }));
-    const routes = createBilibiliRoutes({ dataDirectory: directory, enabled: true, openContext });
+    const routes = createBilibiliRoutes({ dataDirectory: directory, enabled: true, openApi });
     try {
       const first = request(routes, "/likes/recent", { accountId: "default" });
       await firstRead.promise;
@@ -258,7 +258,7 @@ describe("bilibili route adapter", () => {
       const other = await request(routes, "/likes/recent", { accountId: otherId });
       expect(other).toEqual({ status: 200, body: { accountId: otherId, data: [] } });
       expect(routes.service.busy("default")).toBe(true);
-      expect(openContext).toHaveBeenCalledTimes(2);
+      expect(openApi).toHaveBeenCalledTimes(2);
       releaseFirst.resolve();
       expect(await first).toMatchObject({ status: 429, body: { error: "bilibili_rate_limited" } });
       expect(await second).toMatchObject({ status: 429 });

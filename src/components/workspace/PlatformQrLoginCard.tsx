@@ -112,6 +112,7 @@ const isJobActive = (job: UnifiedQrJob | null) => Boolean(job && (job.state === 
 
 export interface PlatformQrLoginPanelProps {
   platform: CollectPlatform;
+  lists: readonly string[];
   connection: ExploreConnection;
   accountId: string;
   loggedIn?: boolean;
@@ -126,6 +127,7 @@ export interface PlatformQrLoginPanelProps {
  */
 export function PlatformQrLoginPanel({
   platform,
+  lists,
   connection,
   accountId,
   loggedIn = false,
@@ -218,7 +220,7 @@ export function PlatformQrLoginPanel({
       } else if (platform === "heybox") {
         const { api } = await workspacePacks.heybox();
         if (replace) await api.postHeybox(connection, "cancel");
-        const res = await api.postHeybox(connection, "login");
+        const res = await api.postHeybox(connection, "login", { lists, full: false });
         if (!mountedRef.current) return;
         ownJobRef.current = true;
         setJob(normalizeHeyboxJob(res.job, api.qrDataUrl));
@@ -239,7 +241,7 @@ export function PlatformQrLoginPanel({
     } finally {
       if (mountedRef.current) setStarting(false);
     }
-  }, [accountId, connection, platform, remoteLoggedIn]);
+  }, [accountId, connection, platform, lists, remoteLoggedIn]);
 
   const cancelLogin = useCallback(async () => {
     const current = activeJobRef.current;
