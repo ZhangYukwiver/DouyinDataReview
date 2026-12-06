@@ -495,7 +495,7 @@ function hashtags(text: string | null | undefined): string[] {
 const termsCache = new WeakMap<PersonalVideoRecord, string[]>();
 
 /** Explicit topic tags only: segmenting a title would cut game and product names in half. */
-function termsOf(record: PersonalVideoRecord): string[] {
+export function termsOf(record: PersonalVideoRecord): string[] {
   const cached = termsCache.get(record);
   if (cached) return cached;
   const terms: string[] = [];
@@ -612,7 +612,8 @@ function shares<T>(items: T[], buckets: Array<[string, (value: T) => boolean]>):
   return buckets.map(([label, test]) => ({ label, share: items.filter(test).length / items.length }));
 }
 
-function median(values: number[]): number { const sorted = values.slice().sort((a, b) => a - b); return sorted[Math.floor((sorted.length - 1) / 2)] ?? 0; } // ponytail: lower middle, no averaging
-function recordKey(record: PersonalVideoRecord): string { return record.videoId ?? record.url ?? record.id; }
-function validTime(value: string | null | undefined): number | null { if (!value) return null; const time = new Date(value).getTime(); return Number.isFinite(time) ? time : null; }
-function isoDay(time: number): string { const date = new Date(time); return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`; }
+// exported for platformTotals, which cuts the other platforms by the same rules
+export function median(values: number[]): number { const sorted = values.slice().sort((a, b) => a - b); return sorted[Math.floor((sorted.length - 1) / 2)] ?? 0; } // ponytail: lower middle, no averaging
+export function recordKey(record: PersonalVideoRecord): string { return record.videoId ?? record.url ?? record.id; }
+export function validTime(value: string | null | undefined): number | null { if (!value) return null; const time = new Date(value).getTime(); return Number.isFinite(time) ? time : null; }
+export function isoDay(time: number): string { const date = new Date(time); return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`; }

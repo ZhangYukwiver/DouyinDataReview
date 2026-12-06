@@ -34,8 +34,14 @@ export interface BilibiliItem {
   durationSeconds: number | null;
   publishedAt: string | null;
   watchedAt: string | null;
+  /** 收藏时间（收藏夹接口的 fav_time）；旧快照没有 */
   favoritedAt?: string | null;
+  /** 看到第几秒；看完的记成时长（B站接口用 -1 表示看完） */
   progress: number | null;
+  /** 分区名（观看历史和视频详情的 tname）；收藏夹接口或旧快照不给 */
+  category?: string | null;
+  /** 观看历史里 B站标的「看完了」；不知道是 null */
+  completed?: boolean | null;
   sources: string[];
   folderIds: string[];
   stats: { playCount: number | null; likeCount: number | null; commentCount: number | null };

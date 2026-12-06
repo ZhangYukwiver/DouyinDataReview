@@ -250,3 +250,30 @@ export function buildStoryEntryUrl(
 export function buildPosterStoryUrl(options: StoryEntryOptions = {}): string {
   return `${process.env.EXPO_BASE_URL ?? ""}/story/story-poster.html${options.motion === "full" ? "?motion=full" : ""}`;
 }
+
+export interface AllPageOptions {
+  /** 打开时工作台的隐私开关；之后的变化走 postMessage（all:privacy），不改地址 */
+  privacy?: boolean;
+  /** 回来时跳过开场 */
+  again?: boolean;
+  /** 页面自己也认 prefers-reduced-motion；这里只给强制关动效用 */
+  motion?: "reduce";
+}
+
+function allPageUrl(page: string, params: URLSearchParams, options: AllPageOptions): string {
+  if (options.privacy) params.set("privacy", "1");
+  if (options.again) params.set("again", "1");
+  if (options.motion === "reduce") params.set("motion", "reduce");
+  const query = params.toString();
+  return `${process.env.EXPO_BASE_URL ?? ""}/story/${page}${query ? `?${query}` : ""}`;
+}
+
+// 报告 › 全部：多平台合计的一屏仪表台，嵌在报告页内容区（同源 iframe），数据从 localStorage 的 content-insights.all 读
+export function buildAllBoardUrl(options: AllPageOptions = {}): string {
+  return allPageUrl("story-all-board.html", new URLSearchParams({ embed: "1" }), options);
+}
+
+// 多平台的年度回顾（画布）：和内容年志一样全屏盖在工作台上
+export function buildAllRecapUrl(options: AllPageOptions = {}): string {
+  return allPageUrl("story-all-canvas.html", new URLSearchParams(), options);
+}
