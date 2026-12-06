@@ -20,6 +20,76 @@ describe("bilibili normalization", () => {
     expect(normalizeFolder({ id: 123, title: "教程", media_count: 4 })).toEqual({ id: "123", title: "教程", mediaCount: 4, isDefault: false });
   });
 
+  // /x/v3/fav/folder/created/list-all 不带 rid 的一项：fav_state 恒为 0、没有 type，默认收藏夹只能从 attr 认
+  it("tells the default folder by attr, the way list-all reports it", () => {
+    const folder = (attr, extra = {}) => normalizeFolder({ id: 1052622027, fid: 10526220, mid: 27, attr, title: "收藏", fav_state: 0, media_count: 5, ...extra });
+    // 公开、私密的默认收藏夹
+    expect([0, 1].map((attr) => folder(attr).isDefault)).toEqual([true, true]);
+    expect([2, 3, 22, 23].map((attr) => folder(attr).isDefault)).toEqual([false, false, false, false]);
+    // 有 attr 就只认 attr：带上 rid 时的 fav_state、偶尔出现的 type 都不算
+    expect(folder(22, { fav_state: 1, type: 0 }).isDefault).toBe(false);
+    // 整理过的再整理一遍，标记不丢
+    expect(normalizeFolder(folder(0)).isDefault).toBe(true);
+  });
+
+  // 观看历史 /x/v2/history 的一行：owner、stat、pubdate、tname，progress 为 -1 表示看完了
+  const historyRow = {
+    aid: 113400000000001, videos: 1, tid: 17, tname: "单机游戏", copyright: 1, pic: "http://i0.hdslb.com/bfs/archive/a1.jpg", title: "某个游戏的实况",
+    pubdate: 1730000000, ctime: 1730000000, desc: "", state: 0, duration: 1234,
+    owner: { mid: 12345, name: "某UP主", face: "http://i0.hdslb.com/bfs/face/f1.jpg" },
+    stat: { aid: 113400000000001, view: 98765, danmaku: 321, reply: 45, favorite: 600, coin: 200, share: 30, now_rank: 0, his_rank: 0, like: 4321, dislike: 0 },
+    dynamic: "", cid: 2222, bvid: "BV1xx411c7mD", progress: -1, view_at: 1731230000, kid: 113400000000001, business: "archive", redirect_link: "",
+  };
+  // 收藏夹 /x/v3/fav/resource/list 的一条 medias：upper、cnt_info、pubtime、fav_time，没有分区也没有点赞数
+  const favoriteRow = {
+    id: 113400000000002, type: 2, title: "收藏的教程", cover: "http://i1.hdslb.com/bfs/archive/b2.jpg", intro: "", page: 1, duration: 600,
+    upper: { mid: 67890, name: "另一个UP", face: "http://i1.hdslb.com/bfs/face/f2.jpg" }, attr: 0,
+    cnt_info: { collect: 1000, play: 50000, danmaku: 300, vt: 0, play_switch: 0, reply: 0, view_text_1: "5万" },
+    link: "bilibili://video/113400000000002", ctime: 1720000000, pubtime: 1720000000, fav_time: 1731300000, bv_id: "BV1yy411c7mE", bvid: "BV1yy411c7mE", season: null,
+  };
+
+  it("reads a watch-history row with its uploader, stats, category and a finished mark", () => {
+    expect(normalizeItem(historyRow, { accountId: "default", source: "history" })).toEqual({
+      platform: "bilibili", accountId: "default", key: "bilibili:BV1xx411c7mD", bvid: "BV1xx411c7mD", aid: "113400000000001", title: "某个游戏的实况",
+      author: "某UP主", authorId: "12345", cover: "https://i0.hdslb.com/bfs/archive/a1.jpg", url: "https://www.bilibili.com/video/BV1xx411c7mD",
+      durationSeconds: 1234, publishedAt: new Date(1730000000 * 1000).toISOString(), watchedAt: new Date(1731230000 * 1000).toISOString(),
+      // -1 = 看完了：记成看完，进度是整段时长
+      progress: 1234, completed: true, favoritedAt: null, category: "单机游戏",
+      sources: ["history"], folderIds: [], stats: { playCount: 98765, likeCount: 4321, commentCount: 45 }, savedAt: null,
+    });
+    const halfway = normalizeItem({ ...historyRow, progress: 300 }, { source: "history" });
+    expect([halfway.progress, halfway.completed]).toEqual([300, false]);
+    // 没有进度的（比如手动保存）既不算看完也不算没看完
+    expect(normalizeItem({ ...historyRow, progress: undefined }, { source: "manual" })).toMatchObject({ progress: null, completed: null });
+  });
+
+  it("reads a favorite row with its uploader, play count, publish and favorite times", () => {
+    expect(normalizeItem(favoriteRow, { accountId: "default", source: "favorite", folderId: "10" })).toEqual({
+      platform: "bilibili", accountId: "default", key: "bilibili:BV1yy411c7mE", bvid: "BV1yy411c7mE", aid: "113400000000002", title: "收藏的教程",
+      author: "另一个UP", authorId: "67890", cover: "https://i1.hdslb.com/bfs/archive/b2.jpg", url: "https://www.bilibili.com/video/BV1yy411c7mE",
+      durationSeconds: 600, publishedAt: new Date(1720000000 * 1000).toISOString(), watchedAt: null, progress: null, completed: null,
+      favoritedAt: new Date(1731300000 * 1000).toISOString(), category: null,
+      sources: ["favorite"], folderIds: ["10"], stats: { playCount: 50000, likeCount: null, commentCount: null }, savedAt: null,
+    });
+    // 收藏夹的计数里要是带了点赞数也认
+    expect(normalizeItem({ ...favoriteRow, cnt_info: { ...favoriteRow.cnt_info, thumb_up: 120 } }, { source: "favorite" }).stats.likeCount).toBe(120);
+  });
+
+  it("keeps the new fields when the same video is merged from both lists and normalized again", () => {
+    const history = normalizeItem({ ...historyRow, bvid: "BV1zz411c7mF" }, { accountId: "default", source: "history" });
+    const favorite = normalizeItem({ ...favoriteRow, bvid: "BV1zz411c7mF", bv_id: "BV1zz411c7mF", duration: 1234 }, { accountId: "default", source: "favorite", folderId: "10" });
+    const [merged] = mergeItems([history, favorite]);
+    expect(merged).toMatchObject({
+      sources: ["history", "favorite"], folderIds: ["10"], author: "另一个UP", category: "单机游戏", completed: true, progress: 1234,
+      watchedAt: history.watchedAt, favoritedAt: favorite.favoritedAt, publishedAt: favorite.publishedAt,
+      // 收藏夹那份没有点赞数：留观看历史带来的，不盖成空
+      stats: { playCount: 50000, likeCount: 4321, commentCount: 45 },
+    });
+    // 快照存盘、下次同步时整份再过一遍 mergeItems：一个字段都不能少
+    expect(mergeItems([merged])).toEqual([merged]);
+    expect(mergeItems(JSON.parse(JSON.stringify([merged])))).toEqual([merged]);
+  });
+
   it("keeps one item per BVID while retaining all folders and sources", () => {
     const first = normalizeItem({ bvid: "BV1ABCDEFGHI", title: "标题", pic: "//cover", author: { name: "作者", mid: 7 }, fav_time: 1_690_000_000 }, { accountId: "default", source: "favorite", folderId: "10" });
     const second = normalizeItem({ bvid: "BV1ABCDEFGHI", title: "更新标题", view_at: 1_700_000_000 }, { accountId: "default", source: "history", folderId: "11" });

@@ -30,7 +30,7 @@ const MAX_REQUEST_RETRIES = 2;
 const SESSION_ORIGINS = [BILIBILI_ORIGIN, API_ORIGIN, "https://api.live.bilibili.com", "https://api.vc.bilibili.com", "https://member.bilibili.com"];
 
 const text = (value, limit = 500) => typeof value === "string" ? value.trim().slice(0, limit) : (typeof value === "number" && Number.isFinite(value) ? String(value).slice(0, limit) : "");
-const number = (value) => Number.isFinite(Number(value)) ? Number(value) : null;
+const number = (value) => value != null && value !== "" && Number.isFinite(Number(value)) ? Number(value) : null;
 const safeId = (value) => text(value, 80).replace(/[^\w:-]/gu, "_");
 
 export function bvidFromUrl(value) {
@@ -66,8 +66,9 @@ export function normalizeFolder(raw) {
   return {
     id,
     title: text(raw.title ?? raw.name, 100) || "未命名收藏夹",
-    mediaCount: Math.max(0, number(raw.media_count ?? raw.count) ?? 0),
-    isDefault: raw.fav_state === 1 || raw.type === 0 || id === "0",
+    mediaCount: Math.max(0, number(raw.media_count ?? raw.count ?? raw.mediaCount) ?? 0),
+    // fav_state 描述某个作品是否在夹中，list-all 的默认夹由 attr 标记。
+    isDefault: typeof raw.attr === "number" ? (raw.attr & 2) === 0 : raw.isDefault === true || raw.type === 0 || id === "0",
   };
 }
 
@@ -87,6 +88,10 @@ export function normalizeItem(raw, { accountId, source = "manual", folderId = nu
   const url = `https://www.bilibili.com/video/${bvid}`;
   const folderIds = Array.isArray(raw.folderIds) ? raw.folderIds.map(String).filter(id => /^\d{1,30}$/u.test(id)) : [];
   if (folderId && /^\d{1,30}$/u.test(String(folderId))) folderIds.push(String(folderId));
+  const durationSeconds = Math.max(0, number(raw.durationSeconds ?? raw.duration ?? raw.duration_seconds) ?? 0) || null;
+  const seconds = number(raw.progress);
+  const progress = seconds === -1 ? durationSeconds : seconds !== null && seconds >= 0 ? seconds : null;
+  const completed = seconds === -1 || raw.completed === true ? true : progress !== null || raw.completed === false ? false : null;
   return {
     platform: "bilibili",
     accountId: safeId(accountId || raw.accountId || "default"),
@@ -98,11 +103,13 @@ export function normalizeItem(raw, { accountId, source = "manual", folderId = nu
     authorId: text(raw.authorId ?? owner.mid ?? raw.author_mid, 40) || null,
     cover: text(raw.pic ?? raw.cover ?? raw.coverUrl, 1000).replace(/^http:\/\//u, "https://").replace(/^\/\//u, "https://") || null,
     url,
-    durationSeconds: Math.max(0, number(raw.durationSeconds ?? raw.duration ?? raw.duration_seconds) ?? 0) || null,
-    publishedAt: raw.pubdate ? isoFromSeconds(raw.pubdate) : text(raw.publishedAt, 40) || null,
+    durationSeconds,
+    publishedAt: isoFromSeconds(raw.pubdate ?? raw.pubtime) ?? (text(raw.publishedAt, 40) || null),
     watchedAt: raw.view_at ? isoFromSeconds(raw.view_at) : text(raw.watchedAt, 40) || null,
     favoritedAt: isoFromSeconds(raw.fav_time) ?? (text(raw.favoritedAt, 40) || null),
-    progress: raw.progress === -1 || raw.progress === null || raw.progress === undefined ? null : Math.max(0, number(raw.progress) ?? 0),
+    progress,
+    completed,
+    category: text(raw.tname ?? raw.tag_name ?? raw.category, 40) || null,
     sources: [...new Set([...(Array.isArray(raw.sources) ? raw.sources : []), sourceOf(source)].filter(Boolean))],
     folderIds: [...new Set(folderIds)],
     stats: {
@@ -434,7 +441,8 @@ async function readHistory(context, account, signal, { known = new Map(), result
     const signature = pageSignature(rows, raw => raw?.history?.bvid ?? raw?.bvid ?? raw?.history?.aid ?? raw?.aid ?? raw?.history?.kid ?? raw?.kid);
     if (!signature || seenPages.has(signature)) throw new BilibiliError("bilibili_pagination_incomplete", "B 站观看历史分页重复，本次没有覆盖本地快照。", 502);
     seenPages.add(signature);
-    const found = rows.map(raw => normalizeItem({ ...raw, ...raw.history }, { accountId: account.accountId, source: "history" })).filter(Boolean);
+    const found = rows.map(raw => normalizeItem(raw?.history ? { ...raw, ...raw.history } : raw,
+      { accountId: account.accountId, source: "history" })).filter(Boolean);
     result.push(...found);
     onProgress();
     if (found.length && found.every(item => known.has(item.bvid) && known.get(item.bvid) === item.watchedAt)) return result;
@@ -478,6 +486,7 @@ function mergeSnapshot(snapshot, account, folders, folderItems, history, { repla
       // stale assignments after an upstream move/removal while retaining a
       // manual/history copy of the same video.
       folderIds: replaceFavorites ? [] : item?.folderIds,
+      favoritedAt: replaceFavorites ? null : item?.favoritedAt,
     };
   }).filter(item => item.sources.length || item.savedAt);
   const items = mergeItems([

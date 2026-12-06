@@ -36,6 +36,8 @@ export interface BilibiliItem {
   watchedAt: string | null;
   favoritedAt?: string | null;
   progress: number | null;
+  completed?: boolean | null;
+  category?: string | null;
   sources: string[];
   folderIds: string[];
   stats: { playCount: number | null; likeCount: number | null; commentCount: number | null };

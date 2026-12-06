@@ -96,7 +96,7 @@ function openStoryWindow(url, appUrl) {
     minWidth: 900,
     minHeight: 640,
     show: false,
-    title: "内容年志",
+    title: "年度报告",
     icon: ICON_PATH,
     webPreferences: {
       session: mainWindow.webContents.session,
