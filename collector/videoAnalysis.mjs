@@ -3,7 +3,7 @@ import { copyFile, link, mkdir, readFile, readdir, rename, rm, stat, writeFile }
 import path from "node:path";
 import { parseAssistantConfig } from "./assistant/chat.mjs";
 import { transcribeAudio } from "./videoAnalysisAsr.mjs";
-import { extractAudio, extractFrameAt, extractFrames, inspectVideo } from "./videoAnalysisMedia.mjs";
+import { extractAudio, extractFrameAt, extractFrames, inspectVideo, MAX_VIDEO_BYTES, visitVideoChunks, VideoAnalysisMediaError } from "./videoAnalysisMedia.mjs";
 import { describeCodexFrames, describeFrames, describeVideo, makeStudyNotes } from "./videoAnalysisModel.mjs";
 import { runtimeLabel } from "./localAi.mjs";
 
@@ -28,7 +28,7 @@ async function atomic(file, produce, signal) {
   const temp = path.join(path.dirname(file), `.${randomUUID()}${path.extname(file)}`);
   try {
     await produce(temp);
-    signal.throwIfAborted();
+    signal?.throwIfAborted();
     await rename(temp, file);
   } finally { await rm(temp, { force: true }).catch(() => {}); }
 }
@@ -87,7 +87,7 @@ function scriptEntries(frames, segments, durationMs) {
 
 export class VideoAnalysis {
   constructor({ directory, download, localAi, validId = /^\d{1,24}$/u,
-    sourceUrl = id => `https://www.douyin.com/video/${id}`, media = { inspectVideo, extractAudio, extractFrames, extractFrameAt }, transcribe = transcribeAudio }) {
+    sourceUrl = id => `https://www.douyin.com/video/${id}`, media = { inspectVideo, extractAudio, extractFrames, extractFrameAt, visitVideoChunks }, transcribe = transcribeAudio }) {
     this.root = path.join(directory, "video-analysis");
     this.download = download;
     this.validId = validId;
@@ -168,7 +168,8 @@ export class VideoAnalysis {
     const job = { controller, view };
     this.jobs.set(videoId, job);
     const signal = controller.signal;
-    const update = (stage, message, patch) => Object.assign(view, { stage, message }, patch);
+    const update = (stage, message, patch) => Object.assign(view, { stage, message }, patch,
+      view.note && patch?.note ? { note: `${view.note}\n${patch.note}` } : {});
     job.done = this.run(videoId, dir, request, signal, update).then(() => {
       Object.assign(view, { status: "completed", stage: "done", message: "解析完成" });
     }, error => {
@@ -263,7 +264,8 @@ export class VideoAnalysis {
     const saved = await readJson(output(request.key));
     // 分镜脚本优先让模型看整段视频：另配了视频模型就用它，没配就试上面的模型（本机 Codex / Claude Code 收不了）；
     // 以前按关键帧拆的不拦着重拆
-    const watch = request.kind === "script" && (request.videoConfig || !request.config.runtime) && !this.blind.has(request.videoId || request.modelId);
+    const videoInput = request.kind === "script" && (request.videoConfig || !request.config.runtime);
+    const watch = videoInput && !this.blind.has(request.videoId || request.modelId);
     // 加配图之前写的笔记没有 figures，同样可以重做一次
     const redo = watch ? saved?.source !== "video" : request.kind === "notes" && saved?.article && saved.figures === undefined;
     if (saved && !redo) return;
@@ -323,6 +325,10 @@ export class VideoAnalysis {
     if (request.kind === "transcript") return;
     const shots = watch ? await this.watch(source, media, request, signal, update) : null;
     if (watch && !shots && saved) return;
+    if (videoInput && !watch) {
+      const note = "已改用关键帧。此前这个模型已明确拒绝视频输入。";
+      update("frames", note, { note });
+    }
     let frames = shots ?? [];
     if (!shots && request.withFrames) frames = await this.describe(dir, source, media, request, signal, update);
     let entries, article;
@@ -365,18 +371,61 @@ export class VideoAnalysis {
     } finally { await rm(file, { force: true }).catch(() => {}); }
   }
 
-  /** 整段视频交给模型拆镜头；收不了（原片太大、接口拒收、答非所问）返回 null，改用关键帧。 */
+  /** 优先直传，只有视频或模型无法完成这条路径时才退回关键帧。 */
   async watch(source, media, request, signal, update) {
-    // ponytail: 接口请求体一般限 64MB，原片超过 45MB 直接走关键帧；自带的 ffmpeg 没编视频的编码器，要压小再发得先加上
-    if ((await stat(source)).size > 45 * 1024 * 1024) return null;
     const config = request.videoConfig ?? request.config;
-    update("video", `正在把整段视频交给 ${config.model} 拆镜头`);
-    try { return await describeVideo({ config, videoPath: source, durationMs: media.durationMs, signal }); }
-    catch (error) {
+    const size = (await stat(source)).size;
+    try {
+      if (size > MAX_VIDEO_BYTES) return await this.watchChunks(source, size, media.durationMs, request, signal, update);
+      update("video", `正在把整段视频交给 ${config.model} 拆镜头`);
+      return await describeVideo({ config, videoPath: source, durationMs: media.durationMs, signal });
+    } catch (error) {
+      signal.throwIfAborted();
       if (error.code === "video_unsupported") this.blind.add(request.videoId || request.modelId);
-      else if (error.code !== "invalid_model_output") throw error;
+      else if (!(error instanceof VideoAnalysisMediaError) && !["invalid_model_output", "video_rejected", "video_too_large"].includes(error.code)) throw error;
+      const reason = error.code === "tool_failed" ? `媒体工具无法无损切出 MP4。${error.message}` : error.message;
+      const note = `已改用关键帧。原因：${reason}`;
+      update("frames", note, { note });
       return null;
     }
+  }
+
+  async watchChunks(source, size, durationMs, request, signal, update) {
+    const config = request.videoConfig ?? request.config;
+    const file = path.join(path.dirname(source), "descriptions", request.videoId || request.modelId, "video-chunks.json");
+    const completed = await readJson(file) ?? [];
+    const resumeMs = completed.at(-1)?.endMs ?? 0;
+    update("video", "正在按原片关键帧无损切分视频");
+    await this.media.visitVideoChunks({ source, size, durationMs, resumeMs, signal }, async part => {
+      const { startMs, endMs } = part;
+      const index = completed.length + 1;
+      const message = `正在把第 ${index}/${index + part.remaining} 段视频交给 ${config.model} 拆镜头（${clock(startMs)}–${clock(endMs)}）`;
+      for (let attempt = 0; ; attempt++) {
+        update("video", attempt ? `${message}，正在重试镜头识别` : message);
+        try {
+          const relative = await describeVideo({ config, videoPath: part.filePath, durationMs: part.durationMs, signal });
+          const shots = relative.map(shot => ({ ...shot, timeMs: Math.max(startMs, shot.timeMs + part.originMs) }))
+            .filter((shot, i, all) => shot.timeMs < endMs && shot.timeMs !== all[i + 1]?.timeMs);
+          if (!shots.length) throw fail("invalid_model_output", "本段没有有效镜头。", 502);
+          completed.push({ startMs, endMs, shots });
+          // 已返回的有效镜头先原子落盘，即使此时点了停止，也能从下一段继续。
+          await save(file, completed);
+          return;
+        } catch (error) {
+          signal.throwIfAborted();
+          if (error.code !== "invalid_model_output") throw error;
+          if (attempt) throw fail("invalid_model_output", `第 ${index} 段重试后仍未取得有效镜头。${error.message}`, 502);
+        }
+      }
+    });
+    const frames = [];
+    for (const { startMs, shots } of completed) {
+      const last = frames.at(-1);
+      // 一段中的重复画面仍可代表不同镜头，只合并接缝两侧相同的画面和屏幕文字。
+      const same = shots[0].timeMs === startMs && last?.scene === shots[0].scene && last.screenText === shots[0].screenText;
+      frames.push(...(same ? shots.slice(1) : shots));
+    }
+    return frames;
   }
 
   async describe(dir, source, media, request, signal, update) {

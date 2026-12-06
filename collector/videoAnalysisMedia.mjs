@@ -1,4 +1,5 @@
-import { mkdir, readdir, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
@@ -8,6 +9,9 @@ const SCENE_THRESHOLD = 0.35;
 const MIN_FRAME_INTERVAL_SECONDS = 0.5;
 const FRAME_BUDGET = 300;
 const MAX_DIAGNOSTIC_BYTES = 1_000_000;
+export const MAX_VIDEO_BYTES = 45 * 1024 * 1024;
+const TARGET_VIDEO_BYTES = 38 * 1024 * 1024;
+const MAX_CHUNK_MS = 120_000;
 
 export class VideoAnalysisMediaError extends Error {
   constructor(code, message, cause) {
@@ -92,13 +96,13 @@ export async function muxVideoTracks(video, audio, output, signal) {
     "-map", "0:v:0", ...(audio ? ["-map", "1:a:0"] : []), "-c", "copy", "-movflags", "+faststart", output], { signal });
 }
 
-export async function inspectVideo(filePath, signal) {
+async function probeVideo(filePath, signal) {
   const inputPath = ensurePath(filePath, "filePath");
   const probe = await resolveTool("ffprobe");
   let result;
   try {
     result = await runTool(probe, [
-      "-v", "error", "-show_entries", "format=duration:stream=codec_type",
+      "-v", "error", "-show_entries", "format=start_time,duration:stream=codec_type,start_time",
       "-of", "json", inputPath,
     ], { signal });
   } catch (error) {
@@ -114,8 +118,111 @@ export async function inspectVideo(filePath, signal) {
   }
   return {
     durationMs: Math.round(durationSeconds * 1000),
+    videoStartMs: Math.round((Number(metadata.streams?.find(stream => stream.codec_type === "video")?.start_time) - Number(metadata.format.start_time)) * 1000),
     hasAudio: Array.isArray(metadata?.streams) && metadata.streams.some((stream) => stream?.codec_type === "audio"),
   };
+}
+
+export async function inspectVideo(filePath, signal) {
+  const { durationMs, hasAudio } = await probeVideo(filePath, signal);
+  return { durationMs, hasAudio };
+}
+
+const cannotSplit = reason => new VideoAnalysisMediaError("video_unsplittable", reason);
+
+// 按参考视频包的序号切；关键帧的 PTS 减去容器起点才是播放器时间，DTS 会因 B 帧提前。
+async function videoKeyframes(source, signal) {
+  const { stdout } = await runTool(await resolveTool("ffprobe"), ["-v", "error", "-select_streams", "v:0",
+    "-show_entries", "packet=pts_time,flags:format=start_time", "-of", "csv=p=1", source], { signal });
+  const keys = [];
+  let frame = 0, origin;
+  for (const line of stdout.split(/\r?\n/u)) {
+    const [kind, seconds, flags] = line.split(",");
+    if (kind === "format") origin = Number(seconds);
+    if (kind !== "packet") continue;
+    if (flags?.includes("K") && !flags.includes("D")) keys.push({ frame, seconds: Number(seconds) });
+    frame++;
+  }
+  if (!Number.isFinite(origin) || keys[0]?.frame !== 0 || !Number.isFinite(keys[0].seconds))
+    throw cannotSplit("无法确认原片的播放起点或首个可独立读取的关键帧。");
+  return keys.map(({ frame, seconds }) => ({ frame, timeMs: Math.round((seconds - origin) * 1000) }));
+}
+
+// 外层清单保留参考流的 PTS；内层 MP4 平移负 DTS，保留关键帧前已经开始的音频。
+async function copySegments(ffmpeg, directory, part, cuts, signal) {
+  const folder = await mkdtemp(join(directory, "cut-"));
+  const list = join(folder, "times.csv");
+  await runTool(ffmpeg, ["-nostdin", "-v", "error", "-copyts", "-start_at_zero", "-i", part.filePath,
+    "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy", "-avoid_negative_ts", "disabled", "-f", "segment",
+    "-reference_stream", "v:0", "-segment_frames", cuts.map(key => key.frame - part.start.frame).join(","),
+    "-segment_format", "mp4", "-segment_format_options", "avoid_negative_ts=make_zero", "-reset_timestamps", "1",
+    "-segment_list_type", "csv", "-segment_list", list, join(folder, "%d.mp4")], { signal });
+  const rows = (await readFile(list, "utf8")).trim().split(/\r?\n/u);
+  const starts = [part.start, ...cuts];
+  if (rows.length !== starts.length) throw cannotSplit("实际切出的 MP4 数量与参考视频关键帧不符。");
+  return starts.map((start, i) => {
+    const actual = part.originMs + Math.round(Number(rows[i].split(",")[1]) * 1000);
+    if (i && !(Math.abs(actual - start.timeMs) <= 1)) throw cannotSplit("分段的实际播放起点与原片关键帧不符。");
+    return { start, end: starts[i + 1] ?? part.end, filePath: join(folder, `${i}.mp4`) };
+  });
+}
+
+/** 串行消费 MP4；调用方可用 video_too_large 要求按当前范围内的关键帧再分。 */
+export async function visitVideoChunks({ source, size, durationMs, resumeMs = 0, signal }, visit) {
+  if (resumeMs === durationMs && durationMs > 0) return;
+  const [first, ...following] = await videoKeyframes(source, signal);
+  const keys = following.filter(key => key.timeMs > 0 && key.timeMs < durationMs);
+  if (resumeMs && !keys.some(key => key.timeMs === resumeMs)) throw cannotSplit("已保存的分段边界无法与原片对齐。");
+  const targetMs = Math.min(MAX_CHUNK_MS, durationMs * TARGET_VIDEO_BYTES / size);
+  const cuts = [];
+  let from = 0;
+  for (const [i, key] of keys.entries()) {
+    const nextMs = keys[i + 1]?.timeMs ?? durationMs;
+    if (key.timeMs === resumeMs || (durationMs - from > targetMs && (key.timeMs + nextMs) / 2 >= from + targetMs)) {
+      cuts.push(key);
+      from = key.timeMs;
+    }
+  }
+  // 最后一个关键帧很靠前时，片尾可能比它更接近目标，仍要尝试这个可用的切点。
+  if (!cuts.length && keys.length) cuts.push(keys.at(-1));
+  if (!cuts.length) throw cannotSplit("原片超限，范围内没有可供无损切分的关键帧。");
+  const directory = await mkdtemp(join(tmpdir(), "video-chunks-"));
+  try {
+    const ffmpeg = await resolveTool("ffmpeg");
+    const pending = await copySegments(ffmpeg, directory, {
+      filePath: source, start: { frame: 0, timeMs: 0 }, end: { timeMs: durationMs }, originMs: 0,
+    }, cuts, signal);
+    while (pending.length) {
+      signal?.throwIfAborted();
+      const part = pending.shift();
+      const { filePath, start: { timeMs: startMs }, end: { timeMs: endMs } } = part;
+      if (endMs <= resumeMs) {
+        await rm(filePath);
+        continue;
+      }
+      const bytes = (await stat(filePath)).size;
+      const info = await probeVideo(filePath, signal);
+      if (!bytes || !info.durationMs || !Number.isFinite(info.videoStartMs)) throw cannotSplit("无损切出的 MP4 没有可读取的画面或时长。");
+      // 同一关键帧在原片和新 MP4 播放器中的时间差，把模型的段内时间移回原片。
+      part.originMs = (part.start.frame === 0 ? first.timeMs : startMs) - info.videoStartMs;
+      let reason = bytes > MAX_VIDEO_BYTES ? "分段仍超过 45 MiB" : info.durationMs > MAX_CHUNK_MS ? "分段仍超过 120 秒" : "";
+      if (!reason) {
+        try { await visit({ filePath, startMs, endMs, originMs: part.originMs, durationMs: info.durationMs, remaining: pending.length }); }
+        catch (error) {
+          if (error.code !== "video_too_large") throw error;
+          reason = error.message;
+        }
+      }
+      if (reason) {
+        const middle = (startMs + endMs) / 2;
+        const cut = keys.filter(key => key.timeMs > startMs && key.timeMs < endMs)
+          .reduce((best, key) => !best || Math.abs(key.timeMs - middle) < Math.abs(best.timeMs - middle) ? key : best, null);
+        if (!cut) throw cannotSplit(`${reason}，该段没有可继续无损切分的关键帧。`);
+        pending.unshift(...await copySegments(ffmpeg, directory, part, [cut], signal));
+      }
+      await rm(filePath);
+    }
+  } finally { await rm(directory, { recursive: true, force: true }); }
 }
 
 export async function extractAudio(filePath, outputPath, signal, metadata) {

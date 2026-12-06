@@ -1,8 +1,9 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { VideoAnalysis } from "./videoAnalysis.mjs";
+import { MAX_VIDEO_BYTES, VideoAnalysisMediaError } from "./videoAnalysisMedia.mjs";
 import { makeStudyNotes } from "./videoAnalysisModel.mjs";
 
 const roots = [];
@@ -40,6 +41,111 @@ async function run(service, request) {
 const answer = text => Response.json({ choices: [{ message: { content: JSON.stringify(text) } }] });
 const frameTimes = init => JSON.parse(init.body).messages[1].content.flatMap(item => /原片位置 (\d+)/.exec(item.text ?? "")?.[1] ?? []).map(Number);
 const frameAnswer = (init, scene, screenText = "") => answer({ frames: frameTimes(init).map(timeMs => ({ timeMs, scene, screenText })) });
+
+// 只替换媒体 IO：watch、describeVideo、HTTP 错误分类、缓存和逐字稿走正常入口。
+async function chunkedSetup() {
+  const fixture = await setup();
+  const { deps } = fixture;
+  await truncate(path.join(deps.directory, "sample.mp4"), MAX_VIDEO_BYTES + 1);
+  const bounds = [0, 2120, 4660, 6000];
+  deps.media.visitVideoChunks = vi.fn(async ({ resumeMs }, visit) => {
+    const pending = bounds.slice(1).map((endMs, i) => [bounds[i], endMs]).filter(([start]) => start >= resumeMs);
+    while (pending.length) {
+      const [startMs, endMs] = pending.shift();
+      const filePath = path.join(deps.directory, "chunk.mp4");
+      await writeFile(filePath, `${startMs}-${endMs}`);
+      try { await visit({ startMs, endMs, originMs: startMs ? startMs - 80 : 0, durationMs: endMs - startMs + 80, remaining: pending.length, filePath }); }
+      catch (error) {
+        if (error.code !== "video_too_large" || endMs - startMs < 1500) throw error;
+        const middle = startMs + 1100;
+        pending.unshift([startMs, middle], [middle, endMs]);
+        bounds.splice(bounds.indexOf(startMs) + 1, 0, middle);
+      } finally { await rm(filePath); }
+    }
+  });
+  return fixture;
+}
+const videoLabel = init => {
+  const url = JSON.parse(init.body).messages[1].content.find(item => item.type === "video_url")?.video_url.url;
+  return url && Buffer.from(url.split(",")[1], "base64").toString();
+};
+const shot = (start, scene, screenText = "") => ({ start, scene, screenText });
+
+it("uploads a file one byte above the limit in order and merges only a matching shot at a measured seam", async () => {
+  const { service, deps } = await chunkedSetup();
+  const calls = [];
+  vi.stubGlobal("fetch", async (_, init) => {
+    const label = videoLabel(init);
+    calls.push([label, service.jobs.get("123").view.message]);
+    const shots = {
+      "0-2120": [shot(0, "甲"), shot(1, "甲"), shot(2, "乙")],
+      "2120-4660": [shot(0, "乙"), shot(0.8, "甲")],
+      "4660-6000": [shot(0, "甲", "新字幕")],
+    };
+    return answer({ shots: shots[label] });
+  });
+  const { job, results } = await run(service, input("script"));
+  expect(job.status).toBe("completed");
+  expect(calls.map(([label]) => label)).toEqual(["0-2120", "2120-4660", "4660-6000"]);
+  calls.forEach(([, message], i) => expect(message).toContain(`第 ${i + 1}/3 段`));
+  const script = results.find(r => r.kind === "script");
+  expect(script.source).toBe("video");
+  expect(script.entries.map(e => [e.startMs, e.endMs])).toEqual([[0, 1000], [1000, 2000], [2000, 2840], [2840, 4660], [4660, 6000]]);
+  expect(script.entries[3].text).toContain("原声台词：第二张图");
+  expect(deps.media.extractFrames).not.toHaveBeenCalled();
+  expect(deps.transcribe).toHaveBeenCalledOnce();
+});
+
+it("restores successful ranges after a 413 split and cancellation without uploading them again", async () => {
+  const { service, deps } = await chunkedSetup();
+  const calls = [];
+  let wait = true;
+  vi.stubGlobal("fetch", async (_, init) => {
+    const label = videoLabel(init);
+    calls.push(label);
+    if (label === "2120-4660") return new Response("Request Entity Too Large", { status: 413 });
+    if (label === "3220-4660" && wait)
+      return new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason), { once: true }));
+    return answer({ shots: [shot(0, label)] });
+  });
+  await service.start("123", input("script"));
+  await vi.waitFor(() => expect(calls.at(-1)).toBe("3220-4660"));
+  expect((await service.cancel("123")).job.status).toBe("cancelled");
+  const dir = path.join(deps.directory, "video-analysis/123/descriptions");
+  const saved = JSON.parse(await readFile(path.join(dir, (await readdir(dir))[0], "video-chunks.json")));
+  expect(saved.map(({ startMs, endMs, shots }) => [startMs, endMs, shots[0].timeMs])).toEqual([[0, 2120, 0], [2120, 3220, 2120]]);
+  expect(service.blind.size).toBe(0);
+  wait = false;
+  const resumed = new VideoAnalysis(deps);
+  const { results } = await run(resumed, input("script"));
+  expect(deps.media.visitVideoChunks.mock.calls.at(-1)[0].resumeMs).toBe(3220);
+  expect(calls).toEqual(["0-2120", "2120-4660", "2120-3220", "3220-4660", "3220-4660", "4660-6000"]);
+  expect(results.find(r => r.kind === "script").entries.map(e => e.startMs)).toEqual([0, 2120, 3220, 4660]);
+  expect(deps.transcribe).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ["no keyframe", "关键帧", 0, 0],
+  ["unsupported", "不支持视频输入", 1, 1],
+  ["no shots", "重试后仍未取得有效镜头", 2, 0],
+])("falls back to ordinary keyframes with an explanation for %s", async (reason, note, attempts, blind) => {
+  const { service, deps } = await chunkedSetup();
+  if (reason === "no keyframe") deps.media.visitVideoChunks.mockRejectedValue(new VideoAnalysisMediaError("video_unsplittable", "没有可切分的关键帧。"));
+  let uploads = 0;
+  vi.stubGlobal("fetch", (_, init) => {
+    if (!videoLabel(init)) return frameAnswer(init, "回退画面");
+    uploads++;
+    if (reason === "unsupported") return Response.json({ error: { message: "video input is not supported" } }, { status: 400 });
+    return answer({ shots: [] });
+  });
+  const { results, job } = await run(service, input("script"));
+  expect(job).toMatchObject({ status: "completed", note: expect.stringContaining(note) });
+  expect(results.find(r => r.kind === "script").entries[0].text).toContain("回退画面");
+  expect(uploads).toBe(attempts);
+  expect(service.blind.size).toBe(blind);
+  expect(deps.media.extractFrames).toHaveBeenCalledOnce();
+  await expect(readFile(path.join(deps.directory, "chunk.mp4"))).rejects.toMatchObject({ code: "ENOENT" });
+});
 
 const articleAnswer = source => ({ title: "如何验证想法", overview: "用实验找出问题。", summary: "根据证据做取舍。",
   chapters: [{ source, title: "先做实验", text: "### 验证方法\n\n先用真实样本检查假设，再决定是否继续。" }] });
