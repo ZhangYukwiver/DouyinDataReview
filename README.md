@@ -2,7 +2,7 @@
   <a href="https://github.com/ZhangYukwiver/DouyinDataReview/releases/latest"><img src="build/icon.png" alt="DouyinDataReview" width="160" /></a>
   <h1>DouyinDataReview | 抖音数据导出、推荐流控制与视频解析工作台</h1>
   <p><strong>把你的抖音数据，留在自己的电脑上</strong></p>
-  <p>导出观看历史与聊天记录，按关键词控制抖音推荐流，把视频解析成学习笔记；还能在电脑上刷抖音推荐，管理喜欢和收藏、批量下载视频，生成自己的抖音年度回顾。<br>
+  <p>导出观看历史与聊天记录，按关键词控制抖音推荐流，把视频解析成学习笔记；还能在电脑上刷抖音推荐，管理喜欢和收藏、批量下载视频，生成自己的抖音年度回顾。B 站、快手、小黑盒可按需添加，记录汇进同一个内容库。<br>
   免费开源 · Windows / macOS / Linux · 本地保存 · MIT 许可</p>
   <p>问题反馈与交流请联系 QQ 940537208，或加入 QQ 群 DDDouyin（群号 1124211302），见<a href="#交流与反馈">交流与反馈</a>。</p>
   <p>
@@ -22,7 +22,7 @@ https://github.com/user-attachments/assets/3a5e2b0d-e89e-4a29-b88a-65c8876a2385
 
 <p align="center"><a href="https://github.com/ZhangYukwiver/DouyinDataReview/releases/latest">下载桌面版</a> · <a href="https://zhangyukwiver.github.io/DouyinDataReview/">国内下载（加速线路）</a> · <a href="https://zhangyukwiver.github.io/DouyinDataReview/app/">在线体验</a> · <a href="https://zhangyukwiver.github.io/DouyinDataReview/#demo">在线看示例报告</a> · <a href="#面向开发者">从源码运行</a> · <a href="https://github.com/ZhangYukwiver/DouyinDataReview/stargazers">觉得有用就 Star</a></p>
 
-**DouyinDataReview 是一款在本机管理抖音资料的开源工作台，可以按需添加其他平台。** 内容库汇总已保存的作品，知识库可按平台、账号和关键词检索正文、逐字稿和学习笔记。专题可以混放不同平台的资料。抖音平台空间保留刷视频、聊天、直播、创作者中心和年度报告。
+**DouyinDataReview 是一款在本机管理抖音资料的开源工作台，可以按需添加 B 站、快手和小黑盒。** 内容库汇总已保存的作品，知识库可按平台、账号和关键词检索正文、逐字稿和学习笔记。专题可以混放不同平台的资料。抖音平台空间保留刷视频、聊天、直播、创作者中心和年度报告。
 
 抖音空间使用中国版抖音。桌面版提供 Windows x64、macOS Apple Silicon 和 Linux x64 安装包。本项目是独立开发的非官方工具，与抖音、字节跳动及其关联主体不存在隶属、授权、合作或认可关系。完整步骤见[数据导出与年度报告使用指南](https://zhangyukwiver.github.io/DouyinDataReview/guide.html)，给检索工具读的项目事实在 [llms.txt](llms.txt)。
 
@@ -34,19 +34,18 @@ https://github.com/user-attachments/assets/3a5e2b0d-e89e-4a29-b88a-65c8876a2385
 - **采集与导出**：观看历史、喜欢、收藏和聊天记录存在本机，导出 JSON，也能导入抖音官方档案
 - **推荐流控制**：按关键词屏蔽不想看的视频，把想看的词条混进推荐，软件和网页都能用
 - **视频解析与学习笔记**：把视频转成带时间戳的逐字稿、带配图的学习笔记或分镜脚本，能批量解析
-- **刷视频与内容库**：在电脑上刷抖音推荐，浏览、搜索、批量下载自己的记录
+- **多平台（按需添加）**：B 站、快手、小黑盒在「设置 → 平台」下载添加，各平台在「账号与采集」同一页登录，记录进同一个内容库
+- **刷视频与内容库**：在电脑上刷抖音推荐，也能切到 B 站、快手或「全部」混着刷；浏览、搜索、批量下载自己的记录
 - **聊天与续火花**：实时收发消息，一键续火花，按视频评论挑人批量私信
 - **创作者中心、探索与直播**：看自己的作品和粉丝数据（能导出表格）、热点榜、关注的人的直播
 - **AI 助手（可选）**：用对话查数据、替你操作，可在设置中选择本机 Codex、Claude Code 或 WorkBuddy，也支持模型接口；Claude Code、Codex 等客户端还可通过 MCP 接入
 - **年度报告**：两种风格，可导出 HTML 和分享图
 
-WorkBuddy 接入需要安装并打开桌面版、保持账号已登录。应用通过 WorkBuddy 自带的本机通道使用账号，无需填写 API Key。当前支持 AI 对话、应用工具操作和口播学习笔记；关键帧识别请使用 Codex 或支持图片的接口模型。
-
 点赞、评论这些和抖音里一样，默认关着，在「设置 → 隐私」打开。
 
 ## 年度回顾
 
-在「设置 → 界面风格」选一种，点「打开报告」：内容年志（默认）是十章夜色长卷，海报是墨黑配信号橙的展览海报。报告只用本机已存的记录，不补造缺失数据，也不接外部 AI。
+在「设置 → 外观」选报告风格，点「打开报告」：内容年志（默认）是十章夜色长卷，海报是墨黑配信号橙的展览海报。报告只用本机已存的记录，不补造缺失数据，也不接外部 AI。
 
 <details>
 <summary>工作台截图：账号与采集、持续报告、内容库、聊天、创作者中心（点击展开）</summary>
@@ -79,11 +78,15 @@ WorkBuddy 接入需要安装并打开桌面版、保持账号已登录。应用�
 
 ### 能把抖音视频转成文字稿或学习笔记吗？
 
-能，在抖音播放器或「抖音 → 个人记录与收藏夹」点「解析视频」，选逐字稿、学习笔记或分镜脚本。笔记和分镜需要先在「设置 → AI」配置模型，完成后也可从跨平台知识库查找。
+能，在抖音播放器或「内容库 → 抖音」的记录上点「解析视频」，选逐字稿、学习笔记或分镜脚本。笔记和分镜需要先在「设置 → AI」配置模型，完成后也可从跨平台知识库查找。
 
 ### 能在电脑上刷抖音推荐吗？
 
 能，打开侧栏的「刷视频」即可浏览推荐，也可以把想看的词条混进推荐。
+
+### 能一起管理 B 站、快手的观看历史和收藏吗？
+
+能，在「设置 → 平台」添加后去「账号与采集」扫码，记录和抖音的放在同一个内容库，可以混进同一个专题。
 
 ### 怎么导出抖音观看历史和聊天记录？
 
@@ -91,7 +94,7 @@ WorkBuddy 接入需要安装并打开桌面版、保持账号已登录。应用�
 
 ### 能批量下载抖音里喜欢和收藏的视频吗？
 
-能，在「抖音 → 个人记录与收藏夹」里点「批量下载」，多选后打包成 ZIP。
+能，在「内容库 → 抖音」里点「批量下载」，多选后打包成 ZIP。
 
 ### 有没有像 Spotify Wrapped 那样的抖音年度报告？
 
@@ -137,33 +140,7 @@ npm run web
 - 验证：`npm run typecheck`、`npm test`、`npm run build:web`。
 - 手机连接：电脑和手机在同一可信局域网时，用 `npm run collector -- --lan --origin http://<手机打开的页面地址>` 启动采集器，手机上把服务地址改成采集器显示的局域网地址。
 
-### 多平台内容和账号
-
-各平台分别记住当前账号。退出登录后仍可在内容库查看本地资料，删除本地资料前可预览受影响的内容和专题数。专题和手动保存的资料另存于采集器数据目录的 `content-library-meta.json`，平台快照可用于重建 `content-library.json` 索引。
-
-打开「内容库 → B 站」，选择账号并登录，即可同步本人创建的收藏夹和视频观看历史。点击收藏夹名称可查看其中的视频，视频详情可查看简介、分 P、打开原视频及加入本地专题。平台视频失效时仍可查到已保存的标题和出处。B 站独立保存各个账号的登录资料和快照。
-
-登录后还可在 B 站内容库查看在线历史、近期点赞和关注直播。视频详情提供播放、字幕和评论。刷视频展示账号的首页推荐，探索可搜索作品、UP 主和直播间，也可查看热门榜单。聊天和创作者中心读取当前操作账号的数据。
-
-打开「内容库 → 小黑盒」扫码登录，可读取小黑盒浏览历史和收藏，一次登录一个账号。小黑盒不提供收藏时间，收藏只显示帖子的发布时间。
-
-### B 站采集器接口
-
-以下路径以 `/v1/bilibili` 为前缀，使用 `POST` 和 JSON 请求体。仅接受本机配对令牌，沿用工作台中登录的 B 站账号。传 `accountId` 指定账号，读取时省略则使用当前账号。成功返回 `{ "accountId": "…", "data": … }`，其中 `data` 保留平台字段。平台 ID 和游标可用十进制字符串传入。
-
-| 路径 | 主要参数与用途 |
-| --- | --- |
-| `/feed`、`/search`、`/hot` | 首页推荐传 `cursor`、`pageSize`。搜索传 `keyword`、`type`（`video`、`bili_user`、`live_room`）、`page`。榜单传 `kind`（`search`、`popular`、`ranking`）。 |
-| `/profile` | 传 `mid`、`page`、`pageSize`，读取 UP 主资料和投稿。 |
-| `/comments`、`/comment-replies` | 传 `bvid`、`page`、`pageSize`。评论可传 `sort`（`hot`、`time`），楼中楼须传 `root`。 |
-| `/playback`、`/subtitles` | 传 `bvid` 和详情返回的分 P `cid`，读取视频流信息和可用字幕轨道。播放可传 `quality`，字幕可传轨道的 `language` 取带时间戳的文本。 |
-| `/live/playback`、`/live/following` | 前者传 `roomId` 取直播流，后者传 `page`、`pageSize` 读取关注的直播间。 |
-| `/history/read`、`/likes/recent` | 历史读取支持 `kind`（`all`、`archive`、`live`、`article`）、`max`、`viewAt`、`pageSize`。点赞接口读取当前账号的近期点赞视频。 |
-| `/creator/data` | 传 `panel`（`overview`、`audience`、`fans`、`trend`、`videos`、`video`）。趋势可传 `metric`（默认 `play`），稿件表支持分页，单稿数据传 `bvid`。 |
-| `/dm/sessions`、`/dm/messages` | 读取私信会话和历史。消息需要对方 `uid`，两者都支持 `before`，分别传时间游标或消息序号。 |
-| `/interact` | 必须指定已登录的 `accountId`。`like` 传 `bvid`、`enabled`，`follow` 传 `mid`、`enabled`，`comment` 传 `bvid`、`text` 及可选的 `root`、`parent`，`message` 传 `uid`、`text`。每次请求执行一次明确指定的操作。 |
-
-`GET /v1/bilibili` 仍可获取本地快照和同步状态。线上历史读取可用响应的 `cursor` 继续翻页，和本地快照同步是两个独立操作。
+多平台的数据存放和采集器接口见 [docs/collector-api.md](docs/collector-api.md)。
 
 ## 免责声明
 
@@ -176,7 +153,7 @@ npm run web
 
 ## English
 
-**DouyinDataReview is a free, open-source desktop app for exporting and analyzing your own Douyin data on Windows x64, macOS Apple Silicon and Linux x64.** It targets Douyin in China; international TikTok is not supported. It saves watch history, likes, favorites and friend chats locally as JSON, filters your Douyin feed by keyword, and turns videos into transcripts, study notes or shot lists. It also lets you browse your Douyin feed, download videos, chat, check Creator Center stats, watch live streams, and generates rolling reports and a year-in-review ("Douyin Wrapped"). This is an independent, unofficial project; the interface is in Chinese and the source is MIT-licensed. Download it from [Releases](https://github.com/ZhangYukwiver/DouyinDataReview/releases/latest) and see the [export and privacy guide](https://zhangyukwiver.github.io/DouyinDataReview/guide.html).
+**DouyinDataReview is a free, open-source desktop app for exporting and analyzing your own Douyin data on Windows x64, macOS Apple Silicon and Linux x64.** It targets Douyin in China; international TikTok is not supported. Bilibili, Kuaishou and Xiaoheihe can be added as optional platforms. It saves watch history, likes, favorites and friend chats locally as JSON, filters your Douyin feed by keyword, and turns videos into transcripts, study notes or shot lists. It also lets you browse your Douyin feed, download videos, chat, check Creator Center stats, watch live streams, and generates rolling reports and a year-in-review ("Douyin Wrapped"). This is an independent, unofficial project; the interface is in Chinese and the source is MIT-licensed. Download it from [Releases](https://github.com/ZhangYukwiver/DouyinDataReview/releases/latest) and see the [export and privacy guide](https://zhangyukwiver.github.io/DouyinDataReview/guide.html).
 
 - **How does it work?** Scan the Douyin login QR code on the first screen, or import credentials from Chrome / Edge / Comet or the Douyin desktop client. A local Node.js collector then reads your records with signed, paginated HTTP requests, and reports are computed on your computer.
 - **Can I block videos in my Douyin feed?** Yes. Add keywords in Settings → 推荐流 (Feed); they apply in the app right away, and in Chrome / Edge after installing the extension once.
@@ -184,7 +161,7 @@ npm run web
 - **How do I export my watch history?** After reading finishes, click 导出数据 (Export data) in Settings → Data and pick what to save as JSON.
 - **Can it read the official Douyin data download?** Yes. Import the JSON or ZIP from 个人信息下载 (personal data download) to build a report without signing in.
 - **Is there a Douyin Wrapped?** Yes, built from your own records whenever you want; [preview a demo report](https://zhangyukwiver.github.io/DouyinDataReview/#demo) without installing anything.
-- **Is it free and private?** Yes. Records and reports stay on your computer and collection only talks to Douyin. Video analysis sends audio to a speech-recognition service and text or frames to the model you configure; the optional AI assistant sends your messages and the data it looks up only to that model.
+- **Is it free and private?** Yes. Records and reports stay on your computer and collection only talks to the platforms you sign in to. Video analysis sends audio to a speech-recognition service and text or frames to the model you configure; the optional AI assistant sends your messages and the data it looks up only to that model.
 - **Limits:** it can only read what Douyin's private APIs currently return for your account, so a complete history and future compatibility are not guaranteed.
 
 ## 交流与反馈
