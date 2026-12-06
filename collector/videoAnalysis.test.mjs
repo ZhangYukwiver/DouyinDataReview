@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { VideoAnalysis } from "./videoAnalysis.mjs";
-import { makeStudyNotes } from "./videoAnalysisModel.mjs";
+import { runConversation } from "./assistant/chat.mjs";
+import { askText, makeStudyNotes } from "./videoAnalysisModel.mjs";
 
 const roots = [];
 afterEach(async () => {
@@ -48,6 +49,114 @@ const frameAnswer = (init, scene, screenText = "") => answer({
 
 const articleAnswer = source => ({ title: "如何验证想法", overview: "用实验找出问题。", summary: "根据证据做取舍。",
   chapters: [{ source, title: "先做实验", text: "### 验证方法\n\n先用真实样本检查假设，再决定是否继续。" }] });
+
+const deepseek = { ...config, baseUrl: "https://API.DeepSeek.com/v1" };
+const reply = (content, reason) => Response.json({ choices: [{ message: { content }, finish_reason: reason }] });
+function expectObjectRequest(body, field) {
+  expect(body.response_format).toEqual({ type: "json_object" });
+  const prompt = body.messages[0].content;
+  expect(prompt).toMatch(/json/iu);
+  const example = prompt.match(/示例：(\{[^\n]+?\})(?=。|\n|$)/u)?.[1];
+  expect(JSON.parse(example)).toHaveProperty(field);
+}
+
+it("requests JSON objects for DeepSeek video, frame, batch note and article prompts", async () => {
+  const { service, deps } = await setup();
+  deps.transcribe.mockResolvedValue([{ startMs: 0, endMs: 100, text: "甲".repeat(32000) }]);
+  const fields = [];
+  vi.stubGlobal("fetch", async (_, init) => {
+    const body = JSON.parse(init.body);
+    const content = body.messages[1].content;
+    const field = Array.isArray(content) ? (content.some(x => x.type === "video_url") ? "shots" : "frames")
+      : Array.isArray(JSON.parse(content)) ? "notes" : "chapters";
+    expectObjectRequest(body, field);
+    fields.push(field);
+    if (field === "shots") return answer({ shots: [{ start: 0, scene: "开头", screenText: "" }] });
+    if (field === "frames") return frameAnswer(init, "画面");
+    if (field === "notes") return answer({ notes: [{ source: JSON.parse(content)[0].source, title: "标题", text: "摘要" }] });
+    return answer(articleAnswer(0));
+  });
+  expect((await run(service, input("script", { config: deepseek }))).job.status).toBe("completed");
+  expect((await run(service, input("notes", { config: deepseek, withFrames: true }))).job.status).toBe("completed");
+  expect(fields).toEqual(["shots", "frames", "notes", "notes", "chapters"]);
+});
+
+it.each(["https://api.deepseek.com.example/v1", "https://example.com/api.deepseek.com/v1", config.baseUrl])(
+  "omits response_format for the video analysis provider %s", async baseUrl => {
+    const { service } = await setup();
+    const model = vi.fn(async (_, init) => {
+      expect(JSON.parse(init.body)).not.toHaveProperty("response_format");
+      return answer(articleAnswer(0));
+    });
+    vi.stubGlobal("fetch", model);
+    expect((await run(service, input("notes", { config: { ...config, baseUrl } }))).job.status).toBe("completed");
+    expect(model).toHaveBeenCalledOnce();
+  });
+
+it("leaves ordinary chat and knowledge askText requests unchanged on DeepSeek", async () => {
+  const model = vi.fn(async (_, init) => {
+    expect(JSON.parse(init.body)).not.toHaveProperty("response_format");
+    return reply("普通文本", "stop");
+  });
+  vi.stubGlobal("fetch", model);
+  expect(await askText({ config: deepseek, system: 'JSON 对象 {"answer":"答复"}', content: "材料",
+    outputSchema: { type: "object" } })).toBe("普通文本");
+  expect(await askText({ config: deepseek, system: "请返回 JSON 数组", content: "材料" })).toBe("普通文本");
+  expect(await runConversation({ config: deepseek, history: [{ role: "user", content: "请给出 JSON" }], system: () => "一般问答" }))
+    .toMatchObject({ text: "普通文本" });
+  expect(model).toHaveBeenCalledTimes(3);
+});
+
+it.each([["", "stop", "空正文", 0], [" \n ", undefined, "纯空白", 3], ['{"x":', "length", "输出长度上限", 5],
+  ["secret-fixture", "stop", "无效的 JSON", 14]])(
+  "shows article failure metadata after exactly one correction (%j)", async (content, reason, diagnosis, length) => {
+    const { service } = await setup();
+    const model = vi.fn(() => reply(content, reason));
+    vi.stubGlobal("fetch", model);
+    const { job } = await run(service, input("notes", { config: deepseek }));
+    expect(job).toMatchObject({ status: "failed", stage: "notes", errorCode: "invalid_model_output" });
+    for (const detail of ["生成整篇学习笔记", diagnosis, `正文长度 ${length}`, `结束原因 ${reason ?? "未提供"}`])
+      expect(job.message).toContain(detail);
+    expect(job.message).not.toContain("secret-fixture");
+    expect(model).toHaveBeenCalledTimes(2);
+  });
+
+it("retains the streamed truncation and the correction failure for the actual long-note batch", async () => {
+  const { service, deps } = await setup();
+  deps.transcribe.mockResolvedValue([7000, 6000, 12000, 10000].map((size, i) => ({
+    startMs: i, endMs: i + 1, text: "甲".repeat(size),
+  })));
+  const sources = [];
+  vi.stubGlobal("fetch", (_, init) => {
+    const body = JSON.parse(init.body);
+    expectObjectRequest(body, "notes");
+    sources.push(JSON.parse(body.messages[1].content).map(row => row.source));
+    if (sources.length === 1) return answer({ notes: [{ source: 0, title: "标题", text: "正文" }] });
+    if (sources.length === 3) return reply(" \t", undefined);
+    const chunks = [{ delta: { content: '{"x"' } }, { delta: { content: ":" }, finish_reason: "length" }];
+    return new Response(chunks.map(choice => "data: " + JSON.stringify({ choices: [choice] }) + "\n\n").join("") + "data: [DONE]\n\n",
+      { headers: { "Content-Type": "text/event-stream" } });
+  });
+  const { job } = await run(service, input("notes", { config: deepseek }));
+  expect(sources).toEqual([[0, 1], [2], [2]]);
+  expect(job).toMatchObject({ status: "failed", errorCode: "invalid_model_output" });
+  expect(job.message).toMatch(/第 2\/3 批.*纯空白.*正文长度 2，结束原因 未提供.*首次失败.*第 2\/3 批.*长度上限.*正文长度 5，结束原因 length/u);
+});
+
+it("attributes a concurrent frame failure to its actual frames through retry and subdivision", async () => {
+  const { service } = await setup(false, Array.from({ length: 12 }, (_, i) => i * 100));
+  const failedSizes = [];
+  vi.stubGlobal("fetch", (_, init) => {
+    const times = frameTimes(init);
+    if (times[0] !== 600) return frameAnswer(init, "场景");
+    failedSizes.push(times.length);
+    return failedSizes.length === 1 ? reply("  ", "stop") : reply("bad", undefined);
+  });
+  const { job } = await run(service, input("notes", { config: deepseek, withFrames: true }));
+  expect(failedSizes).toEqual([6, 6, 3, 3, 1, 1]);
+  expect(job).toMatchObject({ status: "failed", errorCode: "invalid_model_output" });
+  expect(job.message).toMatch(/识别画面（关键帧 7–7\/12）.*无效的 JSON.*正文长度 3，结束原因 未提供.*首次失败.*关键帧 7–12\/12.*纯空白.*正文长度 2，结束原因 stop/u);
+});
 
 it("uses WorkBuddy for voice-based study notes without an API key", async () => {
   const { service } = await setup();
@@ -103,7 +212,10 @@ it("retries the same Codex attachments once and aligns the valid reply by 1-base
   const invalid = [{ index: 1, scene: "画面 0", screenText: "" }, { index: 3, scene: "越界", screenText: "" }];
   const valid = [{ index: 2, scene: "画面 3500", screenText: "" }, { index: 1, scene: "画面 0", screenText: "" }];
   const replies = [invalid, invalid, invalid, valid];
-  const converse = vi.fn(async (runtime, { imagePaths, prompt, onText }) => {
+  const converse = vi.fn(async (runtime, options) => {
+    const { imagePaths, prompt, onText } = options;
+    expect(options.systemPrompt).toContain("JSON 数组");
+    expect(options).not.toHaveProperty("response_format");
     expect(runtime).toBe("codex");
     expect(imagePaths.map(file => path.basename(file))).toEqual(["0.jpg", "3500.jpg"]);
     expect(prompt).toContain("1 到 2");

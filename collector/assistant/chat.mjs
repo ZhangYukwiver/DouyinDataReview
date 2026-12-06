@@ -228,7 +228,7 @@ export async function requestCompletion(options) {
   });
 }
 
-async function completion({ config, messages, tools, toolChoice, signal, fetchImpl = modelFetch, onText = () => undefined }) {
+async function completion({ config, messages, tools, toolChoice, jsonObject, signal, fetchImpl = modelFetch, onText = () => undefined }) {
   const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
   const response = await fetchImpl(`${config.baseUrl}/chat/completions`, {
     method: "POST",
@@ -239,6 +239,7 @@ async function completion({ config, messages, tools, toolChoice, signal, fetchIm
       stream: true,
       max_tokens: MAX_ANSWER_TOKENS,
       messages,
+      ...(jsonObject && new URL(config.baseUrl).origin === "https://api.deepseek.com" ? { response_format: { type: "json_object" } } : {}),
       ...(tools?.length ? { tools, tool_choice: toolChoice ?? "auto" } : {}),
       // 方舟的 seed 模型默认会先深度思考，查数据、点功能用不上，还慢
       ...(isArk(config.baseUrl) ? { thinking: { type: "disabled" } } : {}),

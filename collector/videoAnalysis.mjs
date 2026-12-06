@@ -6,7 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { parseAssistantConfig } from "./assistant/chat.mjs";
 import { transcribeAudio } from "./videoAnalysisAsr.mjs";
 import { extractAudio, extractFrameAt, extractFrames, inspectVideo } from "./videoAnalysisMedia.mjs";
-import { describeCodexFrames, describeFrames, describeVideo, isMultiImageReject, makeStudyNotes } from "./videoAnalysisModel.mjs";
+import { describeCodexFrames, describeFrames, describeVideo, isMultiImageReject, makeStudyNotes, withOriginalDiagnostic } from "./videoAnalysisModel.mjs";
 import { runtimeLabel } from "./localAi.mjs";
 
 const titles = { transcript: "带时间戳的逐字稿", script: "原片分镜脚本", notes: "学习笔记" };
@@ -395,7 +395,7 @@ export class VideoAnalysis {
         this.blind.add(request.videoId || request.modelId);
         update("video", `${config.model} 不支持整段视频，改按关键帧识别`, { note: `${config.model} 不支持直接读取整段视频，已改按关键帧识别。` });
       } else if (error.code === "invalid_model_output") {
-        update("video", `${config.model} 未返回有效镜头，改按关键帧识别`, { note: `${config.model} 拆整段视频未返回有效镜头，已改按关键帧识别。` });
+        update("video", `${config.model} 未返回有效镜头，改按关键帧识别`, { note: `${error.message} 已改按关键帧识别。` });
       } else throw error;
       return null;
     }
@@ -415,9 +415,9 @@ export class VideoAnalysis {
       frames = extracted.map(({ timeMs, filePath }) => ({ timeMs, file: path.relative(directory, filePath) }));
       await save(manifest, frames, signal);
     }
-    const entries = await Promise.all(frames.map(async frame => {
+    const entries = await Promise.all(frames.map(async (frame, index) => {
       const cached = path.join(dir, "descriptions", request.modelId, `${frame.timeMs}.json`);
-      return { timeMs: frame.timeMs, filePath: path.join(directory, frame.file), cached, description: await readJson(cached) };
+      return { number: index + 1, timeMs: frame.timeMs, filePath: path.join(directory, frame.file), cached, description: await readJson(cached) };
     }));
     const missing = entries.filter(entry => !entry.description);
     if (!missing.length) return entries.map(entry => ({ ...entry.description, timeMs: entry.timeMs }));
@@ -456,7 +456,8 @@ export class VideoAnalysis {
         }
         inFlight++;
         try {
-          const options = { config: request.config, frames: items, signal: batchSignal };
+          const step = `识别画面（关键帧 ${items[0].number}–${items.at(-1).number}/${entries.length}）`;
+          const options = { config: request.config, frames: items, signal: batchSignal, step };
           return codex ? await describeCodexFrames({ ...options, localAi: this.localAi }) : await describeFrames(options);
         } catch (error) {
           if (batchSignal.aborted || error.httpStatus !== 429 || attempt >= MAX_RATE_LIMIT_RETRIES) throw error;
@@ -470,7 +471,7 @@ export class VideoAnalysis {
       }
     };
 
-    const runChunk = async items => {
+    const runChunk = async (items, firstFailure) => {
       let fresh;
       for (let attempt = 0; ; attempt++) {
         try {
@@ -479,15 +480,18 @@ export class VideoAnalysis {
         } catch (error) {
           if (batchSignal.aborted) throw error;
           const invalid = error.code === "invalid_model_output";
-          if (invalid && attempt === 0) continue;
+          if (invalid && attempt === 0) {
+            firstFailure ??= error;
+            continue;
+          }
           const rejected = isMultiImageReject(error);
-          if (items.length === 1 || codex || (!invalid && !rejected)) throw error;
+          if (items.length === 1 || codex || (!invalid && !rejected)) throw withOriginalDiagnostic(error, firstFailure);
 
           const step = items.length > 3 ? 3 : 1;
           let largestSuccess = 0;
           for (let i = 0; i < items.length;) {
             const chunk = items.slice(i, i + Math.min(step, batchLimit));
-            largestSuccess = Math.max(largestSuccess, await runChunk(chunk));
+            largestSuccess = Math.max(largestSuccess, await runChunk(chunk, firstFailure));
             i += chunk.length;
           }
           if (rejected) shrinkBatchLimit(largestSuccess, error.httpStatus);
