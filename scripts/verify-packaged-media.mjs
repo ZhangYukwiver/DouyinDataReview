@@ -3,7 +3,7 @@ import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { extractAudio, extractFrameAt, extractFrames, inspectVideo } from "../collector/videoAnalysisMedia.mjs";
+import { extractAudio, extractFrameAt, extractFrames, inspectVideo, visitVideoChunks } from "../collector/videoAnalysisMedia.mjs";
 
 // Run in a child process using the same resource location that Electron provides.
 // The two-second synthetic H.264/AAC fixture changes from black to white at 1s.
@@ -20,6 +20,14 @@ try {
   const figure = path.join(temporary, "figure.jpg");
   await extractFrameAt(sample, figure, 1500);
   assert.ok((await stat(figure)).size > 100, "Missing note figure");
+  const ranges = [];
+  await visitVideoChunks({ source: sample, size: (await stat(sample)).size, durationMs: 2000 }, async part => {
+    ranges.push([part.startMs, part.endMs]);
+    await rm(figure);
+    await extractFrameAt(part.filePath, figure, 500);
+    assert.ok((await stat(figure)).size > 100, "Unreadable MP4 segment");
+  });
+  assert.deepEqual(ranges, [[0, 1000], [1000, 2000]]);
 } finally {
   await rm(temporary, { force: true, recursive: true });
 }

@@ -1,8 +1,9 @@
-import { mkdtemp, readFile, rm, truncate, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { VideoAnalysis } from "./videoAnalysis.mjs";
+import { MAX_VIDEO_BYTES, VideoAnalysisMediaError } from "./videoAnalysisMedia.mjs";
 import { runConversation } from "./assistant/chat.mjs";
 import { askText, makeStudyNotes } from "./videoAnalysisModel.mjs";
 
@@ -45,6 +46,111 @@ const frameTimes = init => JSON.parse(init.body).messages[1].content
   .map(item => Number(Buffer.from(item.image_url.url.split(",")[1], "base64").toString("utf8")));
 const frameAnswer = (init, scene, screenText = "") => answer({
   frames: frameTimes(init).map((timeMs, i) => ({ index: i + 1, scene: typeof scene === "function" ? scene(timeMs, i + 1) : scene, screenText })),
+});
+
+// 只替换媒体 IO：watch、describeVideo、HTTP 错误分类、缓存和逐字稿走正常入口。
+async function chunkedSetup() {
+  const fixture = await setup();
+  const { deps } = fixture;
+  await truncate(path.join(deps.directory, "sample.mp4"), MAX_VIDEO_BYTES + 1);
+  const bounds = [0, 2120, 4660, 6000];
+  deps.media.visitVideoChunks = vi.fn(async ({ resumeMs }, visit) => {
+    const pending = bounds.slice(1).map((endMs, i) => [bounds[i], endMs]).filter(([start]) => start >= resumeMs);
+    while (pending.length) {
+      const [startMs, endMs] = pending.shift();
+      const filePath = path.join(deps.directory, "chunk.mp4");
+      await writeFile(filePath, `${startMs}-${endMs}`);
+      try { await visit({ startMs, endMs, originMs: startMs ? startMs - 80 : 0, durationMs: endMs - startMs + 80, remaining: pending.length, filePath }); }
+      catch (error) {
+        if (error.code !== "video_too_large" || endMs - startMs < 1500) throw error;
+        const middle = startMs + 1100;
+        pending.unshift([startMs, middle], [middle, endMs]);
+        bounds.splice(bounds.indexOf(startMs) + 1, 0, middle);
+      } finally { await rm(filePath); }
+    }
+  });
+  return fixture;
+}
+const videoLabel = init => {
+  const url = JSON.parse(init.body).messages[1].content.find(item => item.type === "video_url")?.video_url.url;
+  return url && Buffer.from(url.split(",")[1], "base64").toString();
+};
+const shot = (start, scene, screenText = "") => ({ start, scene, screenText });
+
+it("uploads a file one byte above the limit in order and merges only a matching shot at a measured seam", async () => {
+  const { service, deps } = await chunkedSetup();
+  const calls = [];
+  vi.stubGlobal("fetch", async (_, init) => {
+    const label = videoLabel(init);
+    calls.push([label, service.jobs.get("123").view.message]);
+    const shots = {
+      "0-2120": [shot(0, "甲"), shot(1, "甲"), shot(2, "乙")],
+      "2120-4660": [shot(0, "乙"), shot(0.8, "甲")],
+      "4660-6000": [shot(0, "甲", "新字幕")],
+    };
+    return answer({ shots: shots[label] });
+  });
+  const { job, results } = await run(service, input("script"));
+  expect(job.status).toBe("completed");
+  expect(calls.map(([label]) => label)).toEqual(["0-2120", "2120-4660", "4660-6000"]);
+  calls.forEach(([, message], i) => expect(message).toContain(`第 ${i + 1}/3 段`));
+  const script = results.find(r => r.kind === "script");
+  expect(script.source).toBe("video");
+  expect(script.entries.map(e => [e.startMs, e.endMs])).toEqual([[0, 1000], [1000, 2000], [2000, 2840], [2840, 4660], [4660, 6000]]);
+  expect(script.entries[3].text).toContain("原声台词：第二张图");
+  expect(deps.media.extractFrames).not.toHaveBeenCalled();
+  expect(deps.transcribe).toHaveBeenCalledOnce();
+});
+
+it("restores successful ranges after a 413 split and cancellation without uploading them again", async () => {
+  const { service, deps } = await chunkedSetup();
+  const calls = [];
+  let wait = true;
+  vi.stubGlobal("fetch", async (_, init) => {
+    const label = videoLabel(init);
+    calls.push(label);
+    if (label === "2120-4660") return new Response("Request Entity Too Large", { status: 413 });
+    if (label === "3220-4660" && wait)
+      return new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason), { once: true }));
+    return answer({ shots: [shot(0, label)] });
+  });
+  await service.start("123", input("script"));
+  await vi.waitFor(() => expect(calls.at(-1)).toBe("3220-4660"));
+  expect((await service.cancel("123")).job.status).toBe("cancelled");
+  const dir = path.join(deps.directory, "video-analysis/123/descriptions");
+  const saved = JSON.parse(await readFile(path.join(dir, (await readdir(dir))[0], "video-chunks.json")));
+  expect(saved.map(({ startMs, endMs, shots }) => [startMs, endMs, shots[0].timeMs])).toEqual([[0, 2120, 0], [2120, 3220, 2120]]);
+  expect(service.blind.size).toBe(0);
+  wait = false;
+  const resumed = new VideoAnalysis(deps);
+  const { results } = await run(resumed, input("script"));
+  expect(deps.media.visitVideoChunks.mock.calls.at(-1)[0].resumeMs).toBe(3220);
+  expect(calls).toEqual(["0-2120", "2120-4660", "2120-3220", "3220-4660", "3220-4660", "4660-6000"]);
+  expect(results.find(r => r.kind === "script").entries.map(e => e.startMs)).toEqual([0, 2120, 3220, 4660]);
+  expect(deps.transcribe).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ["no keyframe", "关键帧", 0, 0],
+  ["unsupported", "不支持直接读取整段视频", 1, 1],
+  ["no shots", "重试后仍未取得有效镜头", 2, 0],
+])("falls back to ordinary keyframes with an explanation for %s", async (reason, note, attempts, blind) => {
+  const { service, deps } = await chunkedSetup();
+  if (reason === "no keyframe") deps.media.visitVideoChunks.mockRejectedValue(new VideoAnalysisMediaError("video_unsplittable", "没有可切分的关键帧。"));
+  let uploads = 0;
+  vi.stubGlobal("fetch", (_, init) => {
+    if (!videoLabel(init)) return frameAnswer(init, "回退画面");
+    uploads++;
+    if (reason === "unsupported") return Response.json({ error: { message: "video input is not supported" } }, { status: 400 });
+    return answer({ shots: [] });
+  });
+  const { results, job } = await run(service, input("script"));
+  expect(job).toMatchObject({ status: "completed", note: expect.stringContaining(note) });
+  expect(results.find(r => r.kind === "script").entries[0].text).toContain("回退画面");
+  expect(uploads).toBe(attempts);
+  expect(service.blind.size).toBe(blind);
+  expect(deps.media.extractFrames).toHaveBeenCalledOnce();
+  await expect(readFile(path.join(deps.directory, "chunk.mp4"))).rejects.toMatchObject({ code: "ENOENT" });
 });
 
 const articleAnswer = source => ({ title: "如何验证想法", overview: "用实验找出问题。", summary: "根据证据做取舍。",
@@ -475,18 +581,27 @@ it("retries invalid_model_output once on the same batch, then splits only that b
   expect(script.entries[17].text).toContain("顺序 17000");
 });
 
-it("notes why whole-video analysis fell back to keyframes when the source exceeds 45 MB", async () => {
-  const { service, deps } = await setup(false, [0, 3500]);
-  const big = path.join(deps.directory, "big.mp4");
-  await writeFile(big, "");
-  await truncate(big, 46 * 1024 * 1024);
-  deps.download.mockResolvedValue(big);
-  const fetch = vi.fn(async (_, init) => frameAnswer(init, "大图关键帧"));
-  vi.stubGlobal("fetch", fetch);
-  const { job } = await run(service, input("script"));
+it("keeps the video fallback reason when unsplittable footage enters the 6→3→1 frame pool", async () => {
+  const frames = Array.from({ length: 18 }, (_, i) => i * 1000);
+  const { service, deps } = await setup(false, frames);
+  await truncate(path.join(deps.directory, "sample.mp4"), MAX_VIDEO_BYTES + 1);
+  deps.media.visitVideoChunks = vi.fn(async () => {
+    throw new VideoAnalysisMediaError("video_unsplittable", "该段没有可继续无损切分的关键帧。");
+  });
+  const sizes = [];
+  vi.stubGlobal("fetch", (_, init) => {
+    const times = frameTimes(init);
+    sizes.push(times.length);
+    if (times.length > 1) return new Response("Too many images", { status: 413 });
+    return frameAnswer(init, timeMs => `回退画面 ${timeMs}`);
+  });
+  const { job, results } = await run(service, input("script"));
+  expect(deps.media.visitVideoChunks).toHaveBeenCalledOnce();
   expect(job.status).toBe("completed");
-  expect(job.note).toContain("45 MB");
-  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(job.note).toContain("没有可继续无损切分的关键帧");
+  expect(job.note).toContain("每批 1 张");
+  expect(new Set(sizes)).toEqual(new Set([6, 3, 1]));
+  expect(results.find(r => r.kind === "script").entries.map(e => e.startMs)).toEqual(frames);
 });
 
 it("shrinks batch size for the current task after verified multi-image 400 rejection, without locking later videos", async () => {
