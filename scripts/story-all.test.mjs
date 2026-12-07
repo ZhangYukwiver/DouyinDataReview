@@ -1,4 +1,4 @@
-// 多平台合计的两张页面（报告 › 全部的仪表台、年度回顾）和共用脚本：发进安装包和示例站，但不进安卓；
+// 多平台合计的两张页面（多平台总览看板、画布视图）和共用脚本：发进安装包和示例站，但不进安卓；
 // 页面只讲合起来的数，源码里不能出现平台名、本机采集器地址和链接字段（工作台写进快照前已经剥掉 url / 封面 / 头像）
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -47,7 +47,7 @@ describe("multi-platform story pages", () => {
   it("the bridge reads content-insights.all and speaks the agreed messages", () => {
     const bridge = read(path.join("prototype", BRIDGE));
     expect(bridge).toContain("content-insights.all");
-    for (const type of ["all:privacy", "all:ready", "all:open-recap", "trace:open-dashboard"]) expect(bridge).toContain(`"${type}"`);
+    for (const type of ["all:privacy", "all:ready", "all:open-canvas", "trace:open-dashboard"]) expect(bridge).toContain(`"${type}"`);
     expect(bridge).toMatch(/view:\s*"reportAll"/u);
     // 只认同源、只认父窗口发来的
     expect(bridge).toMatch(/e\.origin !== location\.origin/u);

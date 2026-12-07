@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>年度回顾 · 合起来</title>
+<title>画布视图 · 年度总览</title>
 <style>
 *{box-sizing:border-box}
 :root{
@@ -660,7 +660,7 @@ html.reduce *{animation-duration:.01s!important;animation-delay:0s!important;tra
 // ===================================================================== 数据从哪读
 // 1. 工作台写好的合计（AllBridge.data()，隐私开着时名字已经换好）
 // 2. 读不到：顶层直接打开时用内嵌的合成数据（?data=demo|big|sparse|partial 只在顶层认）；在 iframe 里显示空状态
-const AB = window.AllBridge || { embedded: window.parent !== window, params: new URLSearchParams(location.search), data: () => null, privacy: false, scrub: (x) => x, on() {}, ready() {}, back() {}, openRecap() {} };
+const AB = window.AllBridge || { embedded: window.parent !== window, params: new URLSearchParams(location.search), data: () => null, privacy: false, scrub: (x) => x, on() {}, ready() {}, back() {}, openCanvas() {} };
 const QP = AB.params;
 const TOP = !AB.embedded;
 const SETS = window.__SETS || {};
@@ -1036,7 +1036,7 @@ function fingerprint() {
 }
 function whoamiBody() {
   const S = M.sign;
-  return `<div class="arm">-----BEGIN RECAP SIGNATURE----- ${Y} ${"-".repeat(120)}</div><div class="sg-nm">${esc(S.name)}<small>${esc(S.nameEnglish || "")}</small></div><div class="sg-rd">${esc(S.reading || "")}</div>${fingerprint()}<div class="arm" style="margin-top:10px">-----END RECAP SIGNATURE-----${"-".repeat(120)}</div>`;
+  return `<div class="arm">-----BEGIN YEAR SIGNATURE----- ${Y} ${"-".repeat(120)}</div><div class="sg-nm">${esc(S.name)}<small>${esc(S.nameEnglish || "")}</small></div><div class="sg-rd">${esc(S.reading || "")}</div>${fingerprint()}<div class="arm" style="margin-top:10px">-----END YEAR SIGNATURE-----${"-".repeat(120)}</div>`;
 }
 // 依据：每行连回它来自的那张卡（行存在的前提是那张卡存在）
 function basisRows() {
@@ -1352,8 +1352,8 @@ for (const cl of clusters) {
   cl.head.parent = "root";
 }
 
-// ---------- 00 根：recap --fetch（neofetch） ----------
-const root = node({ id: "root", kind: "root", code: "00", cmd: "recap", arg: "--fetch", what: "这一年合起来", cwd: `~/${Y}`, w: 980, kw: ["总量", "合起来", "一共", "全部", "总数", "总览"] });
+// ---------- 00 根：summary --fetch（neofetch） ----------
+const root = node({ id: "root", kind: "root", code: "00", cmd: "summary", arg: "--fetch", what: "这一年合起来", cwd: `~/${Y}`, w: 980, kw: ["总量", "合起来", "一共", "全部", "总数", "总览"] });
 function glyphRows() {
   const g = [];
   if (M.hasDays && M.weeks.length > 2 && byId.cal) g.push(["每周", spark(M.weeks, M.weekMax), `<b>${N(Math.max(...M.weeks))}</b> 条最多`, "cal"]);
@@ -1389,7 +1389,7 @@ function neoRows() {
   const col = (rs) => `<div class="nf-col">${rs.map(([k, v, d, go, dk]) => `<button type="button" class="nf-r"${go ? ` data-node="${go}"` : ""}${dk ? ` data-k="${esc(dk)}"` : ""}><span class="k">${k}</span><span class="v">${v}</span><span class="d">${d}</span></button>`).join("")}</div>`;
   const big = M.events || M.chatN || 0;
   root.big = big;
-  root.html = `<div class="neo"><div class="nf-top"><div class="nf-logo">${figlet(N(big), 9)}<span class="u">条</span></div><div class="nf-meta"><div class="nf-h"><b>you</b><span class="dim">@</span><b>recap-${Y}</b></div><div class="nf-cap"><b>${Y}</b> · 合起来一共 <b>${N(big)}</b> 条${M.events ? "" : "私信"}</div>${M.hasDays ? `<div class="nf-cap">${mdS(M.r0)} → ${mdS(M.r1)}</div>` : ""}<div class="nf-blocks"><i style="background:var(--h0)"></i><i style="background:var(--h1)"></i><i style="background:var(--h2)"></i><i style="background:var(--h3)"></i><i style="background:var(--h4)"></i><i style="background:var(--g1)"></i></div></div>${glyphRows()}</div>
+  root.html = `<div class="neo"><div class="nf-top"><div class="nf-logo">${figlet(N(big), 9)}<span class="u">条</span></div><div class="nf-meta"><div class="nf-h"><b>you</b><span class="dim">@</span><b>year-${Y}</b></div><div class="nf-cap"><b>${Y}</b> · 合起来一共 <b>${N(big)}</b> 条${M.events ? "" : "私信"}</div>${M.hasDays ? `<div class="nf-cap">${mdS(M.r0)} → ${mdS(M.r1)}</div>` : ""}<div class="nf-blocks"><i style="background:var(--h0)"></i><i style="background:var(--h1)"></i><i style="background:var(--h2)"></i><i style="background:var(--h3)"></i><i style="background:var(--h4)"></i><i style="background:var(--g1)"></i></div></div>${glyphRows()}</div>
     <div class="nf-cols">${col(rows.slice(0, third))}${col(rows.slice(third, third * 2))}${col(rows.slice(third * 2))}</div></div>`;
   const top = [...M.listMax];
   root.far = { t: `${Y} · 合起来`, fig: N(big), unit: "条", sub: [M.lists.length && !M.listMax.solo ? `${ftag(M.listMax)}${top.map((i) => M.lists[i].l).join("、")} <b>${N(M.lists[top[0]].v)}</b> 条` : "", M.lists.length && !M.listMax.solo && M.events ? `占 <b>${P(M.lists[top[0]].v / M.events)}</b>` : "", M.hasDays ? `<b>${N(M.activeDays)}</b> 天有记录` : ""].filter(Boolean), vis: M.lists.length > 1 ? stackOf(M.lists.map((x) => ({ l: x.l, v: x.v })), M.listMax) : null };
@@ -2338,7 +2338,7 @@ const CMDLIST = () => ORDER.map((id) => byId[id]).filter(Boolean).map((n) => ({ 
   .concat(byId.cal && !byId.cal.single ? [{ line: "replay", node: "cal", d: "把这一年从头放一遍", v: "", play: true }] : [])
   .concat(diffDefault() ? [{ line: "diff " + diffDefault().join(" "), node: null, d: "对比两项", v: "", diff: diffDefault() }] : [])
   .concat([{ line: "help", node: null, d: "列出全部命令", v: "", help: true }]);
-const ZH = { 总览: "recap", 总数: "recap", 合起来: "recap", fetch: "recap", neofetch: "recap", 钟点: "clock", 几点: "clock", 小时: "clock", 日历: "cal", 每天: "cal", date: "cal", 月份: "cal --months", 每月: "cal --months", 星期: "cal --week", 周几: "cal --week", 之最: "peak", 最忙: "peak", 最晚: "peak", 一口气: "peak", 话题: "top 话题", 话题榜: "top 话题", 作者: "who", 博主: "who", 形态: "form --media", 时长: "form --dur", 看完: "form --done", 热度: "form --heat", 最火: "form --heat", 最近: "tail", 私信: "ls 私信/", 聊天: "ls 私信/", 常聊: "chat --threads", 会话: "chat --threads", 消息形式: "chat --forms", 词: "uniq -c 词", 高频词: "uniq -c 词", 口头禅: "uniq -c 词", 转发: "top 转发", 推荐流: "feed", 推荐: "feed", 落款: "whoami", 我是谁: "whoami", 依据: "whoami --basis", 回放: "replay", 对比: "diff", 留下: hasLF() ? "diff 喜欢 收藏" : "tree 留下", 记录: "ls 记录/", 帮助: "help", "?": "help", "？": "help", man: "help", 搜索: "grep", find: "grep", search: "grep", words: "uniq -c 词", hours: "clock" };
+const ZH = { 总览: "summary", 总数: "summary", 合起来: "summary", fetch: "summary", neofetch: "summary", 钟点: "clock", 几点: "clock", 小时: "clock", 日历: "cal", 每天: "cal", date: "cal", 月份: "cal --months", 每月: "cal --months", 星期: "cal --week", 周几: "cal --week", 之最: "peak", 最忙: "peak", 最晚: "peak", 一口气: "peak", 话题: "top 话题", 话题榜: "top 话题", 作者: "who", 博主: "who", 形态: "form --media", 时长: "form --dur", 看完: "form --done", 热度: "form --heat", 最火: "form --heat", 最近: "tail", 私信: "ls 私信/", 聊天: "ls 私信/", 常聊: "chat --threads", 会话: "chat --threads", 消息形式: "chat --forms", 词: "uniq -c 词", 高频词: "uniq -c 词", 口头禅: "uniq -c 词", 转发: "top 转发", 推荐流: "feed", 推荐: "feed", 落款: "whoami", 我是谁: "whoami", 依据: "whoami --basis", 回放: "replay", 对比: "diff", 留下: hasLF() ? "diff 喜欢 收藏" : "tree 留下", 记录: "ls 记录/", 帮助: "help", "?": "help", "？": "help", man: "help", 搜索: "grep", find: "grep", search: "grep", words: "uniq -c 词", hours: "clock" };
 const DIRS = Object.fromEntries(clusters.map((cl) => [cl.dir, cl.head.id]));
 const nodeFor = (id) => (byId[id] ? id : null);
 // 解析一行：认得的命令 → {node, o}；认不出参数要明说；认不出命令 → null（走搜索）
@@ -2349,7 +2349,7 @@ function parseLine(line) {
   let grep = null; for (const s of segs.slice(1)) { const t = s.split(/\s+/); if (t[0] === "grep" && t[1]) grep = t.slice(1).join(" "); else if (t[0] === "head" || t[0] === "sort") { /* 排行表自带 */ } else return { err: `不认识的管道「${esc(t[0])}」，能用 grep` }; }
   const need = (id, what) => (nodeFor(id) ? { node: id } : { err: `这一年里没有${what}这一项` });
   switch (c) {
-    case "recap": return { node: "root" };
+    case "summary": return { node: "root" };
     case "ls": { if (!args[0]) return { node: "root" }; const d = args[0].replace(/\/$/, ""); return DIRS[d] ? { node: DIRS[d] } : { err: `没有「${esc(d)}」这个分组，有：${clusters.map((x) => x.dir).join("、")}` }; }
     case "tree": return args[0] === "留下" ? need("kept", "「留下」") : { node: "root" };
     case "clock": { const r = need("clock", "钟点"); if (r.err || !args[0]) return r; const h = parseInt(String(args[0]).replace(/[点時时:：]/g, ""), 10); return h >= 0 && h < 24 ? { node: "clock", o: { hour: h } } : { err: `钟点是 0 到 23，没有「${esc(args[0])}」` }; }
@@ -2669,7 +2669,7 @@ function endBoot() { if (!booting) return; booting = false; world.classList.remo
 // ===================================================================== 开场 / 重排 / 和工作台互通
 function showEmpty() {
   const em = $("#empty"); em.hidden = false; $("#stage").style.display = "none"; hud.style.display = "none";
-  em.innerHTML = `<div class="pl">~${Y ? "/" + esc(Y) : ""}<span class="ps">❯</span>recap</div><div>还没有可合计的记录，先读取一次。</div>${AB.embedded ? `<button type="button" id="eback" style="height:36px;border:1.5px solid var(--ink);background:var(--card);padding:0 14px;font:600 13px var(--sans)">← 工作台</button>` : ""}`;
+  em.innerHTML = `<div class="pl">~${Y ? "/" + esc(Y) : ""}<span class="ps">❯</span>summary</div><div>还没有可合计的记录，先读取一次。</div>${AB.embedded ? `<button type="button" id="eback" style="height:36px;border:1.5px solid var(--ink);background:var(--card);padding:0 14px;font:600 13px var(--sans)">← 工作台</button>` : ""}`;
   const b = $("#eback"); if (b) b.onclick = () => AB.back();
   addEventListener("keydown", (e) => { if (e.key === "Escape" && AB.embedded) AB.back(); });
   if (AB.embedded) { try { window.focus(); if (b) b.focus({ preventScroll: true }); } catch (_) { /* 拿不到焦点就算了 */ } }
@@ -2703,7 +2703,7 @@ addEventListener("resize", () => {
 async function boot() {
   if (EMPTY) { showEmpty(); AB.ready(); window.__ready = true; return; }
   if (AB.embedded) $("#back").hidden = false;
-  $("#ttl").innerHTML = `${esc(Y)} 年度回顾${PICK.src === "demo" ? "<span>演示数据</span>" : ""}`;
+  $("#ttl").innerHTML = `${esc(Y)} 画布视图${PICK.src === "demo" ? "<span>演示数据</span>" : ""}`;
   $("#hint").innerHTML = `<b>拖</b><b>双指</b>平移 <b>滚轮</b><b>捏合</b>缩放 <b>点</b>飞过去 <b>←↑→↓</b>换卡 <b>F</b>全景 <b>/</b>搜或敲命令 <b>⇧点</b>对比 <b>空格</b>巡航${AB.embedded ? " <b>Esc</b>退回" : ""}`;
   qEl.placeholder = "搜话题、作者，或敲 cal、clock…";
   // 本地字体：等就绪，最多 1 秒（不走网络）

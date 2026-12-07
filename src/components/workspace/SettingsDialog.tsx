@@ -339,8 +339,8 @@ function Appearance({ appStyle, appPalette, contentWidth, onChangeAppPalette, on
       ) : null}
       {appStyle === "minimal" ? (
         <View style={styles.row}>
-          <RowCopy detail="极简没有单独的报告页，打开报告时用这一套。" title="打开报告用" />
-          <View accessibilityLabel="打开报告用" accessibilityRole="radiogroup" style={styles.segment} testID="story-style">
+          <RowCopy detail="极简模式下打开抖音单平台报告时使用的样式。" title="抖音单平台年度报告" />
+          <View accessibilityLabel="抖音单平台年度报告样式" accessibilityRole="radiogroup" style={styles.segment} testID="story-style">
             {STORY_STYLES.map((item) => {
               const on = item.key === storyStyle;
               return (

@@ -268,12 +268,12 @@ function allPageUrl(page: string, params: URLSearchParams, options: AllPageOptio
   return `${process.env.EXPO_BASE_URL ?? ""}/story/${page}${query ? `?${query}` : ""}`;
 }
 
-// 报告 › 全部：多平台合计的一屏仪表台，嵌在报告页内容区（同源 iframe），数据从 localStorage 的 content-insights.all 读
+// 报告 › 多平台总览看板：多平台合计的一屏看板，嵌在报告页内容区（同源 iframe），数据从 localStorage 的 content-insights.all 读
 export function buildAllBoardUrl(options: AllPageOptions = {}): string {
   return allPageUrl("story-all-board.html", new URLSearchParams({ embed: "1" }), options);
 }
 
-// 多平台的年度回顾（画布）：和内容年志一样全屏盖在工作台上
-export function buildAllRecapUrl(options: AllPageOptions = {}): string {
+// 多平台画布视图：和内容年志一样全屏盖在工作台上
+export function buildAllCanvasUrl(options: AllPageOptions = {}): string {
   return allPageUrl("story-all-canvas.html", new URLSearchParams(), options);
 }

@@ -1,8 +1,8 @@
-// 多平台合计的两张页面（story-all-board.html 一屏仪表台 / story-all-canvas.html 年度回顾）共用：
+// 多平台合计的两张页面（story-all-board.html 多平台总览看板 / story-all-canvas.html 画布视图）共用：
 // 读工作台算好的合计、隐私换名、和工作台互通消息。页面只展示，不算数。
 //   localStorage["content-insights.all"] = { version: 1, generatedAt, all, masked }   （all 的字段见 .report-work/CONTRACT.md；masked = 隐私开着时显示的那份）
 //   工作台 → 页面：{ type: "all:privacy", on }
-//   页面 → 工作台：all:ready、all:open-recap、trace:open-dashboard { view: "reportAll" }
+//   页面 → 工作台：all:ready、all:open-canvas、trace:open-dashboard { view: "reportAll" }
 (function () {
   "use strict";
   var KEY = "content-insights.all";
@@ -78,7 +78,7 @@
     scrub: scrub,
     on: function (fn) { subs.push(fn); },
     ready: function () { post("all:ready"); },
-    openRecap: function () { post("all:open-recap"); },
+    openCanvas: function () { post("all:open-canvas"); },
     back: function () { post("trace:open-dashboard", { view: "reportAll" }); },
   };
 })();

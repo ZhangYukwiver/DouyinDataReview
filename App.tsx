@@ -109,7 +109,7 @@ import { shouldAutoSync, shouldSuppressBrowserLoginAutoSync } from "./src/servic
 import { createChatAutomaticRequestTracker, createChatStartupRequest } from "./src/services/chatStartup";
 import { sparkRenewJob } from "./src/services/sparkRenew";
 import { commentDmJob } from "./src/services/commentDm";
-import { applyAppPalette, applyAppStyle, buildAllRecapUrl, buildPosterStoryUrl, buildStoryEntryUrl, loadAppPalette, loadAppStyle, loadAssistantFabShown, loadIdentity, saveAppPalette, saveIdentity, loadAssistantInstalled, loadAutoSync, loadFeedShown, loadReadTypes, loadStoryStyle, resolveStoryStyle, saveAppStyle, saveAssistantFabShown, saveAssistantInstalled, saveAutoSync, saveFeedShown, saveReadTypes, saveStoryStyle, type AppPalette, type AppStyle, type StoryStyle, type UserIdentity } from "./src/services/appStyle";
+import { applyAppPalette, applyAppStyle, buildAllCanvasUrl, buildPosterStoryUrl, buildStoryEntryUrl, loadAppPalette, loadAppStyle, loadAssistantFabShown, loadIdentity, saveAppPalette, saveIdentity, loadAssistantInstalled, loadAutoSync, loadFeedShown, loadReadTypes, loadStoryStyle, resolveStoryStyle, saveAppStyle, saveAssistantFabShown, saveAssistantInstalled, saveAutoSync, saveFeedShown, saveReadTypes, saveStoryStyle, type AppPalette, type AppStyle, type StoryStyle, type UserIdentity } from "./src/services/appStyle";
 import { getAssistant, type AssistantVideo, type AssistantView } from "./src/services/assistant";
 import { loadDismissedNotices, loadSiteNotices, saveDismissedNotices, type SiteNotices } from "./src/services/siteNotice";
 import { RELEASE_NOTES } from "./src/components/workspace/releaseNotes";
@@ -139,6 +139,7 @@ import { CatalogWorkspace } from "./src/components/workspace/CatalogWorkspace";
 import { activeAccount, PlatformSwitcher, accountPath, type SetupPlatforms } from "./src/components/workspace/PlatformAccountList";
 import { LoginGate, useWorkspaceRead } from "./src/components/workspace/ContentWorkspaceControls";
 import { isBilibiliSpace, isDouyinSpace, isKuaishouSpace } from "./src/components/workspace/LegacyContentWorkspace";
+import { hasMultiPlatformConnected, isPlatformAccountConnected } from "./src/components/workspace/workspaceViews";
 import { libraryPlatforms, platformLabels, type AccountGroup, type LoginPlatform, type PlatformDirectory, type WorkspacePlatform, workspaceRequest } from "./src/services/contentWorkspace";
 import { clearCreatorCache, Empty, ErrorLine, Loading, SmallButton } from "./src/components/workspace/CreatorKit";
 // @ts-expect-error react-native-web 没给内部模块出类型
@@ -1930,13 +1931,25 @@ function AppContent() {
     setActiveView("summary");
   }
 
-  // ---- 报告 › 全部：抖音 + B站 + 快手合起来的一份 ALL（allTotals.ts），仪表台和年度回顾都只读 content-insights.all ----
+  // ---- 报告 › 多平台总览看板：抖音 + B站 + 快手合起来的一份 ALL（allTotals.ts），看板和画布视图都只读 content-insights.all ----
   // 导入文件时只算导入的抖音，不混当前其他平台；B站/快手账号在对应平台包开启且用过（登录或同步过）时才去取快照
   const archiveMode = displaySnapshot?.source === "archive";
   const biliTotalsAccount = biliEnabled && !archiveMode ? directory?.bilibili.accounts.find((item) => item.id === directory.bilibili.activeId) : undefined;
-  const biliTotalsId = biliTotalsAccount && (biliTotalsAccount.uid || biliTotalsAccount.loggedIn || biliTotalsAccount.lastSyncedAt) ? biliTotalsAccount.id : null;
+  const biliTotalsId = biliTotalsAccount && isPlatformAccountConnected(biliTotalsAccount) ? biliTotalsAccount.id : null;
   const ksTotalsAccount = kuaishouEnabled && !archiveMode ? directory?.kuaishou?.accounts.find((item) => item.id === directory.kuaishou?.activeId) : undefined;
-  const ksTotalsId = ksTotalsAccount && (ksTotalsAccount.uid || ksTotalsAccount.loggedIn || ksTotalsAccount.lastSyncedAt) ? ksTotalsAccount.id : null;
+  const ksTotalsId = ksTotalsAccount && isPlatformAccountConnected(ksTotalsAccount) ? ksTotalsAccount.id : null;
+  const douyinConnected = Boolean(
+    collectorStatus?.account
+    || countPersonalRecords(workspaceRecords) > 0
+    || (displaySnapshot?.chatMessages.length ?? 0) > 0,
+  );
+  const multiPlatformConnected = hasMultiPlatformConnected({
+    archiveMode,
+    douyinConnected,
+    biliEnabled,
+    kuaishouEnabled,
+    directory,
+  });
   // 这几样变了才重取别的平台的数据；B站/快手同步过以后账号的 lastSyncedAt 会变
   const allExtrasKey = [
     collectorUrl, collectorToken ?? "", archiveMode ? "archive" : "",
@@ -2068,7 +2081,7 @@ function AppContent() {
   const allShown = allWanted && Boolean(allFresh?.all && !allFresh.all.empty);
   useEffect(() => { if (allShown) allBoardSeenRef.current = true; }, [allShown]);
 
-  async function openAllRecap() {
+  async function openAllCanvas() {
     if (!storyMode) return;
     const epoch = allEpochRef.current;
     // 先确保 localStorage 里是最新的合计（输入没变就用缓存，不重算）
@@ -2077,8 +2090,8 @@ function AppContent() {
     // 等的这几秒里切到了别的页、或者已经开了别的报告：不再弹
     if (!allViewRef.current.onAll || allViewRef.current.story) return;
     unlockAchievement("my-year");
-    setStoryLook({ title: "年度回顾", background: ALL_PAGE_BACKGROUND });
-    setStorySrc(buildAllRecapUrl({ privacy }));
+    setStoryLook({ title: "多平台画布视图", background: ALL_PAGE_BACKGROUND });
+    setStorySrc(buildAllCanvasUrl({ privacy }));
   }
 
   function replayStory() {
@@ -2533,9 +2546,10 @@ function AppContent() {
             confirmIncrementalSync(onAll ? () => { allRefreshRef.current = true; } : undefined);
           }}
           allBoard={storySrc ? null : <AllBoardFrame empty={!allFresh?.all || allFresh.all.empty} pending={!allFresh} failed={Boolean(allFresh && !allFresh.all)} privacy={privacy}
-            again={allBoardSeenRef.current} onOpenRecap={() => void openAllRecap()} />}
-          onOpenAllRecap={() => void openAllRecap()}
-          allRecapReady={Boolean(allTotals?.all && !allTotals.all.empty)}
+            again={allBoardSeenRef.current} onOpenCanvas={() => void openAllCanvas()} />}
+          multiPlatformConnected={multiPlatformConnected}
+          onOpenAllCanvas={() => void openAllCanvas()}
+          allCanvasReady={Boolean(allTotals?.all && !allTotals.all.empty)}
           onTogglePrivacy={() => setPrivacy((value) => !value)}
           privacy={privacy}
           records={workspaceRecords}

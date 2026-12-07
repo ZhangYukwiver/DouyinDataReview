@@ -59,10 +59,10 @@ export interface ConsumerShellProps {
   onReplayStory: () => void;
   replayLabel: string;
   reportReady: boolean;
-  /** Web 端支持「报告 › 全部」多平台合计仪表台 */
+  /** Web 端支持「报告 › 多平台总览看板」 */
   allBoardEnabled?: boolean;
-  onOpenAllRecap?: () => void;
-  allRecapReady?: boolean;
+  onOpenAllCanvas?: () => void;
+  allCanvasReady?: boolean;
   query: string;
   onQuery: (query: string) => void;
   /** 多账号切换：收进二级页签最右，不另占一行 */
@@ -106,14 +106,14 @@ export function ConsumerShell(props: ConsumerShellProps) {
     const isAll = view === "reportAll";
     if (!isAll) left = [tab("summary", "这一年"), tab("highlights", "最近有什么变化")];
     if (props.allBoardEnabled) {
-      chips = [tab("reportAll", "全部"), { key: "douyin", label: "抖音", on: !isAll, go: () => go(lastDouyinReport.current) }];
+      chips = [tab("reportAll", "多平台总览看板"), { key: "douyin", label: "抖音单平台年度报告", on: !isAll, go: () => go(lastDouyinReport.current) }];
     }
     action = isAll ? (
-      props.onOpenAllRecap ? (
-        <Pressable accessibilityRole="button" disabled={!props.allRecapReady} {...fx({ hover: "tint" })} onPress={props.onOpenAllRecap}
-          style={[s.ink, !props.allRecapReady && s.disabled, pointer]} testID="workspace-open-year">
+      props.onOpenAllCanvas ? (
+        <Pressable accessibilityLabel="打开多平台画布视图" accessibilityRole="button" disabled={!props.allCanvasReady} {...fx({ hover: "tint" })} onPress={props.onOpenAllCanvas}
+          style={[s.ink, !props.allCanvasReady && s.disabled, pointer]} testID="workspace-open-year">
           <Sparkles color={color.white} size={15} strokeWidth={2} />
-          <Text style={s.inkText}>打开年度回顾</Text>
+          <Text style={s.inkText}>打开画布视图</Text>
         </Pressable>
       ) : null
     ) : (

@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>年度数据台</title>
-<!-- 多平台合计的一屏仪表台：嵌在工作台报告页「全部」里（?embed=1，同源 iframe）。只展示工作台算好的合计，不算数。
+<title>多平台总览看板</title>
+<!-- 多平台总览看板：嵌在工作台报告页里（?embed=1，同源 iframe）。只展示工作台算好的合计，不算数。
      数据：story-all-bridge.js 读 localStorage["content-insights.all"]；顶层直接打开、没有本机合计时用页尾内嵌的合成演示（?data=demo|big|sparse|partial|none|blank 调试用）。
      字体不走网络（桌面版离线），颜色和工作台「极简」风格同一套浅色 token。 -->
 <script src="story-all-bridge.js"></script>
@@ -655,8 +655,8 @@ body.portrait .zb.p2{grid-template-columns:minmax(0,1fr) minmax(0,1fr)!important
 .cml.sparse>span:nth-child(even){visibility:hidden}
 .hp-embed{grid-column:1/-1;margin:.4rem 0 0;font:1.05rem/1.5 var(--cjk);color:var(--mute)}
 body:not(.embed) .hp-embed{display:none}
-/* 嵌入时「打开年度回顾」用工作台顶栏那一个（报告页顶栏右边），这里不再放第二个 */
-body.embed .brand,body.embed #bpv,body.embed .hp-pv,body.embed #brecap{display:none}
+/* 嵌入时「打开画布视图」用工作台顶栏那一个（报告页顶栏右边），这里不再放第二个 */
+body.embed .brand,body.embed #bpv,body.embed .hp-pv,body.embed #bcanvas{display:none}
 body.embed #app{padding:0 .8rem}
 body.embed #hd{height:2.9rem;gap:1.1rem}
 body.embed .meta{color:var(--ink2);font-weight:600}
@@ -690,7 +690,7 @@ body.empty #board{padding:0;background:var(--bg)}
     <div class="meta" id="meta"></div>
     <div class="stat" id="stat"><i class="dot"></i><span id="statx">正在回放这一年</span><button id="toend" class="kb" title="End：回到全年"><b>End</b>回全年</button></div>
     <div class="sp"></div>
-    <button class="kb rcp" id="brecap" title="把这一年的合计铺成一张能拖能放大的画布"><span>打开年度回顾</span><b>›</b></button>
+    <button class="kb rcp" id="bcanvas" title="把这一年的合计铺成一张能拖能放大的画布"><span>打开画布视图</span><b>›</b></button>
     <label class="srch" title="按 / 开始搜"><span>/</span><input id="q" placeholder="搜话题、作者、词" autocomplete="off" spellcheck="false"><em id="qn"></em></label>
     <button class="kb" id="bpv" title="名字和标题换成占位名"><b>P</b>隐私</button>
     <button class="kb" id="bhelp" title="快捷键"><b>?</b><span>快捷键</span></button>
@@ -2295,16 +2295,16 @@ function helpOn() { return $("#help").classList.contains("on"); }
 function showHelp(on) { $("#help").classList.toggle("on", on); if (!on) maybeReload(); }
 $("#bhelp").addEventListener("click", () => showHelp(!helpOn()));
 $("#help").addEventListener("click", () => showHelp(false));
-// 年度回顾：嵌在工作台里交给工作台开（全屏画布）；顶层打开时直接跳过去
-function openRecap() {
+// 画布视图：嵌在工作台里交给工作台开（全屏画布）；顶层打开时直接跳过去
+function openCanvas() {
   if (EMPTY) return;
-  if (EMBED) { if (B) B.openRecap(); return; }
+  if (EMBED) { if (B) B.openCanvas(); return; }
   const q = new URLSearchParams();
   if (SET !== "live" && SET !== "demo") q.set("data", SET);
   if (PRIV) q.set("privacy", "1");
   location.href = "story-all-canvas.html" + (q.toString() ? "?" + q : "");
 }
-$("#brecap").addEventListener("click", openRecap);
+$("#bcanvas").addEventListener("click", openCanvas);
 // 开场时动一下鼠标就接手（跳到全年）
 let moved = 0, lastXY = null;
 addEventListener("pointermove", (e) => {

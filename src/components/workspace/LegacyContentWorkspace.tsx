@@ -196,11 +196,13 @@ export interface ContentWorkspaceProps {
   storyStyle?: StoryStyle;
   /** 打开设置面板（可指定页签）；不传账号菜单里就没有「设置」「切换账号」 */
   onOpenPreferences?: (section?: SettingsSection) => void;
-  /** 报告 › 全部：多平台合计的仪表台（App 传节点，年度回顾盖着时传 null） */
+  /** 报告 › 多平台总览看板（App 传节点，画布视图盖着时传 null） */
   allBoard?: React.ReactNode;
-  /** 报告 › 全部顶栏的「打开年度回顾」；allRecapReady 为假（还没有可合计的记录）时置灰 */
-  onOpenAllRecap?: () => void;
-  allRecapReady?: boolean;
+  /** 首页年度卡是否展示「多平台总览」按钮：仅已接入多个平台的用户展示 */
+  multiPlatformConnected?: boolean;
+  /** 报告 › 多平台总览看板顶栏的「打开画布视图」；allCanvasReady 为假（还没有可合计的记录）时置灰 */
+  onOpenAllCanvas?: () => void;
+  allCanvasReady?: boolean;
   /** 极简风格的新外壳（顶栏 + 首页 / 我 / 搜索）要的东西；不传就还是侧栏 */
   consumer?: ConsumerOptions;
 }
@@ -330,14 +332,15 @@ export function ContentWorkspace({
   storyStyle = DEFAULT_STORY_STYLE,
   onOpenPreferences,
   allBoard,
-  onOpenAllRecap,
-  allRecapReady = false,
+  multiPlatformConnected = false,
+  onOpenAllCanvas,
+  allCanvasReady = false,
   consumer,
 }: ContentWorkspaceProps) {
   const { width, height } = useWindowDimensions();
   const mobile = width < 720;
   const story = resolveStoryStyle(appStyle, storyStyle);
-  const replayLabel = story === "poster" ? "重看年度海报" : "重读内容年志";
+  const replayLabel = story === "poster" ? "重看抖音年度海报" : "重读抖音内容年志";
   // reportView 只认抖音的两页报告（页签、重读年志、更新提示跟它走）；reportSide 还算上多平台的「全部」，只管侧栏
   const reportView = isReportView(activeView);
   const reportSide = isReportSide(activeView);
@@ -606,7 +609,7 @@ export function ContentWorkspace({
   const syncNote = loginMissing ? (loginExpired ? "登录失效了" : "还没登录抖音") : busy ? "正在同步…" : syncFailed ? "同步出错了"
     : updatedAt ? `${relativeTime(updatedAt)}同步过` : chatConnected ? "已连接" : "还没连接";
   const homePage = consumer && activeView === "home" ? (
-    <HomePage allBoardEnabled={allBoard !== undefined && Platform.OS === "web"} busy={busy} chatConversations={reportChats.chatConversations} chatMessages={reportChats.chatMessages} connection={commentsConnection ?? null}
+    <HomePage allBoardEnabled={allBoard !== undefined && Platform.OS === "web" && multiPlatformConnected} busy={busy} chatConversations={reportChats.chatConversations} chatMessages={reportChats.chatMessages} connection={commentsConnection ?? null}
       identity={consumer.identity ?? []} model={model} name={accountTitle} onGo={changeView} onPlay={playRecord} onReplayStory={onReplayStory}
       onSync={onSync} owner={owner} privacy={privacy} records={records} replayLabel={replayLabel} selfId={status?.account?.uid?.trim() || null}
       syncNote={syncNote} updatedAt={updatedAt} />
@@ -722,8 +725,8 @@ export function ContentWorkspace({
         onReplayStory={onReplayStory}
         onTogglePrivacy={onTogglePrivacy}
         allBoardEnabled={allBoard !== undefined && Platform.OS === "web"}
-        onOpenAllRecap={onOpenAllRecap}
-        allRecapReady={allRecapReady}
+        onOpenAllCanvas={onOpenAllCanvas}
+        allCanvasReady={allCanvasReady}
         platforms={{ bilibili: Boolean(bilibiliViews), kuaishou: Boolean(kuaishouViews), heybox: Boolean(heybox), allFeed: allFeedOn }}
         privacy={privacy}
         query={searchText}
@@ -849,18 +852,18 @@ export function ContentWorkspace({
                 <Sparkles color={color.accent} size={16} strokeWidth={2} />
                 <Text numberOfLines={1} style={styles.replayButtonText}>{replayLabel}</Text>
               </Pressable>
-            ) : activeView === "reportAll" && onOpenAllRecap ? (
+            ) : activeView === "reportAll" && onOpenAllCanvas ? (
               <Pressable
-                accessibilityLabel="打开年度回顾"
+                accessibilityLabel="打开多平台画布视图"
                 accessibilityRole="button"
-                disabled={!allRecapReady}
+                disabled={!allCanvasReady}
                 {...fx({ hover: "raise", ws: "btn w-replaybtn" })}
-                onPress={onOpenAllRecap}
-                style={({ pressed }) => [styles.replayButton, !allRecapReady && styles.buttonDisabled, pressed && styles.buttonPressed, webPointer]}
+                onPress={onOpenAllCanvas}
+                style={({ pressed }) => [styles.replayButton, !allCanvasReady && styles.buttonDisabled, pressed && styles.buttonPressed, webPointer]}
                 testID="workspace-open-year"
               >
                 <Sparkles color={color.accent} size={16} strokeWidth={2} />
-                <Text numberOfLines={1} style={styles.replayButtonText}>打开年度回顾</Text>
+                <Text numberOfLines={1} style={styles.replayButtonText}>打开画布视图</Text>
               </Pressable>
             ) : null}
             {(!activeTool || platformActive || ["catalog", "heybox", "topics", "knowledge", "studio"].includes(activeView)) ? <Pressable

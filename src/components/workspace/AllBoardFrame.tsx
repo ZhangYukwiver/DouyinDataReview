@@ -3,7 +3,7 @@ import { Platform, StyleSheet, Text, View } from "react-native";
 
 import { buildAllBoardUrl } from "../../services/appStyle";
 
-// 仪表台、年度回顾页面自己的底色（极简风格的浅色 canvas），iframe 首帧画出来之前不闪别的颜色
+// 多平台总览看板、画布视图自己的底色（极简风格的浅色 canvas），iframe 首帧画出来之前不闪别的颜色
 export const ALL_PAGE_BACKGROUND = "#F2F4F2";
 const BOARD_BACKGROUND = ALL_PAGE_BACKGROUND;
 
@@ -15,17 +15,17 @@ export interface AllBoardFrameProps {
   /** 算崩了（不该出现）：说一句，不一直转「正在合计」 */
   failed?: boolean;
   privacy: boolean;
-  /** 从年度回顾回来：跳过开场 */
+  /** 从画布视图回来：跳过开场 */
   again: boolean;
-  onOpenRecap: () => void;
+  onOpenCanvas: () => void;
 }
 
 /**
- * 报告 › 全部：多平台合计的一屏仪表台（public/story/story-all-board.html），以同源 iframe 填满报告页内容区。
+ * 报告 › 多平台总览看板（public/story/story-all-board.html），以同源 iframe 填满报告页内容区。
  * 数据由 App 写进 localStorage（content-insights.all），页面自己读、收 storage 事件；地址只在挂载时定一次，
  * 隐私开关之后都走 postMessage（all:privacy），不改地址（改了整页会重载）。不抢焦点：工作台的快捷键照常用。
  */
-export function AllBoardFrame({ empty, pending, failed = false, privacy, again, onOpenRecap }: AllBoardFrameProps) {
+export function AllBoardFrame({ empty, pending, failed = false, privacy, again, onOpenCanvas }: AllBoardFrameProps) {
   if (Platform.OS !== "web") return null;
   if (empty || pending) {
     return (
@@ -34,26 +34,26 @@ export function AllBoardFrame({ empty, pending, failed = false, privacy, again, 
       </View>
     );
   }
-  return <BoardFrame privacy={privacy} again={again} onOpenRecap={onOpenRecap} />;
+  return <BoardFrame privacy={privacy} again={again} onOpenCanvas={onOpenCanvas} />;
 }
 
-function BoardFrame({ privacy, again, onOpenRecap }: Pick<AllBoardFrameProps, "privacy" | "again" | "onOpenRecap">) {
+function BoardFrame({ privacy, again, onOpenCanvas }: Pick<AllBoardFrameProps, "privacy" | "again" | "onOpenCanvas">) {
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const [src] = useState(() => buildAllBoardUrl({ privacy, again }));
   const privacyRef = useRef(privacy);
   privacyRef.current = privacy;
-  const recapRef = useRef(onOpenRecap);
-  recapRef.current = onOpenRecap;
+  const canvasRef = useRef(onOpenCanvas);
+  canvasRef.current = onOpenCanvas;
 
   useEffect(() => {
     if (typeof window === "undefined") return undefined;
     const onMessage = (event: MessageEvent) => {
       const frame = frameRef.current?.contentWindow;
-      // 只认这一个 iframe 发来的：同源别的页面（年度回顾、内容年志）也会发 all:* / trace:*
+      // 只认这一个 iframe 发来的：同源别的页面（画布视图、抖音内容年志）也会发 all:* / trace:*
       if (!frame || event.origin !== window.location.origin || event.source !== frame) return;
       const type = (event.data as { type?: unknown } | null)?.type;
       if (type === "all:ready") frame.postMessage({ type: "all:privacy", on: privacyRef.current }, window.location.origin);
-      else if (type === "all:open-recap") recapRef.current();
+      else if (type === "all:open-canvas") canvasRef.current();
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
@@ -66,7 +66,7 @@ function BoardFrame({ privacy, again, onOpenRecap }: Pick<AllBoardFrameProps, "p
 
   return (
     <View style={styles.root} testID="all-board">
-      <iframe ref={frameRef} src={src} style={frameStyle} title="多平台仪表台" />
+      <iframe ref={frameRef} src={src} style={frameStyle} title="多平台总览看板" />
     </View>
   );
 }
