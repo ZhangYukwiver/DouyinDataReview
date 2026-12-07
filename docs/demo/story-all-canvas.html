@@ -690,7 +690,11 @@ const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
 const has = (v) => v !== null && v !== undefined;
 const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-const strip = (h) => String(h).replace(/<[^>]+>/g, "");
+function textFromMarkup(markup) {
+  const template = document.createElement("template");
+  template.innerHTML = markup;
+  return template.content.textContent;
+}
 const N = (v) => Math.round(v || 0).toLocaleString("en-US");
 const P = (v) => { const x = v * 100; if (x > 0 && x < 0.1) return "<0.1%"; return (x >= 99.95 ? "100" : x.toFixed(1).replace(/\.0$/, "")) + "%"; };
 const WDN = ["一", "二", "三", "四", "五", "六", "日"];
@@ -706,7 +710,6 @@ const mins = (m) => (m < 60 ? `${m} 分钟` : `${Math.floor(m / 60)} 小时${m %
 const wan = (v) => (v >= 10000 ? (v / 10000).toFixed(v >= 1e6 ? 0 : 1).replace(/\.0$/, "") + " 万" : N(v));
 const nightTxt = (t) => { const h = Number(t.slice(0, 2)); return (h < 5 ? "凌晨 " : h < 12 ? "上午 " : h < 18 ? "下午 " : "晚上 ") + t; };
 const hourName = (h) => { const p = h < 5 ? "凌晨" : h < 8 ? "早上" : h < 12 ? "上午" : h < 13 ? "中午" : h < 18 ? "下午" : "晚上"; return `${p} ${h > 12 ? h - 12 : h} 点`; };
-const cssq = (s) => (window.CSS && CSS.escape ? CSS.escape(s) : String(s).replace(/"/g, '\\"'));
 // 「最多」的下标集合（并列都在里面）。只有一项有数时谈不上「最多」：has() 一律 false，不标；遍历仍给出那一项
 class MaxSet extends Set { has(i) { return !this.solo && super.has(i); } }
 function maxSet(vals) { let m = -Infinity; for (const v of vals) if (v > m) m = v; const s = new MaxSet(); if (m > 0) vals.forEach((v, i) => { if (v === m) s.add(i); }); s.solo = vals.filter((v) => v > 0).length < 2; return s; }
@@ -1255,7 +1258,7 @@ if (M.media || M.durs || M.prog || M.heat) {
   }
   cl.mx = mx.length ? `<span class="m">${mx.join("、")}</span> <em class="tag">◀ ${mx.length > 1 ? "各项" : ""}最多</em>` : "";
   cl.stats = [M.durs && A.durations.median > 0 ? `<span class="stat">正中间 <b>${dur(A.durations.median).replace(/ /g, "")}</b></span>` : "", M.prog ? `<span class="stat">看完 <b>${P(M.prog.done || 0)}</b></span>` : ""].filter(Boolean);
-  cl.far = { segs: [mx.length ? `${ftag(new Set([0]))}${mx.join("、")}` : "", ...cl.stats.map(strip).slice(0, 2)] };
+  cl.far = { segs: [mx.length ? `${ftag(new Set([0]))}${mx.join("、")}` : "", ...cl.stats.map((stat) => esc(textFromMarkup(stat))).slice(0, 2)] };
   cl.cap = "什么样的、多长的、看完没有、有多火";
 }
 
@@ -1335,7 +1338,7 @@ if (clById.sign) {
   BASIS = basisRows().filter((r) => ok(r[4])).map((r) => (r[4] = fix(r[4]), r));
   if (BASIS.length) {
     card(clById.sign, { id: "basis", code: "08.2", cmd: "whoami", arg: "--basis", what: "为什么是这三个词", w: 480, html: basisBody(BASIS),
-      far: { t: "为什么是这三个词", ts: "依据", big: String(BASIS.length), unit: "条依据", sub: [`${BASIS[0][0]} <b>${BASIS[0][5] ? strip(BASIS[0][1]) : esc(BASIS[0][1])}</b> ${BASIS[0][2]}`], vis: null },
+      far: { t: "为什么是这三个词", ts: "依据", big: String(BASIS.length), unit: "条依据", sub: [`${BASIS[0][0]} <b>${esc(BASIS[0][5] ? textFromMarkup(BASIS[0][1]) : BASIS[0][1])}</b> ${BASIS[0][2]}`], vis: null },
       cap: `为什么是这三个词：<b>${BASIS.length}</b> 条依据，各连回一张卡`, kw: ["依据", "为什么", "三个词"], leaf: { v: `${BASIS.length}<small>条</small>` } });
   }
 }
@@ -2324,8 +2327,8 @@ function buildIndex() {
   IDX.length = 0;
   idx("总量", `${Y} 合起来`, `${N(root.big)} 条`, "root", null, root.kw);
   for (const cl of clusters) {
-    idx("分组", cl.name, strip(cl.stats && cl.stats[0] ? cl.stats[0] : ""), cl.head.id, null, cl.kw);
-    for (const k of cl.kids) idx("字段", k.what, k.leaf ? strip(k.leaf.v) : "", k.id, null, [...(k.kw || []), k.cmd, k.arg || ""]);
+    idx("分组", cl.name, textFromMarkup(cl.stats && cl.stats[0] ? cl.stats[0] : ""), cl.head.id, null, cl.kw);
+    for (const k of cl.kids) idx("字段", k.what, k.leaf ? textFromMarkup(k.leaf.v) : "", k.id, null, [...(k.kw || []), k.cmd, k.arg || ""]);
   }
   if (M.topics) M.topics.top.forEach((r, i) => idx("话题", "#" + r.name, `${N(r.count)} 个作品`, "topics", "T-" + i, [r.name]));
   if (M.creators) M.creators.top.forEach((r, i) => idx("作者", r.name, `${N(r.count)} 个作品`, "who", "C-" + i));
@@ -2335,7 +2338,7 @@ function buildIndex() {
   if (byId.recent) M.recent.slice(0, 8).forEach((r, i) => idx("最近留下", r.title, r.author || "", "recent", "rc-" + i, [r.author || ""]));
 }
 // 命令：每张卡的提示符就是它的命令；另认几个中文叫法
-const CMDLIST = () => ORDER.map((id) => byId[id]).filter(Boolean).map((n) => ({ line: n.cmd + (n.arg ? " " + n.arg : ""), node: n.id, d: n.kind === "head" ? clById[n.cl].name : n.what, v: n.leaf ? strip(n.leaf.v) : n.kind === "root" ? N(root.big) + " 条" : "" }))
+const CMDLIST = () => ORDER.map((id) => byId[id]).filter(Boolean).map((n) => ({ line: n.cmd + (n.arg ? " " + n.arg : ""), node: n.id, d: n.kind === "head" ? clById[n.cl].name : n.what, v: n.leaf ? textFromMarkup(n.leaf.v) : n.kind === "root" ? N(root.big) + " 条" : "" }))
   .concat(byId.cal && !byId.cal.single ? [{ line: "replay", node: "cal", d: "把这一年从头放一遍", v: "", play: true }] : [])
   .concat(diffDefault() ? [{ line: "diff " + diffDefault().join(" "), node: null, d: "对比两项", v: "", diff: diffDefault() }] : [])
   .concat([{ line: "help", node: null, d: "列出全部命令", v: "", help: true }]);
