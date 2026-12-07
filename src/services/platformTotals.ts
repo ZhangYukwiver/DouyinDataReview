@@ -244,14 +244,17 @@ export function biliToRecords(raw: unknown): PersonalRecordCollection {
     };
     if (sources.includes("history")) {
       const completed = item.completed === true || item.progress === -1;
-      const progress = completed && duration !== null ? duration : finiteCount(item.progress) ? item.progress : null;
+      const progress = finiteCount(item.progress) ? item.progress : null;
+      const watchProgress = completed
+        ? { watchedSeconds: duration ?? progress, percent: 100 }
+        : progress === null ? null : { watchedSeconds: progress, percent: duration ? Math.min(100, progress / duration * 100) : null };
       const watchedAt = typeof item.watchedAt === "string" ? item.watchedAt : null;
       records.watch_history.push({
         ...base,
         id: `bilibili:history:${item.bvid}`,
         occurredAt: watchedAt,
         occurredAtSource: validTime(watchedAt) === null ? "unknown" : "platform_action",
-        watchProgress: progress === null ? null : { watchedSeconds: progress, percent: duration ? Math.min(100, progress / duration * 100) : null },
+        watchProgress,
         ...(completed ? { watchCompleted: true } : typeof item.completed === "boolean" ? { watchCompleted: item.completed } : {}),
       });
     }

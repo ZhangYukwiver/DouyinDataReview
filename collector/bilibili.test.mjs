@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { bvidFromUrl, mergeItems, normalizeAccount, normalizeFolder, normalizeItem, normalizeBvid } from "./bilibili.mjs";
 import { createBilibili } from "./bilibili.mjs";
+import { biliToRecords, buildPlatformTotals } from "../src/services/platformTotals";
 
 describe("bilibili normalization", () => {
   it("accepts canonical BVIDs and derives them from Bilibili links", () => {
@@ -156,6 +157,53 @@ async function waitForJob(service, accountId, id) {
 }
 
 describe("bilibili sync safety", () => {
+  it("counts completed history with unknown duration after a favorites-only sync", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "bilibili-watch-progress-"));
+    const history = [
+      { bvid: "BV1000000001", progress: -1, duration: 120, stat: { like: 17 } },
+      { bvid: "BV1000000002", progress: -1, tname: "音乐", tag_name: "备用分类", stat: { like: 0 } },
+      { bvid: "BV1000000003", progress: 0, duration: 100, stat: { view: 80 } },
+      { bvid: "BV1000000004", progress: 40, duration: 100 },
+    ];
+    const responses = {
+      "/x/web-interface/nav": { isLogin: true, mid: 123, uname: "测试账号" },
+      "/x/v2/history": history,
+      "/x/v3/fav/folder/created/list-all": { list: [{ id: 10, title: "默认夹", media_count: 2 }] },
+      "/x/v3/fav/resource/list": { has_more: false, medias: history.slice(0, 2).map(({ bvid }) => ({ bvid })) },
+    };
+    const page = { evaluate: async (_callback, target) => {
+      const data = responses[new URL(target).pathname];
+      if (!data) throw new Error(`Unexpected fixture request ${target}`);
+      return { status: 200, body: { code: 0, data } };
+    } };
+    const service = createBilibili({ dataDirectory: directory, requestDelayMs: 0, openApi: async () => apiOf({ pages: () => [page] }) });
+    try {
+      for (const list of ["history", "favorites"]) {
+        const job = service.startSync("default", { lists: [list] });
+        expect((await waitForJob(service, "default", job.id)).job.state).toBe("done");
+      }
+      const snapshot = await service.readSnapshot("default");
+      expect(snapshot.items).toMatchObject([
+        { progress: 120, completed: true, durationSeconds: 120, stats: { likeCount: 17 }, sources: ["history", "favorite"] },
+        { progress: null, completed: true, durationSeconds: null, category: "音乐", stats: { likeCount: 0 }, sources: ["history", "favorite"] },
+        { progress: 0, completed: false, stats: { likeCount: null } },
+        { progress: 40, completed: false, stats: { likeCount: null } },
+      ]);
+      expect(biliToRecords(snapshot).watch_history).toMatchObject([
+        { watchCompleted: true, watchProgress: { watchedSeconds: 120, percent: 100 }, stats: { diggCount: 17 } },
+        { watchCompleted: true, durationSeconds: null, watchProgress: { watchedSeconds: null, percent: 100 }, stats: { diggCount: 0 } },
+        { watchCompleted: false, watchProgress: { watchedSeconds: 0, percent: 0 }, stats: { diggCount: null } },
+        { watchCompleted: false, watchProgress: { watchedSeconds: 40, percent: 40 } },
+      ]);
+      const story = { counts: { chat: 0 }, source: { updatedAt: null } };
+      const totals = buildPlatformTotals({ story, feeds: { bilibili: snapshot } });
+      expect(totals.platforms.bilibili).toMatchObject({
+        lists: { liked: null }, heat: { sampled: 2, median: 0, hottest: { count: 17 } },
+        merge: { progress: { done: 2, mid: 1, shallow: 1 }, tags: null },
+      });
+    } finally { await service.close(); await rm(directory, { recursive: true, force: true }); }
+  });
+
   it("keeps outer history metadata and clears obsolete favorite times only on full replacement", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "bilibili-dashboard-"));
     const removed = "BV1000000001";
