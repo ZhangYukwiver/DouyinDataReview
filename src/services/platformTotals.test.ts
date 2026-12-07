@@ -141,6 +141,17 @@ describe("bilibili adapter", () => {
     expect(records.favorite_videos[0]).toMatchObject({ occurredAt: null, occurredAtSource: "unknown", topics: [], durationSeconds: 45 });
   });
 
+  it("treats raw bilibili progress=-1 as completed watch when duration is present", () => {
+    const rawCompleted: BilibiliSnapshot = {
+      ...bili,
+      items: [item("BV1zzzzzzzzz", { sources: ["history"], watchedAt: "2026-11-12T22:00:00+08:00", durationSeconds: 420, progress: -1 })],
+    };
+    const records = biliToRecords(rawCompleted);
+    expect(records.watch_history[0]).toMatchObject({ watchCompleted: true, watchProgress: { watchedSeconds: 420, percent: 100 } });
+    const slice = buildPlatformTotals({ story: storyOf(douyin), feeds: { douyin, bilibili: rawCompleted } }).platforms.bilibili!;
+    expect(slice.merge!.progress).toEqual({ done: 1, mid: 0, shallow: 0 });
+  });
+
   it("takes broken snapshots as empty", () => {
     for (const raw of [undefined, null, "x", 3, [], { items: "x" }, { items: [null, 1, { bvid: 5 }, { bvid: "BV1", sources: "history" }] }]) expect(biliToRecords(raw)).toEqual(createEmptyPersonalRecords());
   });
@@ -284,6 +295,11 @@ describe("buildPlatformTotals", () => {
     const before = JSON.stringify(story);
     buildPlatformTotals({ story, feeds: { douyin, bilibili: bili }, directory });
     expect(JSON.stringify(story)).toBe(before);
+  });
+
+  it("marks unread chat permission with zero messages as null rather than 0", () => {
+    const totals = buildPlatformTotals({ story, feeds: { douyin }, unread: { douyin: ["chat"] } });
+    expect(totals.platforms.douyin!.lists.chat).toBeNull();
   });
 
   it("dates the volume by the latest timed record on any platform with content", () => {

@@ -180,11 +180,12 @@ describe("HomePage multi-platform entry visibility", () => {
 });
 
 describe("ConsumerShell report naming distinction", () => {
-  it("clearly distinguishes 多平台总览看板, 画布视图, and 抖音单平台年度报告 in the report area", () => {
+  it("clearly distinguishes 多平台总览看板, 多平台年度报告, and 抖音单平台年度报告 in the report area", () => {
     const boardHtml = renderToStaticMarkup(React.createElement(ConsumerShell, baseShellProps({ view: "reportAll" }), null));
     expect(boardHtml).toContain("多平台总览看板");
     expect(boardHtml).toContain("抖音单平台年度报告");
-    expect(boardHtml).toContain("打开画布视图");
+    expect(boardHtml).toContain("打开多平台年度报告");
+    expect(boardHtml).not.toContain("画布视图");
     expect(boardHtml).not.toContain("打开年度回顾");
 
     const douyinHtml = renderToStaticMarkup(React.createElement(ConsumerShell, baseShellProps({ view: "summary" }), null));

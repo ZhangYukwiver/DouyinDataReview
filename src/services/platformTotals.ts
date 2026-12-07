@@ -150,8 +150,8 @@ export interface PlatformTotalsSource {
   /** 各平台接口原样返回的东西，键是适配器的 key（抖音给记录）。没给 / undefined = 没取到，不参与；null = 取到了、没有内容 */
   feeds: Partial<Record<PlatformKey, unknown>>;
   feedEvents?: readonly FeedFilterEvent[] | null;
-  /** 各平台这次没选着读的几类（设置里没勾）：手上也一条没有就记 null（没读过），不记 0（读过、是空的） */
-  unread?: Partial<Record<PlatformKey, ReadonlyArray<"watch" | "liked" | "favorite">>> | null;
+  /** 各平台这次没选着读的几类（设置里没勾，或凭据未授权读私信）：手上也一条没有就记 null（没读过），不记 0（读过、是空的） */
+  unread?: Partial<Record<PlatformKey, ReadonlyArray<"watch" | "liked" | "favorite" | "chat">>> | null;
   /** GET /v1/platform-accounts 的 platforms：只拿当前账号的同步时间（接口回的东西，按坏数据防着读） */
   directory?: PlatformDirectory | null;
 }
@@ -243,7 +243,8 @@ export function biliToRecords(raw: unknown): PersonalRecordCollection {
       stats: { diggCount: finiteCount(like) ? like : null },
     };
     if (sources.includes("history")) {
-      const progress = item.completed === true && duration !== null ? duration : finiteCount(item.progress) ? item.progress : null;
+      const completed = item.completed === true || item.progress === -1;
+      const progress = completed && duration !== null ? duration : finiteCount(item.progress) ? item.progress : null;
       const watchedAt = typeof item.watchedAt === "string" ? item.watchedAt : null;
       records.watch_history.push({
         ...base,
@@ -251,7 +252,7 @@ export function biliToRecords(raw: unknown): PersonalRecordCollection {
         occurredAt: watchedAt,
         occurredAtSource: validTime(watchedAt) === null ? "unknown" : "platform_action",
         watchProgress: progress === null ? null : { watchedSeconds: progress, percent: duration ? Math.min(100, progress / duration * 100) : null },
-        ...(typeof item.completed === "boolean" ? { watchCompleted: item.completed } : {}),
+        ...(completed ? { watchCompleted: true } : typeof item.completed === "boolean" ? { watchCompleted: item.completed } : {}),
       });
     }
     if (sources.includes("favorite")) favorites.push({ record: { ...base, id: `bilibili:favorite:${item.bvid}`, occurredAt: null, occurredAtSource: "unknown" }, at: validTime(typeof item.favoritedAt === "string" ? item.favoritedAt : null), index: favorites.length });
@@ -678,9 +679,9 @@ function directorySyncedAt(directory: PlatformTotalsSource["directory"], key: Pl
 function sliceOf(adapter: PlatformAdapter, raw: unknown, records: PersonalRecordCollection, tallies: Tallies, source: PlatformTotalsSource): PlatformSlice {
   const story = adapter.v1 ? source.story : null;
   const body = story ? v1Body(story) : bodyOf(records, { ...adapter.lists(raw, records), chat: null });
-  // 设置里没勾、手上也没有的那几类：没读过，记 null
+  // 设置里没勾、手上也没有的那几类（含未授权读私信）：没读过，记 null
   const unread = source.unread?.[adapter.key];
-  if (Array.isArray(unread)) for (const list of ["watch", "liked", "favorite"] as const) if (unread.includes(list) && body.lists[list] === 0) body.lists = { ...body.lists, [list]: null };
+  if (Array.isArray(unread)) for (const list of ["watch", "liked", "favorite", "chat"] as const) if (unread.includes(list) && body.lists[list] === 0) body.lists = { ...body.lists, [list]: null };
   const ready = body.events + Math.max(0, body.lists.chat ?? 0) > 0;
   // 导入的文件不一定是当前账号的：只留文件里的时间
   const synced = story?.source.kind === "archive" ? story.source.updatedAt

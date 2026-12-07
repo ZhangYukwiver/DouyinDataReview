@@ -264,7 +264,7 @@ body.full .scan{opacity:0}
 @keyframes ping{0%{opacity:.95;transform:scale(1)}100%{opacity:0;transform:scale(3.4)}}
 
 /* ---------- 04 极端 ---------- */
-.mo{flex:1;display:flex;flex-direction:column;justify-content:space-between;min-height:0;gap:.3rem;overflow:hidden}
+.mo{flex:1;display:flex;flex-direction:column;justify-content:space-evenly;min-height:0;gap:.3rem;overflow:hidden}
 .mr{display:flex;flex-direction:column;gap:.05rem;transition:opacity .25s linear;min-width:0}
 .mr>t{font-family:var(--cjk);font-size:1.02rem;color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .mr>t>span{color:var(--ink2)}
@@ -656,7 +656,7 @@ body.portrait .zb.p2{grid-template-columns:minmax(0,1fr) minmax(0,1fr)!important
 .cml.sparse>span:nth-child(even){visibility:hidden}
 .hp-embed{grid-column:1/-1;margin:.4rem 0 0;font:1.05rem/1.5 var(--cjk);color:var(--mute)}
 body:not(.embed) .hp-embed{display:none}
-/* 嵌入时「打开画布视图」用工作台顶栏那一个（报告页顶栏右边），这里不再放第二个 */
+/* 嵌入时「打开多平台年度报告」用工作台顶栏那一个（报告页顶栏右边），这里不再放第二个 */
 body.embed .brand,body.embed #bpv,body.embed .hp-pv,body.embed #bcanvas{display:none}
 body.embed #app{padding:0 .8rem}
 body.embed #hd{height:2.9rem;gap:1.1rem}
@@ -678,6 +678,48 @@ body.small .rcp>span{font-size:1.05rem}
 body.small #tlr{width:15rem}
 body.small #tnote{display:none}
 body.small .stat{font-size:1rem}
+/* ---------- 稀疏数据紧凑模式（缺模块 / 无私信 / 少条目时不硬撑整屏高度，卡片按内容自适应） ---------- */
+body.compact{height:auto;min-height:100vh;overflow-x:hidden;overflow-y:auto}
+body.compact #app{position:relative;inset:auto;min-height:100vh;display:flex;flex-direction:column;padding:0 1rem 1rem}
+body.compact.embed #app{padding:0 .8rem .8rem}
+body.compact #hd{flex:none}
+body.compact #board{flex:0 0 auto;display:flex;flex-direction:column;gap:1px;background:var(--line);padding:1px}
+body.compact #board .crow{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:1px;background:var(--line);align-items:stretch}
+body.compact #board .cstk{display:flex;flex-direction:column;gap:1px;background:var(--line);min-width:0}
+body.compact #board .cstk>.pn{flex:1 0 auto}
+body.compact .pn{container-type:inline-size;flex:none;height:auto;padding:.95rem 1.15rem 1.05rem}
+body.compact .pn[data-id="hours"] .pb{min-height:14.2rem}
+body.compact .pn[data-id="hours"] .hbars{height:10.4rem;flex:none}
+body.compact .pn[data-id="days"] .pb{min-height:var(--dayh,19rem);height:var(--dayh,19rem)}
+body.compact .tot{justify-content:flex-start;gap:.65rem}
+body.compact .tot-a .big{font-size:clamp(2.6rem,3.4vw,4.2rem);margin:.1rem 0 .2rem}
+body.compact .tot.wide{flex-direction:row;gap:1.8rem;align-items:center}
+body.compact .tot.wide .tot-a{flex:0 0 43%}
+body.compact .tot.wide .tot-b{flex:1;justify-content:center}
+body.compact .tot.wide .tot-a .waf{margin:.45rem 0 0}
+body.compact .tot-c{margin-top:.15rem}
+body.compact .sh{gap:1.15rem;justify-content:center}
+body.compact .sh .stk{height:1.85rem}
+body.compact .sh .lgd{font-size:1.1rem}
+body.compact .sh .sgt{font-size:1.08rem}
+body.compact .mo{justify-content:center;gap:.8rem}
+body.compact .mr>b{font-size:clamp(1.45rem,1.8vw,2.1rem)}
+body.compact .pg{gap:.5rem}
+body.compact .pgh .big{font-size:clamp(1.9rem,2.4vw,2.7rem)}
+body.compact .ht .big{font-size:clamp(1.8rem,2.2vw,2.5rem)}
+body.compact .fdn .big{font-size:clamp(1.8rem,2.2vw,2.5rem)}
+body.compact .ch .big{font-size:clamp(1.9rem,2.3vw,2.8rem)}
+body.compact .w3{font-size:clamp(2.1rem,3vw,3.5rem)}
+body.compact .sgn .nm{font-size:clamp(1.25rem,1.45vw,1.65rem)}
+body.compact .sg{gap:1.8rem;padding:.3rem 0}
+body.compact .tl,body.compact .rl,body.compact .wl{flex:none}
+body.compact .rl{margin-top:.25rem}
+body.compact .ri{height:auto}
+body.compact #tl{flex:none;margin-top:.3rem}
+body.compact #sigb{position:absolute;left:0;top:0;width:0;height:0;pointer-events:none;z-index:5}
+body.compact #zoom{position:fixed;left:1rem;right:1rem;top:3.8rem;bottom:1rem}
+body.compact.embed #zoom{left:.8rem;right:.8rem;top:2.9rem;bottom:.8rem}
+
 /* 没数据：只留一句话 */
 body.empty #hd>:not(.brand):not(.meta),body.empty #tl,body.empty #help{display:none}
 body.empty #board{padding:0;background:var(--bg)}
@@ -691,7 +733,7 @@ body.empty #board{padding:0;background:var(--bg)}
     <div class="meta" id="meta"></div>
     <div class="stat" id="stat"><i class="dot"></i><span id="statx">正在回放这一年</span><button id="toend" class="kb" title="End：回到全年"><b>End</b>回全年</button></div>
     <div class="sp"></div>
-    <button class="kb rcp" id="bcanvas" title="把这一年的合计铺成一张能拖能放大的画布"><span>打开画布视图</span><b>›</b></button>
+    <button class="kb rcp" id="bcanvas" title="打开可拖拽缩放的多平台年度报告"><span>打开多平台年度报告</span><b>›</b></button>
     <label class="srch" title="按 / 开始搜"><span>/</span><input id="q" placeholder="搜话题、作者、词" autocomplete="off" spellcheck="false"><em id="qn"></em></label>
     <button class="kb" id="bpv" title="名字和标题换成占位名"><b>P</b>隐私</button>
     <button class="kb" id="bhelp" title="快捷键"><b>?</b><span>快捷键</span></button>
@@ -889,7 +931,7 @@ function bindNames() {
   basis = (D.sign && D.sign.basis) || null;
   CR = D.creators && Array.isArray(D.creators.top) && D.creators.top.length ? D.creators : null;
   CR_SURE = CR ? (num(CR.sure) ? CR.sure : CR.top.length) : 0;
-  CH = D.chat && typeof D.chat === "object" ? D.chat : null;
+  CH = D.chat && typeof D.chat === "object" && D.chat.messages > 0 ? D.chat : null;
   WORDS = CH && CH.words && Array.isArray(CH.words.top) && CH.words.top.length ? CH.words : null;
   SHW = CH && CH.sharedWords && Array.isArray(CH.sharedWords.top) && CH.sharedWords.top.length ? CH.sharedWords : null;
   RC = (Array.isArray(D.recent) ? D.recent : []).filter((r) => r && r.title);
@@ -933,7 +975,9 @@ panel("total", "总量", "TOTAL", num(D.events), (el) => {
     num(K.any) && `<div class="kr lk" data-dp="3" data-r="k:liked k:favorite" data-tip="喜欢或收藏过的作品 ${a}${F.n(K.any)} 个"><t>留下的作品</t><i></i>${ab("kept")}<b data-c="${K.any}">0</b><span>个</span></div>`,
     num(K.watched) && `<div class="kr lk" data-dp="4" data-r="k:watch" data-tip="看过之后又喜欢或收藏的 ${a}${F.n(K.watched)} 个"><t>看过又留下</t><i></i>${ab("kept")}<b data-c="${K.watched}">0</b><span>个</span></div>`,
     num(K.both) && `<div class="kr lk" data-dp="5" data-r="k:liked k:favorite" data-tip="喜欢了又收藏的 ${a}${F.n(K.both)} 个"><t>喜欢又收藏</t><i></i>${ab("kept")}<b data-c="${K.both}">0</b><span>个</span></div>`,
-    num(L.chat) && `<div class="kr lk" data-dp="7" data-k="k:chat" data-tip="私信 ${F.n(L.chat)} 条消息（不算进上面的总数）"><t>另有私信</t><i></i><b data-c="${L.chat}">0</b><span>条</span></div>`,
+    num(L.chat) && (L.chat > 0
+      ? `<div class="kr lk" data-dp="7" data-k="k:chat" data-tip="私信 ${F.n(L.chat)} 条消息（不算进上面的总数）"><t>另有私信</t><i></i><b data-c="${L.chat}">0</b><span>条</span></div>`
+      : `<div class="kr" data-dp="7" data-tip="已读取私信，当前 0 条消息"><t>另有私信</t><i></i><b>0</b><span>条</span></div>`),
   ].filter(Boolean).join("");
   // 一百格：至少两类有数才画（只有一类就是一百格同一个颜色，不带信息）
   const waf = vals.filter((v) => v > 0).length >= 2 && D.events > 0;
@@ -1511,23 +1555,192 @@ function buildPanels() {
     p.build(p.body);
   });
 }
+let COMPACT = false;
+function layoutCompact() {
+  const used = [];
+  const placed = new Set();
+  const take = (id) => {
+    const p = PEL[id];
+    if (!p || placed.has(id)) return null;
+    placed.add(id);
+    used.push(p);
+    p.el.style.flexGrow = "";
+    p.el.style.gridColumn = "";
+    return p.el;
+  };
+  const stackOf = (ids) => {
+    const els = ids.map(take).filter(Boolean);
+    if (!els.length) return null;
+    if (els.length === 1) return els[0];
+    const box = document.createElement("div");
+    box.className = "cstk";
+    box.append(...els);
+    return box;
+  };
+  const rows = [];
+  const addRow = (specs) => {
+    const valid = specs.filter((s) => s && s.el);
+    if (!valid.length) return;
+    const row = document.createElement("div");
+    row.className = "crow";
+    for (const s of valid) {
+      s.el.style.gridColumn = `span ${s.span}`;
+      row.append(s.el);
+    }
+    rows.push(row);
+  };
+  const hasU = (id) => !!PEL[id] && !placed.has(id);
+
+  // 第 1 行：概览 + 节律（无时间维度时把形态/进度/热度提上来配成紧凑首行）
+  let totalSpan = 4;
+  if (hasU("hours")) {
+    if (hasU("total") && hasU("moments")) {
+      totalSpan = 4;
+      addRow([{ el: take("total"), span: 4 }, { el: take("hours"), span: 5 }, { el: take("moments"), span: 3 }]);
+    } else if (hasU("total")) {
+      totalSpan = 5;
+      addRow([{ el: take("total"), span: 5 }, { el: take("hours"), span: 7 }]);
+    } else if (hasU("moments")) {
+      addRow([{ el: take("hours"), span: 8 }, { el: take("moments"), span: 4 }]);
+    } else {
+      addRow([{ el: take("hours"), span: 12 }]);
+    }
+  } else if (hasU("total")) {
+    const companions = ["shape", "progress", "heat", "moments"].filter(hasU).slice(0, 2);
+    if (companions.length === 2) {
+      totalSpan = 4;
+      addRow([{ el: take("total"), span: 4 }, { el: take(companions[0]), span: 4 }, { el: take(companions[1]), span: 4 }]);
+    } else if (companions.length === 1) {
+      totalSpan = 5;
+      addRow([{ el: take("total"), span: 5 }, { el: take(companions[0]), span: 7 }]);
+    } else {
+      totalSpan = 12;
+      addRow([{ el: take("total"), span: 12 }]);
+    }
+  }
+  if (PEL.total) {
+    const tot = $(".tot", PEL.total.body);
+    if (tot) tot.classList.toggle("wide", totalSpan >= 5);
+  }
+
+  // 第 2 行：日历独占全宽，按实际覆盖周数给定紧凑高度
+  if (hasU("days")) {
+    const dayH = CAL_T ? clamp(W * 3.6 + 6.5, 16, 22) : 20.5;
+    PEL.days.el.style.setProperty("--dayh", dayH + "rem");
+    addRow([{ el: take("days"), span: 12 }]);
+  }
+
+  // 第 3 行：话题 / 作者 + 剩余中小型指标卡（作者条目很少时与相邻小卡叠放，避免拉出大片留白）
+  const hasT = hasU("topics"), hasC = hasU("creators");
+  const extras = ["shape", "progress", "heat", "chat", "words", "moments"].filter(hasU);
+  const fewCreators = !!(CR && CR.top.length <= 5);
+  if (hasT && hasC) {
+    if (!extras.length) {
+      addRow([{ el: take("topics"), span: 7 }, { el: take("creators"), span: 5 }]);
+    } else if (fewCreators && extras.length === 1) {
+      addRow([{ el: take("topics"), span: 7 }, { el: stackOf(["creators", extras[0]]), span: 5 }]);
+    } else if (fewCreators && extras.length >= 2) {
+      addRow([{ el: take("topics"), span: 6 }, { el: stackOf(["creators", extras[0]]), span: 3 }, { el: stackOf(extras.slice(1)), span: 3 }]);
+    } else {
+      addRow([{ el: take("topics"), span: 5 }, { el: take("creators"), span: 4 }, { el: stackOf(extras), span: 3 }]);
+    }
+  } else if (hasT || hasC) {
+    const main = hasT ? "topics" : "creators";
+    if (extras.length) addRow([{ el: take(main), span: 7 }, { el: stackOf(extras), span: 5 }]);
+    else addRow([{ el: take(main), span: 12 }]);
+  } else if (extras.length) {
+    const sp = Math.floor(12 / extras.length);
+    addRow(extras.map((id, idx) => ({ el: take(id), span: idx === extras.length - 1 ? 12 - sp * (extras.length - 1) : sp })));
+  }
+
+  // 第 4 行：最近留下的 / 推荐流 / 落款
+  const tail = ["recent", "feed", "sign"].filter(hasU);
+  if (tail.length === 3) {
+    addRow([{ el: take("recent"), span: 4 }, { el: take("feed"), span: 3 }, { el: take("sign"), span: 5 }]);
+  } else if (tail.length === 2) {
+    if (tail[0] === "recent" && tail[1] === "sign") addRow([{ el: take("recent"), span: 5 }, { el: take("sign"), span: 7 }]);
+    else if (tail[0] === "feed" && tail[1] === "sign") addRow([{ el: take("feed"), span: 4 }, { el: take("sign"), span: 8 }]);
+    else addRow([{ el: take(tail[0]), span: 8 }, { el: take(tail[1]), span: 4 }]);
+  } else if (tail.length === 1) {
+    addRow([{ el: take(tail[0]), span: 12 }]);
+  }
+
+  // 兜底：若还有未放面板，均匀补一行
+  const rest = PANELS.map((p) => p.id).filter(hasU);
+  if (rest.length) {
+    const sp = Math.floor(12 / rest.length);
+    addRow(rest.map((id, idx) => ({ el: take(id), span: idx === rest.length - 1 ? 12 - sp * (rest.length - 1) : sp })));
+  }
+
+  board.textContent = "";
+  board.append(...rows);
+  ORDER = used;
+}
+function pickLandscapeTree() {
+  // 无私信且无聊天词（但有足够多其他模块）：把「最近留下的」补进左下空位，避免总量/形态被硬拉高，落款收成紧凑底条
+  if (!PEL.chat && !PEL.words && PEL.recent) {
+    const fewCreators = !!(CR && CR.top.length <= 5);
+    const hasMomentsOrHeat = !!(PEL.moments || PEL.heat);
+    const rightBottom = fewCreators && hasMomentsOrHeat
+      ? [
+        { id: "topics", w: 2.1 },
+        { d: "c", w: 1.15, k: [{ id: "creators", w: 0.95 }, { id: "heat", w: 0.95 }] },
+        { id: "moments", w: 0.95 },
+      ]
+      : [
+        { id: "topics", w: 2 },
+        { id: "creators", w: 1 },
+        { d: "c", w: 1.05, k: [{ id: "moments", w: 1.12 }, { id: "heat", w: 0.88 }] },
+      ];
+    return {
+      d: "c",
+      k: [
+        {
+          d: "r",
+          w: PEL.feed ? 3.2 : 3.45,
+          k: [
+            {
+              d: "c",
+              w: 3,
+              k: [
+                { d: "r", w: 2.05, k: [{ id: "total", w: 1 }, { d: "c", w: 2, k: [{ id: "hours", w: 1 }, { d: "r", w: 1.15, k: [{ id: "shape", w: 1.1 }, { id: "progress", w: 0.9 }] }] }] },
+                { id: "recent", w: 0.95 },
+              ],
+            },
+            { d: "c", w: 4.05, k: [{ id: "days", w: 1.15 }, { d: "r", w: 1.85, k: rightBottom }] },
+          ],
+        },
+        { d: "r", w: PEL.feed ? 0.72 : 0.55, k: [{ id: "feed", w: 1.3 }, { id: "sign", w: 4.2 }] },
+      ],
+    };
+  }
+  return TREE.L;
+}
 function layout(o) {
   orient = o;
+  COMPACT = o === "L" && (PANELS.length <= 8 || !HAS_DAYS);
   document.body.classList.toggle("portrait", o === "P");
   document.body.classList.toggle("small", o === "S");
-  const used = [];
-  const make = (node) => {
-    if (node.id) { const p = PEL[node.id]; if (!p) return null; p.el.style.flexGrow = node.w; used.push(p); return p.el; }
-    const kids = node.k.map(make).filter(Boolean); if (!kids.length) return null;
-    if (kids.length === 1 && node !== TREE[o]) { kids[0].style.flexGrow = node.w; return kids[0]; }
-    const el = document.createElement("div"); el.className = "fx " + node.d; el.style.flexGrow = node.w || 1; el.append(...kids); return el;
-  };
-  const root = make(TREE[o]);
-  board.textContent = "";
-  if (root) { root.style.flex = "1"; board.append(root); }
-  ORDER = used;
+  document.body.classList.toggle("compact", COMPACT);
+  if (COMPACT) {
+    layoutCompact();
+  } else {
+    if (PEL.total) { const tot = $(".tot", PEL.total.body); if (tot) tot.classList.remove("wide"); }
+    const spec = o === "L" ? pickLandscapeTree() : TREE[o];
+    const used = [];
+    const make = (node) => {
+      if (node.id) { const p = PEL[node.id]; if (!p) return null; p.el.style.gridColumn = ""; p.el.style.flexGrow = node.w; used.push(p); return p.el; }
+      const kids = node.k.map(make).filter(Boolean); if (!kids.length) return null;
+      if (kids.length === 1 && node !== spec) { kids[0].style.flexGrow = node.w; return kids[0]; }
+      const el = document.createElement("div"); el.className = "fx " + node.d; el.style.flexGrow = node.w || 1; el.append(...kids); return el;
+    };
+    const root = make(spec);
+    board.textContent = "";
+    if (root) { root.style.flex = "1"; board.append(root); }
+    ORDER = used;
+  }
   // 搜索框只说搜得到的：小窗收掉了「聊天里的词」，就不写「词」
-  const on = (id) => used.some((p) => p.id === id);
+  const on = (id) => ORDER.some((p) => p.id === id);
   const kinds = [on("topics") && "话题", (on("creators") || on("recent")) && "作者", on("words") && "词", on("chat") && "会话"].filter(Boolean).slice(0, 3);
   QI.placeholder = kinds.length ? `搜${kinds.join("、")}` : "搜名字";
 }
@@ -1541,7 +1754,19 @@ function numberPanels() {
 // ---------- 每块按自己的尺寸排：列表能放几行几列、日格多大 ----------
 function fitList(list, rowPx, minColPx, maxCols, items, opts = {}) {
   const w = list.clientWidth, h = list.clientHeight;
-  const cols = clamp(Math.floor((w + 14) / minColPx), 1, maxCols);
+  const maxByW = clamp(Math.floor((w + 14) / minColPx), 1, maxCols);
+  if (COMPACT) {
+    const capRows = opts.compactRows || 8;
+    const cols = opts.compactCols ? Math.min(maxByW, opts.compactCols(items.length)) : Math.min(maxByW, Math.max(1, Math.ceil(items.length / capRows)));
+    const show = Math.min(items.length, capRows * cols);
+    const perCol = Math.max(1, Math.ceil(show / cols));
+    const rowH = Math.round(opts.compactRowPx || rowPx * 1.2);
+    list.style.gridTemplateColumns = `repeat(${cols}, minmax(0,1fr))`;
+    list.style.gridTemplateRows = `repeat(${perCol}, ${rowH}px)`;
+    items.forEach((el, i) => el.classList.toggle("hide", i >= show));
+    return { cols, show };
+  }
+  const cols = maxByW;
   const rowsFit = Math.max(1, Math.floor(h / rowPx));
   const show = Math.min(items.length, rowsFit * cols);
   const perCol = Math.max(1, Math.ceil(show / cols));
@@ -1559,6 +1784,10 @@ function fitWaf(b, R) {
   const w = waf.parentElement.clientWidth, cap = Math.floor(1.6 * R);
   const put = (c, s, g) => { waf.style.gridTemplateColumns = `repeat(${c}, ${Math.max(3, s)}px)`; waf.style.gap = g + "px"; };
   const s20 = Math.min(cap, Math.floor((w - 19 * 2) / 20)), s25 = Math.min(cap, Math.floor((w - 24) / 25));
+  if (COMPACT) {
+    put(20, Math.min(Math.floor(1.15 * R), s20), 2);
+    return;
+  }
   // 10 列：最小的那档都放不下就不试了；放得下就二分找最大的格子（每试一次要排一次版，少试几次）
   let lo = s20 + 1, hi = Math.min(cap, Math.floor((w - 27) / 10));
   if (hi >= lo) { put(10, lo, 3); if (!overflows(b)) { while (lo < hi) { const mid = (lo + hi + 1) >> 1; put(10, mid, 3); if (overflows(b)) hi = mid - 1; else lo = mid; } put(10, lo, 3); return; } }
@@ -1638,10 +1867,19 @@ function fitAll() {
       dropFit(b, () => fitDays(b, R));
     } else if (p.id === "topics" || p.id === "creators") {
       const list = $("[data-list]", b), rows = $$(".tr", list);
-      dropFit(b, () => { const { cols } = fitList(list, 1.75 * R, (p.id === "topics" ? 17 : 15) * R, p.id === "topics" ? 3 : 2, rows, { maxRow: 2.4 * R }); alignNames(list, rows, cols, R); });
+      dropFit(b, () => {
+        const isTopic = p.id === "topics";
+        const { cols } = fitList(list, 1.75 * R, (isTopic ? 17 : 15) * R, isTopic ? 3 : 2, rows, {
+          maxRow: 2.4 * R,
+          compactRows: isTopic ? 10 : 8,
+          compactRowPx: (isTopic ? 2.15 : 2.2) * R,
+          compactCols: isTopic ? (n) => (n <= 8 ? 1 : n <= 16 ? 2 : 3) : (n) => (n <= 6 ? 1 : 2),
+        });
+        alignNames(list, rows, cols, R);
+      });
     } else if (p.id === "words") {
       dropFit(b, () => {
-        const list = $("[data-list]", b); if (list) fitList(list, 1.5 * R, 8.5 * R, 3, $$(".wr", list), { maxRow: 2.1 * R });
+        const list = $("[data-list]", b); if (list) fitList(list, 1.5 * R, 8.5 * R, 3, $$(".wr", list), { maxRow: 2.1 * R, compactRows: 6, compactRowPx: 2.0 * R });
         // 转来的卡片：放得下几个就留几个，不留半截
         const wsh = $(".wsh", b);
         if (wsh) { const sp = $$("span", wsh); sp.forEach((s) => s.classList.remove("hide")); const lim = wsh.getBoundingClientRect().right; for (let i = sp.length - 1; i > 0; i--) { if (sp[i].getBoundingClientRect().right <= lim + 0.5) break; sp[i].classList.add("hide"); } }
@@ -1649,7 +1887,12 @@ function fitAll() {
     } else if (p.id === "total") {
       dropFit(b, () => fitWaf(b, R));
     } else if (p.id === "recent") {
-      const list = $("[data-list]", b); fitList(list, 1.72 * R, 25 * R, 3, $$(".ri", list), { maxRow: 2.6 * R });
+      const list = $("[data-list]", b); fitList(list, 1.72 * R, 25 * R, 3, $$(".ri", list), {
+        maxRow: 2.6 * R,
+        compactRows: 4,
+        compactRowPx: 2.45 * R,
+        compactCols: (n) => (n <= 4 ? 1 : 2),
+      });
     } else if (p.id === "chat") {
       // 放不下的行从最少的那头收（第一行是最多的，总在）
       dropFit(b, () => {
@@ -1913,6 +2156,12 @@ let SB = null, sbP = [], sbR = [], sbW = [], sbRaf = 0, sbLandAt = 0, sbDay = 0;
 // 面板矩形 → 边线图：角点吸到一起，长边在别人的角点上断开
 function sbBuild() {
   const w = board.clientWidth, h = board.clientHeight; if (!w || !h) return null;
+  if (COMPACT) {
+    SBC.style.left = board.offsetLeft + "px"; SBC.style.top = board.offsetTop + "px";
+    SBC.style.width = w + "px"; SBC.style.height = h + "px";
+  } else {
+    SBC.style.left = ""; SBC.style.top = ""; SBC.style.width = ""; SBC.style.height = "";
+  }
   const d = Math.min(2, devicePixelRatio || 1);
   if (SBC.width !== Math.round(w * d) || SBC.height !== Math.round(h * d)) { SBC.width = Math.round(w * d); SBC.height = Math.round(h * d); }
   const snap = (v, L) => { for (const x of L) if (Math.abs(x - v) < 3) return x; L.push(v); return v; }, X = [], Yy = [];
@@ -2296,7 +2545,7 @@ function helpOn() { return $("#help").classList.contains("on"); }
 function showHelp(on) { $("#help").classList.toggle("on", on); if (!on) maybeReload(); }
 $("#bhelp").addEventListener("click", () => showHelp(!helpOn()));
 $("#help").addEventListener("click", () => showHelp(false));
-// 画布视图：嵌在工作台里交给工作台开（全屏画布）；顶层打开时直接跳过去
+// 多平台年度报告：嵌在工作台里交给工作台开（全屏画布）；顶层打开时直接跳过去
 function openCanvas() {
   if (EMPTY) return;
   if (EMBED) { if (B) B.openCanvas(); return; }
@@ -2324,11 +2573,15 @@ function sizeUp() {
   if (!w || !h) return;
   const o = pickTree(w, h), [dw, dh] = DESIGN[o];
   const tl = HAS_DAYS ? CHROME.tl : 0;
-  REM = Math.round(10 * clamp(Math.min((w - 20) / dw, h / (dh + CHROME.hd + tl + CHROME.pad)), 9, 16)) / 10;
+  const nextCompact = o === "L" && (PANELS.length <= 8 || !HAS_DAYS);
+  REM = nextCompact
+    ? Math.round(10 * clamp((w - 20) / 138, 9.5, 11.5)) / 10
+    : Math.round(10 * clamp(Math.min((w - 20) / dw, h / (dh + CHROME.hd + tl + CHROME.pad)), 9, 16)) / 10;
   document.documentElement.style.fontSize = REM + "px";
-  if (o !== orient) { layout(o); numberPanels(); }
+  if (o !== orient || nextCompact !== COMPACT) { layout(o); numberPanels(); }
   SB = null;
   fitFinal(); measureTrack(); lastX = -1; dirty = true; render();
+  if (COMPACT) numberPanels();
   if (focusIdx >= 0) focusOn(focusIdx);
   if (openId) afterFill();
   sizeUp.at = performance.now();

@@ -10,7 +10,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const demoTarget = path.join(root, "docs", "demo");
 const targets = [path.join(root, "public", "story"), demoTarget];
 // 两本报告：内容年志（story-entry.html 入口卡 + story-draft_副本.html 正文）；story-poster.html：海报（自带封面，不走入口卡）。
-// 多平台合计：story-all-board.html 嵌在报告页里的多平台总览看板，story-all-canvas.html 画布视图（安卓清单不收这两张）
+// 多平台合计：story-all-board.html 嵌在报告页里的多平台总览看板，story-all-canvas.html 多平台年度报告（安卓清单不收这两张）
 const PAGES = ["story-entry.html", "story-draft_副本.html", "story-poster.html", "story-all-board.html", "story-all-canvas.html"];
 // 长卷共用的粘滞滚动 + 自动播放；两本正文页共用的导出和分享图；多平台两张页面共用的取数、隐私和消息
 const SCRIPTS = ["story-glide.js", "story-export.js", "story-card.js", "story-all-bridge.js"];

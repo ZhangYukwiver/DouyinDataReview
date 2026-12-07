@@ -196,11 +196,11 @@ export interface ContentWorkspaceProps {
   storyStyle?: StoryStyle;
   /** 打开设置面板（可指定页签）；不传账号菜单里就没有「设置」「切换账号」 */
   onOpenPreferences?: (section?: SettingsSection) => void;
-  /** 报告 › 多平台总览看板（App 传节点，画布视图盖着时传 null） */
+  /** 报告 › 多平台总览看板（App 传节点，多平台年度报告盖着时传 null） */
   allBoard?: React.ReactNode;
   /** 首页年度卡是否展示「多平台总览」按钮：仅已接入多个平台的用户展示 */
   multiPlatformConnected?: boolean;
-  /** 报告 › 多平台总览看板顶栏的「打开画布视图」；allCanvasReady 为假（还没有可合计的记录）时置灰 */
+  /** 报告 › 多平台总览看板顶栏的「打开多平台年度报告」；allCanvasReady 为假（还没有可合计的记录）时置灰 */
   onOpenAllCanvas?: () => void;
   allCanvasReady?: boolean;
   /** 极简风格的新外壳（顶栏 + 首页 / 我 / 搜索）要的东西；不传就还是侧栏 */
@@ -854,7 +854,7 @@ export function ContentWorkspace({
               </Pressable>
             ) : activeView === "reportAll" && onOpenAllCanvas ? (
               <Pressable
-                accessibilityLabel="打开多平台画布视图"
+                accessibilityLabel="打开多平台年度报告"
                 accessibilityRole="button"
                 disabled={!allCanvasReady}
                 {...fx({ hover: "raise", ws: "btn w-replaybtn" })}
@@ -863,7 +863,7 @@ export function ContentWorkspace({
                 testID="workspace-open-year"
               >
                 <Sparkles color={color.accent} size={16} strokeWidth={2} />
-                <Text numberOfLines={1} style={styles.replayButtonText}>打开画布视图</Text>
+                <Text numberOfLines={1} style={styles.replayButtonText}>打开多平台年度报告</Text>
               </Pressable>
             ) : null}
             {(!activeTool || platformActive || ["catalog", "heybox", "topics", "knowledge", "studio"].includes(activeView)) ? <Pressable

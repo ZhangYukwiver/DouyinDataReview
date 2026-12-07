@@ -273,7 +273,7 @@ export function buildAllBoardUrl(options: AllPageOptions = {}): string {
   return allPageUrl("story-all-board.html", new URLSearchParams({ embed: "1" }), options);
 }
 
-// 多平台画布视图：和内容年志一样全屏盖在工作台上
+// 多平台年度报告：和内容年志一样全屏盖在工作台上
 export function buildAllCanvasUrl(options: AllPageOptions = {}): string {
   return allPageUrl("story-all-canvas.html", new URLSearchParams(), options);
 }

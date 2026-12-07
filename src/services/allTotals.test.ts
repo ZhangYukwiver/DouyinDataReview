@@ -596,6 +596,14 @@ describe("storage", () => {
     expect(() => clearAllTotals(throwing)).not.toThrow();
     expect(stripLinks({ a: [{ url: "x", coverUrl: "y", b: { avatarUrl: "z", c: 1 } }] })).toEqual({ a: [{ b: { c: 1 } }] });
   });
+  it("omits chat in AllTotals when chat is marked unread and has zero messages", () => {
+    const input = synthetic(11, { douyin: 40, other: 0, bili: 10 });
+    const story = v1Of(input.douyin);
+    expect(story.counts.chat).toBe(0);
+    const all = buildAllTotals({ story, feeds: { douyin: input.douyin, bilibili: input.bilibili }, unread: { douyin: ["chat"] }, directory });
+    expect(all.lists.chat).toBeNull();
+    expect(all.chat).toBeNull();
+  });
 });
 
 describe("cost at real scale", () => {

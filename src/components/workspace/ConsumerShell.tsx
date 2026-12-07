@@ -110,10 +110,10 @@ export function ConsumerShell(props: ConsumerShellProps) {
     }
     action = isAll ? (
       props.onOpenAllCanvas ? (
-        <Pressable accessibilityLabel="打开多平台画布视图" accessibilityRole="button" disabled={!props.allCanvasReady} {...fx({ hover: "tint" })} onPress={props.onOpenAllCanvas}
+        <Pressable accessibilityLabel="打开多平台年度报告" accessibilityRole="button" disabled={!props.allCanvasReady} {...fx({ hover: "tint" })} onPress={props.onOpenAllCanvas}
           style={[s.ink, !props.allCanvasReady && s.disabled, pointer]} testID="workspace-open-year">
           <Sparkles color={color.white} size={15} strokeWidth={2} />
-          <Text style={s.inkText}>打开画布视图</Text>
+          <Text style={s.inkText}>打开多平台年度报告</Text>
         </Pressable>
       ) : null
     ) : (

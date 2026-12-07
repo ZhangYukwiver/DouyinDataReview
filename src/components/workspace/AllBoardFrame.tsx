@@ -3,7 +3,7 @@ import { Platform, StyleSheet, Text, View } from "react-native";
 
 import { buildAllBoardUrl } from "../../services/appStyle";
 
-// 多平台总览看板、画布视图自己的底色（极简风格的浅色 canvas），iframe 首帧画出来之前不闪别的颜色
+// 多平台总览看板、多平台年度报告自己的底色（极简风格的浅色 canvas），iframe 首帧画出来之前不闪别的颜色
 export const ALL_PAGE_BACKGROUND = "#F2F4F2";
 const BOARD_BACKGROUND = ALL_PAGE_BACKGROUND;
 
@@ -15,7 +15,7 @@ export interface AllBoardFrameProps {
   /** 算崩了（不该出现）：说一句，不一直转「正在合计」 */
   failed?: boolean;
   privacy: boolean;
-  /** 从画布视图回来：跳过开场 */
+  /** 从多平台年度报告回来：跳过开场 */
   again: boolean;
   onOpenCanvas: () => void;
 }
@@ -49,7 +49,7 @@ function BoardFrame({ privacy, again, onOpenCanvas }: Pick<AllBoardFrameProps, "
     if (typeof window === "undefined") return undefined;
     const onMessage = (event: MessageEvent) => {
       const frame = frameRef.current?.contentWindow;
-      // 只认这一个 iframe 发来的：同源别的页面（画布视图、抖音内容年志）也会发 all:* / trace:*
+      // 只认这一个 iframe 发来的：同源别的页面（多平台年度报告、抖音内容年志）也会发 all:* / trace:*
       if (!frame || event.origin !== window.location.origin || event.source !== frame) return;
       const type = (event.data as { type?: unknown } | null)?.type;
       if (type === "all:ready") frame.postMessage({ type: "all:privacy", on: privacyRef.current }, window.location.origin);

@@ -1931,7 +1931,7 @@ function AppContent() {
     setActiveView("summary");
   }
 
-  // ---- 报告 › 多平台总览看板：抖音 + B站 + 快手合起来的一份 ALL（allTotals.ts），看板和画布视图都只读 content-insights.all ----
+  // ---- 报告 › 多平台总览看板：抖音 + B站 + 快手合起来的一份 ALL（allTotals.ts），看板和多平台年度报告都只读 content-insights.all ----
   // 导入文件时只算导入的抖音，不混当前其他平台；B站/快手账号在对应平台包开启且用过（登录或同步过）时才去取快照
   const archiveMode = displaySnapshot?.source === "archive";
   const biliTotalsAccount = biliEnabled && !archiveMode ? directory?.bilibili.accounts.find((item) => item.id === directory.bilibili.activeId) : undefined;
@@ -1959,8 +1959,13 @@ function AppContent() {
   ].join("|");
   // 合计里「最近一次读到」取账号目录里各平台当前账号的同步时间：抖音读完一轮它也会变
   const allSyncedKey = directory ? Object.values(directory).map((group) => group?.accounts.find((item) => item.id === group.activeId)?.lastSyncedAt ?? "").join("|") : "";
-  // 设置里没勾的几类，手上也没有就算「没读过」（null），不算 0。导入的文件不管这个
-  const allUnread = archiveMode ? [] : PERSONAL_RECORD_TYPES.filter((type) => !readTypes.includes(type.id)).map((type) => UNREAD_LIST[type.id]);
+  // 设置里没勾的几类（以及未授权读取私信时），手上也没有就算「没读过」（null），不算 0。导入的文件不管这个
+  const allUnread: Array<"watch" | "liked" | "favorite" | "chat"> = archiveMode
+    ? []
+    : [
+      ...PERSONAL_RECORD_TYPES.filter((type) => !readTypes.includes(type.id)).map((type) => UNREAD_LIST[type.id]),
+      ...(!canReadCollector(collectorStatus, "chat") ? (["chat"] as const) : []),
+    ];
 
   // 聊天历史读完以后重算一次（照抖音卡片墙，读取中不跟）。读完那一刻算一次；最后一批聊天要是晚一拍才拉回来，10 秒内到的再算一次。
   // 之后实时收到的消息不触发（每条都重算，仪表台就得一下下重载），等下次进「全部」、刷新或者记录换了再带上
@@ -2090,7 +2095,7 @@ function AppContent() {
     // 等的这几秒里切到了别的页、或者已经开了别的报告：不再弹
     if (!allViewRef.current.onAll || allViewRef.current.story) return;
     unlockAchievement("my-year");
-    setStoryLook({ title: "多平台画布视图", background: ALL_PAGE_BACKGROUND });
+    setStoryLook({ title: "多平台年度报告", background: ALL_PAGE_BACKGROUND });
     setStorySrc(buildAllCanvasUrl({ privacy }));
   }
 

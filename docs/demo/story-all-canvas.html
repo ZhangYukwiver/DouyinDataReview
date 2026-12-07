@@ -4,7 +4,7 @@
 <meta charset="utf-8">
   <meta name="robots" content="noindex, follow">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>画布视图 · 年度总览</title>
+<title>多平台年度报告</title>
 <style>
 *{box-sizing:border-box}
 :root{
@@ -2704,7 +2704,7 @@ addEventListener("resize", () => {
 async function boot() {
   if (EMPTY) { showEmpty(); AB.ready(); window.__ready = true; return; }
   if (AB.embedded) $("#back").hidden = false;
-  $("#ttl").innerHTML = `${esc(Y)} 画布视图${PICK.src === "demo" ? "<span>演示数据</span>" : ""}`;
+  $("#ttl").innerHTML = `${esc(Y)} 多平台年度报告${PICK.src === "demo" ? "<span>演示数据</span>" : ""}`;
   $("#hint").innerHTML = `<b>拖</b><b>双指</b>平移 <b>滚轮</b><b>捏合</b>缩放 <b>点</b>飞过去 <b>←↑→↓</b>换卡 <b>F</b>全景 <b>/</b>搜或敲命令 <b>⇧点</b>对比 <b>空格</b>巡航${AB.embedded ? " <b>Esc</b>退回" : ""}`;
   qEl.placeholder = "搜话题、作者，或敲 cal、clock…";
   // 本地字体：等就绪，最多 1 秒（不走网络）
