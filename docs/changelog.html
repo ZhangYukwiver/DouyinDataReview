@@ -37,7 +37,7 @@
       "name": "更新日志与版本发布记录 · DouyinDataReview",
       "description": "DouyinDataReview 各版本更新日志与改动说明，涵盖多平台扩展、知识库、推荐流控制、私信、视频解析与年度报告等演进记录。",
       "inLanguage": "zh-CN",
-      "dateModified": "2026-12-05",
+      "dateModified": "2026-12-07",
       "isPartOf": {
         "@id": "https://zhangyukwiver.github.io/DouyinDataReview/#website"
       },
@@ -97,6 +97,20 @@ footer{margin-top:48px;font-size:14px;color:var(--sub)}
 <p class="sub" id="state">下方已包含发版时静态预渲染的最近版本记录；浏览器也会尝试从 <a href="https://github.com/ZhangYukwiver/DouyinDataReview/releases">GitHub 发布页</a> 同步更新的发布记录。</p>
 <div id="list">
 <!-- geo:changelog:start -->
+<section aria-labelledby="v1.53.0">
+<h2 id="v1.53.0">v1.53.0 多平台年度报告、聊天演绎台与大视频解析</h2>
+<p class="sub">2026-12-07 发布 · <a href="https://github.com/ZhangYukwiver/DouyinDataReview/releases/tag/v1.53.0">发布页与安装包</a></p>
+<ul>
+  <li>工作台默认使用精简顶栏，从「首页」「刷视频」「内容」「消息」进入常用功能。「使用记录」移进设置。小红书平台已移除，以前保存的笔记仍可在内容库查看。</li>
+  <li>聊天页新增「信息演绎台」。把会话带进来，就能编辑仿抖音的私信画面，沿时间轴跳到指定日期和消息。分享卡可以关联内容库里的视频或图文，直接打开查看。</li>
+  <li>抖音单聊和群聊都能导出 HTML、TXT 或 JSON。群聊可按时间和成员从抖音现读导出。因抖音风控，应用内已停用发送私信和通过私信分享作品，仍可接收和导出消息。</li>
+  <li>「多平台总览看板」在本机汇总抖音、B 站和快手已同步的记录，私信少或缺少数据时会收紧排版。接入多个平台后，首页年度卡会显示「多平台总览」，还能打开可拖拽、缩放的「多平台年度报告（画布）」。「内容年志」和「海报」仍为抖音独有。</li>
+  <li>在「设置 → 平台」按需安装平台包后，可勾选要读的列表，增量补读或全量同步，也能中途停止。B 站可选观看历史和收藏夹，快手可选喜欢和收藏，小黑盒可选浏览历史和收藏。小黑盒收藏显示帖子发布时间。</li>
+  <li>B 站扫码后，工作台按账号在本机保存会话，下次同步可直接沿用。看板现在能用上平台返回的观看进度、完播标记和收藏时间，缺少视频时长时也能认出已看完的记录。</li>
+  <li>视频超过单次直传大小时，会按关键帧无损分段上传，生成的分镜时间对应原片。画面识别按批显示进度，遇到限流会重试当前批次，遇到单批大小或图片数量限制再拆小。使用 DeepSeek 官方接口解析时会请求结构化 JSON，失败提示会区分输出被截断和 JSON 格式无效。</li>
+  <li>官网更新了供搜索引擎和生成式搜索使用的页面说明，提供 llms.txt 索引和 llms-full.txt 完整手册。更新日志可直接从静态网页阅读，采集器 API 文档列出了各平台的账号、会话和同步接口。</li>
+</ul>
+</section>
 <section aria-labelledby="v1.52.0">
 <h2 id="v1.52.0">v1.52.0 私信照抖音的样子显示，语音能听能转文字</h2>
 <p class="sub">2026-12-01 发布 · <a href="https://github.com/ZhangYukwiver/DouyinDataReview/releases/tag/v1.52.0">发布页与安装包</a></p>
