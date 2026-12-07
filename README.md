@@ -2,7 +2,7 @@
   <a href="https://github.com/ZhangYukwiver/DouyinDataReview/releases/latest"><img src="build/icon.png" alt="DouyinDataReview" width="160" /></a>
   <h1>DouyinDataReview | 抖音数据导出、推荐流控制与视频解析工作台</h1>
   <p><strong>把你的抖音数据，留在自己的电脑上</strong></p>
-  <p>导出观看历史与聊天记录，按关键词控制抖音推荐流，把视频解析成学习笔记；还能在电脑上刷抖音推荐，管理喜欢和收藏、批量下载视频，生成自己的抖音年度回顾。B 站、快手、小黑盒可按需添加，记录汇进同一个内容库。<br>
+  <p>导出观看历史与聊天记录，按关键词控制抖音推荐流，把视频解析成学习笔记；还能在电脑上刷推荐、管理喜欢和收藏、批量下载视频，并生成聚合抖音 / B 站 / 快手的「多平台总览看板」与「多平台年度报告」以及抖音单平台年度回顾。B 站、快手、小黑盒可按需添加，记录汇进同一个内容库。<br>
   免费开源 · Windows / macOS / Linux · 本地保存 · MIT 许可</p>
   <p>问题反馈与交流请联系 QQ 940537208，或加入 QQ 群 DDDouyin（群号 1124211302），见<a href="#交流与反馈">交流与反馈</a>。</p>
   <p>
@@ -22,7 +22,7 @@ https://github.com/user-attachments/assets/3a5e2b0d-e89e-4a29-b88a-65c8876a2385
 
 <p align="center"><a href="https://github.com/ZhangYukwiver/DouyinDataReview/releases/latest">下载桌面版</a> · <a href="https://zhangyukwiver.github.io/DouyinDataReview/">国内下载（加速线路）</a> · <a href="https://zhangyukwiver.github.io/DouyinDataReview/app/">在线体验</a> · <a href="https://zhangyukwiver.github.io/DouyinDataReview/#demo">在线看示例报告</a> · <a href="#面向开发者">从源码运行</a> · <a href="https://github.com/ZhangYukwiver/DouyinDataReview/stargazers">觉得有用就 Star</a></p>
 
-**DouyinDataReview 是一款在本机管理抖音资料的开源工作台，可以按需添加 B 站、快手和小黑盒。** 内容库汇总已保存的作品，知识库可按平台、账号和关键词检索正文、逐字稿和学习笔记。专题可以混放不同平台的资料。抖音平台空间保留刷视频、聊天、直播、创作者中心和年度报告。
+**DouyinDataReview 是一款在本机管理抖音资料的开源工作台，可以按需添加 B 站、快手和小黑盒。** 默认采用精简顶栏工作台（「首页 / 刷视频 / 内容 / 消息」与「我 → 外观与配色」多套配色）；内容库汇总已保存的作品，知识库可按平台、账号和关键词检索正文、逐字稿和学习笔记，专题可以混放不同平台的资料；已同步的抖音、B 站、快手记录可在本机汇总生成「多平台总览看板」与「多平台年度报告（画布）」，抖音平台空间完整保留刷视频、聊天、直播、创作者中心以及独享的「内容年志」「海报」年度报告。
 
 抖音空间使用中国版抖音。桌面版提供 Windows x64、macOS Apple Silicon 和 Linux x64 安装包。本项目是独立开发的非官方工具，与抖音、字节跳动及其关联主体不存在隶属、授权、合作或认可关系。完整步骤见[数据导出与年度报告使用指南](https://zhangyukwiver.github.io/DouyinDataReview/guide.html)，给检索工具读的项目事实在 [llms.txt](llms.txt)。
 
@@ -33,19 +33,22 @@ https://github.com/user-attachments/assets/3a5e2b0d-e89e-4a29-b88a-65c8876a2385
 
 - **采集与导出**：观看历史、喜欢、收藏和聊天记录存在本机，导出 JSON，也能导入抖音官方档案
 - **推荐流控制**：按关键词屏蔽不想看的视频，把想看的词条混进推荐，软件和网页都能用
-- **视频解析与学习笔记**：把视频转成带时间戳的逐字稿、带配图的学习笔记或分镜脚本，能批量解析
-- **多平台（按需添加）**：B 站、快手、小黑盒在「设置 → 平台」下载添加，各平台在「账号与采集」同一页登录，记录进同一个内容库
-- **刷视频与内容库**：在电脑上刷抖音推荐，也能切到 B 站、快手或「全部」混着刷；浏览、搜索、批量下载自己的记录
-- **聊天与续火花**：实时收发消息，一键续火花，按视频评论挑人批量私信
+- **视频解析与学习笔记**：把视频转成带时间戳的逐字稿、带配图的学习笔记或分镜脚本，支持批量解析、超大视频无损分段直传、画面识别批处理与限流重试、DeepSeek JSON 模式与失败诊断提示
+- **多平台（按需添加）**：B 站、快手、小黑盒在「设置 → 平台」下载添加；各平台在「账号与采集」同一页登录，均支持按列表勾选、增量/全量同步与中途停止（B 站按账号持久化登录会话），记录进同一个内容库
+- **精简界面、刷视频与内容库**：默认极简顶栏工作台（「我 → 外观与配色」提供抖音黑红等 5 套配色）；在电脑上刷抖音推荐，也能切到 B 站、快手或「全部」混着刷；浏览、搜索、批量下载自己的记录
+- **聊天与续火花**：实时收发消息，支持单聊与群聊导出（HTML / TXT / JSON），一键续火花，按视频评论挑人批量私信
 - **创作者中心、探索与直播**：看自己的作品和粉丝数据（能导出表格）、热点榜、关注的人的直播
 - **AI 助手（可选）**：用对话查数据、替你操作，可在设置中选择本机 Codex、Claude Code 或 WorkBuddy，也支持模型接口；Claude Code、Codex 等客户端还可通过 MCP 接入
-- **年度报告**：两种风格，可导出 HTML 和分享图
+- **多平台总览看板与年度报告**：聚合抖音、B 站、快手本地记录生成「多平台总览看板」与可交互「多平台年度报告（画布）」；「内容年志」和「海报」保持为抖音单平台独有，可导出独立 HTML 和 1080 × 1440 PNG 分享图
 
 点赞、评论这些和抖音里一样，默认关着，在「设置 → 隐私」打开。
 
-## 年度回顾
+## 多平台看板与年度回顾
 
-在「设置 → 外观」选报告风格，点「打开报告」：内容年志（默认）是十章夜色长卷，海报是墨黑配信号橙的展览海报。报告只用本机已存的记录，不补造缺失数据，也不接外部 AI。
+所有报告只用本机已存的记录，纯本地计算，不补造缺失数据，也不接外部 AI：
+
+- **多平台总览看板与多平台年度报告（画布）**：聚合已同步的抖音、B 站、快手本地记录。Web 端接入 ≥2 个平台时，首页年度卡显示「多平台总览」；报告区顶栏提供「多平台总览看板」「抖音单平台年度报告」「打开多平台年度报告」三项入口，可查看跨平台数据总览并打开可交互画布视图。
+- **抖音单平台年度报告（独享）**：「内容年志」（墨夜长卷）与「海报」（墨黑配信号橙的展览海报）保持为抖音单平台独有，可在「我 → 外观与配色」（即「设置 → 外观」）中的「抖音单平台年度报告」切换样式，从首页年度卡或报告区「抖音单平台年度报告」打开，支持导出独立 HTML 与 1080 × 1440 PNG 分享图。
 
 <details>
 <summary>工作台截图：账号与采集、持续报告、内容库、聊天、创作者中心（点击展开）</summary>
@@ -96,9 +99,9 @@ https://github.com/user-attachments/assets/3a5e2b0d-e89e-4a29-b88a-65c8876a2385
 
 能，在「内容库 → 抖音」里点「批量下载」，多选后打包成 ZIP。
 
-### 有没有像 Spotify Wrapped 那样的抖音年度报告？
+### 有没有像 Spotify Wrapped 那样的年度报告？支持多平台吗？
 
-有，用本机记录随时生成，能存成分享图；不装软件也能先[在线看示例报告](https://zhangyukwiver.github.io/DouyinDataReview/#demo)。
+有，全部在本机计算、不接外部 AI。已同步的抖音、B 站、快手记录可生成「多平台总览看板」与可交互的「多平台年度报告（画布）」；「内容年志」和「海报」保持为抖音单平台独有，可导出独立 HTML 和 1080 × 1440 PNG 分享图。不装软件也能先[在线看抖音单平台示例报告](https://zhangyukwiver.github.io/DouyinDataReview/#demo)。
 
 ### 收费吗？数据会传到哪里？
 
@@ -153,7 +156,7 @@ npm run web
 
 ## English
 
-**DouyinDataReview is a free, open-source desktop app for exporting and analyzing your own Douyin data on Windows x64, macOS Apple Silicon and Linux x64.** It targets Douyin in China; international TikTok is not supported. Bilibili, Kuaishou and Xiaoheihe can be added as optional platforms. It saves watch history, likes, favorites and friend chats locally as JSON, filters your Douyin feed by keyword, and turns videos into transcripts, study notes or shot lists. It also lets you browse your Douyin feed, download videos, chat, check Creator Center stats, watch live streams, and generates rolling reports and a year-in-review ("Douyin Wrapped"). This is an independent, unofficial project; the interface is in Chinese and the source is MIT-licensed. Download it from [Releases](https://github.com/ZhangYukwiver/DouyinDataReview/releases/latest) and see the [export and privacy guide](https://zhangyukwiver.github.io/DouyinDataReview/guide.html).
+**DouyinDataReview is a free, open-source desktop app for exporting and analyzing your own Douyin data on Windows x64, macOS Apple Silicon and Linux x64.** It targets Douyin in China; international TikTok is not supported. Bilibili, Kuaishou and Xiaoheihe can be added as optional on-demand packs with per-list selection, incremental/full sync and cancellation (with per-account persistent login sessions for Bilibili). It saves watch history, likes, favorites and friend chats locally as JSON (plus TXT/HTML/JSON conversation exports), filters your Douyin feed by keyword, and turns videos into transcripts, study notes or shot lists (including lossless keyframe-aligned chunked upload for large videos, batched vision recognition, DeepSeek JSON mode and diagnostics). It also provides a streamlined top-bar workspace with multiple color palettes, a local Multi-Platform Overview Board and interactive Multi-Platform Year-in-Review canvas aggregating synced Douyin, Bilibili and Kuaishou records without external AI, and Douyin-exclusive Trace and Poster annual reports ("Douyin Wrapped"). This is an independent, unofficial project; the interface is in Chinese and the source is MIT-licensed. Download it from [Releases](https://github.com/ZhangYukwiver/DouyinDataReview/releases/latest) and see the [export and privacy guide](https://zhangyukwiver.github.io/DouyinDataReview/guide.html).
 
 - **How does it work?** Scan the Douyin login QR code on the first screen, or import credentials from Chrome / Edge / Comet or the Douyin desktop client. A local Node.js collector then reads your records with signed, paginated HTTP requests, and reports are computed on your computer.
 - **Can I block videos in my Douyin feed?** Yes. Add keywords in Settings → 推荐流 (Feed); they apply in the app right away, and in Chrome / Edge after installing the extension once.

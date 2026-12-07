@@ -1,23 +1,24 @@
 # 多平台与采集器接口
 
-给开发者看的补充说明。B 站、快手、小黑盒和小红书都要先在「设置 → 平台」下载添加。
+给开发者看的补充说明。B 站、快手与小黑盒均通过「设置 → 平台」按需下载并添加对应的平台包。
 
-## 多平台内容和账号
+## 多平台内容、会话与账号
 
 各平台分别记住当前账号。退出登录后仍可在内容库查看本地资料，删除本地资料前可预览受影响的内容和专题数。专题和手动保存的资料另存于采集器数据目录的 `content-library-meta.json`，平台快照可用于重建 `content-library.json` 索引。
 
-在「账号与采集」登录 B 站后，可同步本人创建的收藏夹和视频观看历史。点击收藏夹名称可查看其中的视频，视频详情可查看简介、分 P、打开原视频及加入本地专题。平台视频失效时仍可查到已保存的标题和出处。B 站独立保存各个账号的登录资料和快照。
-
-登录后还可在 B 站内容库查看在线历史、近期点赞和关注直播。视频详情提供播放、字幕和评论。刷视频展示账号的首页推荐，探索可搜索作品、UP 主和直播间，也可查看热门榜单。聊天和创作者中心读取当前操作账号的数据。
-
-在「账号与采集」扫码登录小黑盒后，可读取浏览历史和收藏，一次登录一个账号。小黑盒不提供收藏时间，收藏只显示帖子的发布时间。
+- **B 站**：在「账号与采集」扫码登录后，采集器按账号将 `bilibili.com` Cookie 持久化保存在本地账号目录的 `session.json` 中（仅本机可读，不上传）；后续同步和在线浏览直接复用会话发请求，无需每次启动浏览器。支持勾选同步列表（`history` 观看历史、`favorites` 收藏夹）、增量/全量同步与随时停止；并支持在线历史、近期点赞、关注直播、推荐、搜索、榜单、私信与创作者中心。
+- **快手**：支持扫码登录或导入 Cookie，独立保存各账号会话与快照。支持勾选同步列表（`likes` 喜欢、`favorites` 收藏；快手网页版无观看历史接口）、增量/全量同步与随时停止；并支持首页推荐、搜索、直播、创作者中心与作品下载。
+- **小黑盒**：在「账号与采集」扫码登录，一次登录一个账号。支持勾选同步列表（`history` 浏览历史、`favorites` 收藏）、增量/全量同步与随时停止。小黑盒不提供收藏时间，收藏列表显示帖子发布时间。
+- **多平台汇总统计**：已同步的抖音、B 站、快手本地快照由工作台前端纯本地聚合为「多平台总览看板」与「多平台年度报告（画布）」，不经过外部 AI；「内容年志」和「海报」保持为抖音单平台独有；小黑盒不参与多平台报告合计。
 
 ## B 站采集器接口
 
-以下路径以 `/v1/bilibili` 为前缀，使用 `POST` 和 JSON 请求体。仅接受本机配对令牌，沿用工作台中登录的 B 站账号。传 `accountId` 指定账号，读取时省略则使用当前账号。成功返回 `{ "accountId": "…", "data": … }`，其中 `data` 保留平台字段。平台 ID 和游标可用十进制字符串传入。
+以下路径以 `/v1/bilibili` 为前缀，仅接受本机配对令牌，沿用工作台中登录的 B 站账号。除特别说明外使用 `POST` 和 JSON 请求体；传 `accountId` 指定账号，读取时省略则使用当前账号。成功返回 `{ "accountId": "…", "data": … }` 或任务状态，平台 ID 和游标可用十进制字符串传入。
 
 | 路径 | 主要参数与用途 |
 | --- | --- |
+| `GET /v1/bilibili` | 获取当前或指定账号的本地快照与同步任务状态。 |
+| `/sync`、`/cancel` | `POST /v1/bilibili/sync` 发起同步，支持 `lists`（`history`、`favorites`）与 `full`（`true` 全量 / `false` 增量）；`POST /v1/bilibili/cancel` 停止当前同步任务。 |
 | `/feed`、`/search`、`/hot` | 首页推荐传 `cursor`、`pageSize`。搜索传 `keyword`、`type`（`video`、`bili_user`、`live_room`）、`page`。榜单传 `kind`（`search`、`popular`、`ranking`）。 |
 | `/profile` | 传 `mid`、`page`、`pageSize`，读取 UP 主资料和投稿。 |
 | `/comments`、`/comment-replies` | 传 `bvid`、`page`、`pageSize`。评论可传 `sort`（`hot`、`time`），楼中楼须传 `root`。 |
@@ -28,40 +29,16 @@
 | `/dm/sessions`、`/dm/messages` | 读取私信会话和历史。消息需要对方 `uid`，两者都支持 `before`，分别传时间游标或消息序号。 |
 | `/interact` | 必须指定已登录的 `accountId`。`like` 传 `bvid`、`enabled`，`follow` 传 `mid`、`enabled`，`comment` 传 `bvid`、`text` 及可选的 `root`、`parent`，`message` 传 `uid`、`text`。每次请求执行一次明确指定的操作。 |
 
-`GET /v1/bilibili` 仍可获取本地快照和同步状态。线上历史读取可用响应的 `cursor` 继续翻页，和本地快照同步是两个独立操作。
+线上历史读取可用响应的 `cursor` 继续翻页，和本地快照同步是两个独立操作。
 
-## 小红书收藏和点赞导出
+## 快手与小黑盒同步接口
 
-已保存的小红书笔记仍可在内容库和专题里查看。要使用以下采集接口，在「设置 → 平台」下载小红书采集接口包。本机需要安装 Chrome（Windows 也可用 Edge）。登录状态和导出数据按账号保存在本机。
+以下路径仅接受本机配对令牌，需先在「设置 → 平台」安装对应按需平台包：
 
-也可以直接调接口（只接受本机请求，沿用工作台的 Bearer 配对令牌：本机 `GET /v1/pairing-code` 取配对码，再以 `{"code":"配对码"}` 请求 `POST /v1/pair` 拿 `token`）：
-
-```sh
-curl -X POST http://127.0.0.1:4765/v1/xiaohongshu/export \
-  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"lists":["favorites","likes"]}'
-```
-
-| 接口 | 作用 |
-|---|---|
-| `POST /v1/xiaohongshu/export` | 开始导出，`lists` 可只传 `favorites`（收藏）或 `likes`（点赞），省略时两类都导；没登录会先等扫码 |
-| `POST /v1/xiaohongshu/login` | 只扫码登录 |
-| `GET /v1/xiaohongshu` | 任务进度（`job.state`：starting / login / reading / done / failed / cancelled；等扫码时 `job.qr` 是二维码图片）和上次登录的账号 |
-| `GET /v1/xiaohongshu/latest` | 看板数据：每类最近一次导出的笔记 |
-| `POST /v1/xiaohongshu/cancel`、`POST /v1/xiaohongshu/logout` | 取消当前任务、退出登录 |
-
-采集器通过本人主页读取网页接口 `GET /api/sns/web/v2/note/collect/page`（收藏）和 `GET /api/sns/web/v1/note/like/page`（点赞），再逐篇打开笔记读正文。导出完成后 `job.file` 是本机 JSON 文件的绝对路径，`lists.favorites.notes` 和 `lists.likes.notes` 包含笔记 ID、标题、作者、类型、封面、链接、赞数和正文；详情页读不到时 `body` 为 `null`，列表翻页失败会让任务失败。导出文件位于采集器数据目录下的 `xiaohongshu/`。
-
-## 小红书内容读取
-
-以下接口和导出共用配对令牌和小红书登录（先扫码登录过），均为 `POST`、JSON 请求体，读完直接返回结果。每次读取在后台开一次无头浏览器，通常 5–12 秒。
-
-| 路径 | 请求体 | 返回数据 |
-|---|---|---|
-| `/v1/xiaohongshu/feed` | `{}` | 登录账号首页当前加载的推荐笔记，按页面顺序 |
-| `/v1/xiaohongshu/search` | `{"keyword":"阅读笔记"}` | 首批搜索结果 `notes` 和平台的 `has_more` |
-| `/v1/xiaohongshu/detail` | `{"url":"笔记网页链接"}` | 笔记 ID、标题、正文、作者、作者主页和赞/收藏/评论数 |
-| `/v1/xiaohongshu/comments` | `{"url":"笔记网页链接"}` | 首批一级评论：评论 ID、作者、正文、点赞数、回复数及 `has_more` |
-| `/v1/xiaohongshu/profile` | `{}` 或 `{"url":"用户主页链接"}` | 默认读本人主页；指定主页时返回昵称、简介、统计和首批已发布笔记 |
-
-例如先搜索，把 `notes[0].url` 原样传给详情或评论接口，再用详情的 `author_url` 读作者主页。链接用 `www.xiaohongshu.com` 的完整网页地址，保留小红书带的 `xsec_token` 参数。列表只读首批，`has_more` 表示平台还有后续。没登录或登录失效返回 `409 xiaohongshu_login_required`；正在登录或导出时返回 `409 xiaohongshu_busy`；同时发起的多个读取会排队依次执行。
+| 路径 | 主要参数与用途 |
+| --- | --- |
+| `GET /v1/kuaishou/sync` | 查询指定或当前快手账号的后台同步任务进度。 |
+| `POST /v1/kuaishou/sync` | 发起快手同步，支持 `accountId`、`lists`（`likes`、`favorites`）、`full`（增量 / 全量）与 `async: true`（后台异步采集）。 |
+| `POST /v1/kuaishou/sync/cancel` | 停止当前快手同步任务（登录任务通过 `POST /v1/kuaishou/cancel` 取消）。 |
+| `POST /v1/heybox/login`、`POST /v1/heybox/sync` | 发起小黑盒扫码登录或同步，同步支持 `lists`（`history`、`favorites`）与 `full`（增量 / 全量）。 |
+| `POST /v1/heybox/cancel` | 停止当前小黑盒登录或同步任务。 |
