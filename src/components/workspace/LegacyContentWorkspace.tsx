@@ -129,14 +129,12 @@ import { ConsumerShell } from "./ConsumerShell";
 import { HomePage, IdentityPicker, MePage, SearchPage, type MePageProps } from "./ConsumerPages";
 import { MediaTileContent, LibraryLayoutSwitch, libraryColumns, formatCompactNumber, formatDuration, formatShortDate, fallbackColor } from "./LibraryMediaTile";
 
-const BILIBILI_SIDES = { bilibili: "catalog", bilibiliFeed: "feed", bilibiliExplore: "explore", bilibiliChat: "chat", bilibiliCreator: "creator" } as const;
-type BilibiliView = keyof typeof BILIBILI_SIDES;
-const KUAISHOU_SIDES = { kuaishou: "catalog", kuaishouFeed: "feed", kuaishouExplore: "explore", kuaishouCreator: "creator" } as const;
-type KuaishouView = keyof typeof KUAISHOU_SIDES;
-type PlatformView = BilibiliView | KuaishouView;
-export type WorkspaceViewKey = PersonalRecordType | "live" | "feed_filtered" | "comments" | "summary" | "highlights" | "chat" | "studio" | "feed" | "allFeed" | "explore" | "creator" | "assistant" | "knowledge" | "sources" | "catalog" | "topics" | "douyinKnowledge" | "heybox" | "home" | "me" | "search" | PlatformView;
-export const isBilibiliSpace = (view: WorkspaceViewKey): view is BilibiliView => Object.hasOwn(BILIBILI_SIDES, view);
-export const isKuaishouSpace = (view: WorkspaceViewKey): view is KuaishouView => Object.hasOwn(KUAISHOU_SIDES, view);
+import {
+  BILIBILI_SIDES, KUAISHOU_SIDES, LIBRARY_VIEWS, isBilibiliSpace, isKuaishouSpace, isLibraryView, isReportSide, isReportView, reportChipViews, sideOf,
+  type BilibiliView, type KuaishouView, type SideKey, type WorkspaceViewKey,
+} from "./workspaceViews";
+
+export { isBilibiliSpace, isDouyinSpace, isKuaishouSpace, type WorkspaceViewKey } from "./workspaceViews";
 
 export interface ContentWorkspaceProps {
   /** 账号与采集：嵌在外壳里的一页，自带顶栏；入口在侧栏底部的账号菜单 */
@@ -198,6 +196,13 @@ export interface ContentWorkspaceProps {
   storyStyle?: StoryStyle;
   /** 打开设置面板（可指定页签）；不传账号菜单里就没有「设置」「切换账号」 */
   onOpenPreferences?: (section?: SettingsSection) => void;
+  /** 报告 › 多平台总览看板（App 传节点，多平台年度报告盖着时传 null） */
+  allBoard?: React.ReactNode;
+  /** 首页年度卡是否展示「多平台总览」按钮：仅已接入多个平台的用户展示 */
+  multiPlatformConnected?: boolean;
+  /** 报告 › 多平台总览看板顶栏的「打开多平台年度报告」；allCanvasReady 为假（还没有可合计的记录）时置灰 */
+  onOpenAllCanvas?: () => void;
+  allCanvasReady?: boolean;
   /** 极简风格的新外壳（顶栏 + 首页 / 我 / 搜索）要的东西；不传就还是侧栏 */
   consumer?: ConsumerOptions;
 }
@@ -227,7 +232,7 @@ type IconComponent = React.ComponentType<{
 
 type NavItem<Id extends string = SideKey> = { id: Id; label: string; icon: IconComponent; accent: string };
 
-const navItems: NavItem<Exclude<SideKey, "library" | "report">>[] = [
+const navItems: NavItem<Exclude<SideKey, "library" | "report" | "reportAll">>[] = [
   { id: "catalog", label: "内容库", icon: LibraryBig, accent: color.cyan },
   { id: "topics", label: "专题", icon: Folder, accent: color.amber },
   { id: "douyinKnowledge", label: "视频解析库", icon: BookOpenText, accent: color.amber },
@@ -249,10 +254,6 @@ const navItems: NavItem<Exclude<SideKey, "library" | "report">>[] = [
 ];
 
 
-// 一级入口在侧栏，二级用页内页签：观看历史、直播、喜欢、收藏、推荐流挡掉的、我的评论并成「内容库」，持续报告和变化线索并成「报告」
-const LIBRARY_VIEWS = ["watch_history", "live", "liked_videos", "favorite_videos", "feed_filtered", "comments"] as const;
-const isLibraryView = (view: WorkspaceViewKey) => LIBRARY_VIEWS.some(item => item === view);
-type SideKey = Exclude<WorkspaceViewKey, PlatformView | "heybox" | "allFeed" | "home" | "me" | "search"> | "library" | "report";
 const libraryItems = navItems.filter((item) => isLibraryView(item.id));
 const reportItems = navItems.filter((item) => isReportView(item.id));
 // 演绎台是聊天的附属功能：侧栏只有「聊天」，进去后页顶两个页签
@@ -264,21 +265,13 @@ const showsCount = (view: SideKey) => !toolView(view) && view !== "report" && vi
 const sideItem = (id: SideKey) => navItems.find((item) => item.id === id)!;
 // 侧栏只按「来这儿做什么」分三组：发现（看新的）/ 我的（自己留下的）/ 洞察（从记录里看出什么）。
 // 侧栏按功能分组，抖音、B 站和快手在页顶切换。
+// 侧栏的「报告」：不在 navItems 里（它下面是持续报告、变化线索两个页签，和多平台的「全部」）
+const REPORT_SIDE: NavItem<SideKey> = { id: "report", label: "报告", icon: LayoutDashboard, accent: color.green };
 const sideGroups: ReadonlyArray<{ label: string; items: NavItem<SideKey>[] }> = [
   { label: "发现", items: [sideItem("feed"), sideItem("explore")] },
   { label: "我的", items: [sideItem("catalog"), sideItem("topics"), sideItem("chat"), sideItem("knowledge")] },
-  { label: "洞察", items: [{ id: "report", label: "报告", icon: LayoutDashboard, accent: color.green }, sideItem("creator"), sideItem("assistant")] },
+  { label: "洞察", items: [REPORT_SIDE, sideItem("creator"), sideItem("assistant")] },
 ];
-// B 站、快手和视频解析笔记的页面挂在对应的功能项下面
-const sideOf = (view: WorkspaceViewKey): SideKey =>
-  isBilibiliSpace(view) ? BILIBILI_SIDES[view]
-    : isKuaishouSpace(view) ? KUAISHOU_SIDES[view]
-      : view === "allFeed" ? "feed" : isLibraryView(view) || view === "heybox" ? "catalog"
-        : isReportView(view) ? "report"
-          : view === "douyinKnowledge" ? "knowledge" : view === "studio" ? "chat"
-            : view === "home" ? "report" : view === "search" ? "explore" : view === "me" ? "sources" : view;
-export const isDouyinSpace = (view: WorkspaceViewKey) =>
-  isLibraryView(view) || isReportView(view) || ["feed", "explore", "creator", "chat", "studio", "douyinKnowledge"].includes(view);
 
 const webPointer = Platform.OS === "web" ? ({ cursor: "pointer" } as object) : null;
 
@@ -338,19 +331,25 @@ export function ContentWorkspace({
   appStyle = DEFAULT_APP_STYLE,
   storyStyle = DEFAULT_STORY_STYLE,
   onOpenPreferences,
+  allBoard,
+  multiPlatformConnected = false,
+  onOpenAllCanvas,
+  allCanvasReady = false,
   consumer,
 }: ContentWorkspaceProps) {
   const { width, height } = useWindowDimensions();
   const mobile = width < 720;
   const story = resolveStoryStyle(appStyle, storyStyle);
-  const replayLabel = story === "poster" ? "重看年度海报" : "重读内容年志";
+  const replayLabel = story === "poster" ? "重看抖音年度海报" : "重读抖音内容年志";
+  // reportView 只认抖音的两页报告（页签、重读年志、更新提示跟它走）；reportSide 还算上多平台的「全部」，只管侧栏
   const reportView = isReportView(activeView);
+  const reportSide = isReportSide(activeView);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  // 持续报告首次打开时自动收起；用户仍可用左上角按钮临时展开。
-  const [reportAutoCollapsed, setReportAutoCollapsed] = useState(reportView);
-  const previousReportViewRef = useRef(reportView);
+  // 报告首次打开时自动收起；用户仍可用左上角按钮临时展开。
+  const [reportAutoCollapsed, setReportAutoCollapsed] = useState(reportSide);
+  const previousReportViewRef = useRef(reportSide);
   const responsiveSidebar = width >= 720 && width < 1080;
-  const compactSidebar = width >= 720 && (responsiveSidebar || (reportView ? reportAutoCollapsed : sidebarCollapsed));
+  const compactSidebar = width >= 720 && (responsiveSidebar || (reportSide ? reportAutoCollapsed : sidebarCollapsed));
   const sidebarWidth = mobile ? 0 : compactSidebar ? 82 : 224;
   // root 的桌面内边距与 stage 边框会占掉 36px，使用同一个主区宽度供各内容页计算。
   const mainWidth = Math.max(0, width - (mobile ? 0 : 36) - sidebarWidth);
@@ -359,7 +358,7 @@ export function ContentWorkspace({
   const ksActive = isKuaishouSpace(activeView);
   const platformActive = biliActive || ksActive;
   const extraPage = activeView === "heybox" || activeView === "allFeed";
-  const currentNav = navItems.find((item) => item.id === (platformActive || extraPage ? sideKey : activeView)) ?? navItems[0]!;
+  const currentNav: NavItem<SideKey> = activeView === "reportAll" ? REPORT_SIDE : navItems.find((item) => item.id === (platformActive || extraPage ? sideKey : activeView)) ?? navItems[0]!;
   const activeTool = platformActive || extraPage || toolView(activeView);
   // 页面标题跟侧栏项走，内容库和报告的页签用页签名。
   const titleNav = isLibraryView(activeView) || reportView ? currentNav : navItems.find((item) => item.id === sideKey) ?? currentNav;
@@ -371,6 +370,9 @@ export function ContentWorkspace({
   lastViewBySide.current[sideKey] = activeView;
   const lastLibraryView = useRef<WorkspaceViewKey>(isLibraryView(activeView) ? activeView : "watch_history");
   if (isLibraryView(activeView)) lastLibraryView.current = activeView;
+  // 报告页的「抖音」回到上次看的那页抖音报告
+  const lastReportView = useRef<WorkspaceViewKey>(reportView ? activeView : "summary");
+  if (reportView) lastReportView.current = activeView;
   const [reportUpdateNotice, setReportUpdateNotice] = useState(false);
   // 侧栏当前项的指示条：一根，随选中项滑动（各按钮 onLayout 报自己的 y）
   const [navTops, setNavTops] = useState<Record<string, number>>({});
@@ -426,6 +428,7 @@ export function ContentWorkspace({
     comments: myComments.length,
     library: 0,
     report: 0,
+    reportAll: 0,
     chat: countChatMessages(chatMessages, chatConversations),
     summary: model.unique || totalRecords,
     highlights: livingReport
@@ -442,15 +445,15 @@ export function ContentWorkspace({
 
   // 外部切换（例如从故事页进入大屏）也要在首帧前进入自动收起状态，避免先闪出展开侧栏。
   useLayoutEffect(() => {
-    if (reportView && !previousReportViewRef.current) setReportAutoCollapsed(true);
-    previousReportViewRef.current = reportView;
-  }, [reportView]);
+    if (reportSide && !previousReportViewRef.current) setReportAutoCollapsed(true);
+    previousReportViewRef.current = reportSide;
+  }, [reportSide]);
 
   const shownCount = useCountUp(platformActive || extraPage || !(activeView in counts) ? 0 : counts[activeView as SideKey]);
   const [ringRef, ringDrawn] = useDraw<View>();
 
   const changeView = (nextView: WorkspaceViewKey) => {
-    if (isReportView(nextView) && !reportView) setReportAutoCollapsed(true);
+    if (isReportSide(nextView) && !reportSide) setReportAutoCollapsed(true);
     onChangeView(nextView);
   };
   const openSide = (side: SideKey) => {
@@ -473,7 +476,7 @@ export function ContentWorkspace({
       : sideKey === "feed" || sideKey === "explore" || sideKey === "chat" || sideKey === "creator"
         ? [...(sideKey === "feed" && allFeed !== undefined ? [chip("all", "全部", "allFeed")] : []),
           chip("douyin", "抖音", sideKey === "feed" && feed === undefined ? null : sideKey, sideKey === "chat" ? activeView === "chat" || activeView === "studio" : undefined), ...optionalChips]
-        : sideKey === "report" ? [chip("douyin", "抖音", activeView, true), ...optionalChips]
+        : sideKey === "report" ? [...reportChipViews(activeView, lastReportView.current, Platform.OS === "web").map((item) => chip(item.key, item.label, item.view, item.on)), ...optionalChips]
           : sideKey === "knowledge" ? [chip("all", "内容库问答", "knowledge"), chip("notes", "视频解析笔记", douyinKnowledge ? "douyinKnowledge" : null)] : null;
   const chipsRow = chips ? (
     <View {...ws("w-libtabs")} accessibilityRole="tablist" style={[styles.libraryTabs, mobile && styles.libraryTabsMobile]} testID="platform-chips">
@@ -557,7 +560,7 @@ export function ContentWorkspace({
   };
 
   const toggleSidebar = () => {
-    if (reportView) {
+    if (reportSide) {
       setReportAutoCollapsed((collapsed) => !collapsed);
       return;
     }
@@ -606,7 +609,7 @@ export function ContentWorkspace({
   const syncNote = loginMissing ? (loginExpired ? "登录失效了" : "还没登录抖音") : busy ? "正在同步…" : syncFailed ? "同步出错了"
     : updatedAt ? `${relativeTime(updatedAt)}同步过` : chatConnected ? "已连接" : "还没连接";
   const homePage = consumer && activeView === "home" ? (
-    <HomePage busy={busy} chatConversations={reportChats.chatConversations} chatMessages={reportChats.chatMessages} connection={commentsConnection ?? null}
+    <HomePage allBoardEnabled={allBoard !== undefined && Platform.OS === "web" && multiPlatformConnected} busy={busy} chatConversations={reportChats.chatConversations} chatMessages={reportChats.chatMessages} connection={commentsConnection ?? null}
       identity={consumer.identity ?? []} model={model} name={accountTitle} onGo={changeView} onPlay={playRecord} onReplayStory={onReplayStory}
       onSync={onSync} owner={owner} privacy={privacy} records={records} replayLabel={replayLabel} selfId={status?.account?.uid?.trim() || null}
       syncNote={syncNote} updatedAt={updatedAt} />
@@ -624,7 +627,7 @@ export function ContentWorkspace({
 
   const pageContent = (
     <CommentChatContext.Provider value={null}>
-    {activeView === "home" && consumer ? homePage : activeView === "me" && consumer ? mePage : activeView === "search" && consumer ? searchPage : activeView === "allFeed" ? allFeed : biliActive ? bilibiliViews?.[activeView] : ksActive ? kuaishouViews?.[activeView] : activeView === "heybox" ? heybox : activeView === "catalog" ? catalog : activeView === "topics" ? topics : activeView === "douyinKnowledge" ? douyinKnowledge : activeView === "sources" ? sources : activeView === "feed" ? feed : activeView === "explore" ? explore : activeView === "creator" ? creator : activeView === "assistant" ? assistant : activeView === "knowledge" ? knowledge : activeView === "studio" ? studio?.(studioIncoming) : activeView === "chat" ? (
+    {activeView === "home" && consumer ? homePage : activeView === "me" && consumer ? mePage : activeView === "search" && consumer ? searchPage : activeView === "allFeed" ? allFeed : biliActive ? bilibiliViews?.[activeView] : ksActive ? kuaishouViews?.[activeView] : activeView === "heybox" ? heybox : activeView === "catalog" ? catalog : activeView === "topics" ? topics : activeView === "douyinKnowledge" ? douyinKnowledge : activeView === "sources" ? sources : activeView === "feed" ? feed : activeView === "explore" ? explore : activeView === "creator" ? creator : activeView === "assistant" ? assistant : activeView === "knowledge" ? knowledge : activeView === "reportAll" ? allBoard : activeView === "studio" ? studio?.(studioIncoming) : activeView === "chat" ? (
       <ChatWorkspace
         key={selfUid}
         onOpenStudio={studio ? openStudio : undefined}
@@ -721,6 +724,9 @@ export function ContentWorkspace({
         onQuery={setSearchText}
         onReplayStory={onReplayStory}
         onTogglePrivacy={onTogglePrivacy}
+        allBoardEnabled={allBoard !== undefined && Platform.OS === "web"}
+        onOpenAllCanvas={onOpenAllCanvas}
+        allCanvasReady={allCanvasReady}
         platforms={{ bilibili: Boolean(bilibiliViews), kuaishou: Boolean(kuaishouViews), heybox: Boolean(heybox), allFeed: allFeedOn }}
         privacy={privacy}
         query={searchText}
@@ -814,10 +820,10 @@ export function ContentWorkspace({
             {/* 极简：平台切换（没有就是内容库、报告的页签）放进顶栏替掉标题；页签让到下面一行 */}
             {tabsInTop && (chipsRow ?? libraryTabs) ? chipsRow ?? libraryTabs : <>
             {/* 极简不要装饰性的英文眉题 */}
-            {appStyle !== "minimal" ? <Text {...ws("stamp-sig")} style={styles.topbarEyebrow}>{reportView ? "LIVING REPORT" : "CONTENT STREAMS"}</Text> : null}
+            {appStyle !== "minimal" ? <Text {...ws("stamp-sig")} style={styles.topbarEyebrow}>{reportView ? "LIVING REPORT" : activeView === "reportAll" ? "ALL TOTALS" : "CONTENT STREAMS"}</Text> : null}
             <View style={styles.topbarTitleRow}>
               <Text {...ws("w-title")} numberOfLines={1} style={[styles.topbarTitle, mobile && styles.topbarTitleMobile]}>{titleNav.label}</Text>
-              {!activeTool ? <Text {...ws("w-count")} style={styles.topbarCount}>{shownCount.toLocaleString("zh-CN")}</Text> : null}
+              {!activeTool && activeView !== "reportAll" ? <Text {...ws("w-count")} style={styles.topbarCount}>{shownCount.toLocaleString("zh-CN")}</Text> : null}
             </View>
             </>}
           </View>
@@ -845,6 +851,19 @@ export function ContentWorkspace({
               >
                 <Sparkles color={color.accent} size={16} strokeWidth={2} />
                 <Text numberOfLines={1} style={styles.replayButtonText}>{replayLabel}</Text>
+              </Pressable>
+            ) : activeView === "reportAll" && onOpenAllCanvas ? (
+              <Pressable
+                accessibilityLabel="打开多平台年度报告"
+                accessibilityRole="button"
+                disabled={!allCanvasReady}
+                {...fx({ hover: "raise", ws: "btn w-replaybtn" })}
+                onPress={onOpenAllCanvas}
+                style={({ pressed }) => [styles.replayButton, !allCanvasReady && styles.buttonDisabled, pressed && styles.buttonPressed, webPointer]}
+                testID="workspace-open-year"
+              >
+                <Sparkles color={color.accent} size={16} strokeWidth={2} />
+                <Text numberOfLines={1} style={styles.replayButtonText}>打开多平台年度报告</Text>
               </Pressable>
             ) : null}
             {(!activeTool || platformActive || ["catalog", "heybox", "topics", "knowledge", "studio"].includes(activeView)) ? <Pressable
@@ -2253,10 +2272,6 @@ const RecordRow = memo(function RecordRow({ record, type, privacy, onOpenRecord,
     </View>
   );
 });
-
-function isReportView(view: WorkspaceViewKey): boolean {
-  return view === "summary" || view === "highlights";
-}
 
 function isLivingReport(report: AnnualReport | LivingReport): report is LivingReport {
   return "currentWindow" in report;

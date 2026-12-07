@@ -24,7 +24,7 @@ const LIBRARY_MORE: ReadonlyArray<[WorkspaceViewKey, string]> = [["live", "直�
 const DOUYIN_LIBRARY: readonly WorkspaceViewKey[] = [...LIBRARY_TABS, ...LIBRARY_MORE].map(([key]) => key);
 
 export function sectionOf(view: WorkspaceViewKey): Section {
-  if (view === "home" || view === "summary" || view === "highlights") return "home";
+  if (view === "home" || view === "summary" || view === "highlights" || view === "reportAll") return "home";
   if (FEED_VIEWS.includes(view)) return "feed";
   if (view === "chat" || view === "studio" || view === "bilibiliChat") return "chat";
   if (view === "creator" || view === "bilibiliCreator" || view === "kuaishouCreator") return "creator";
@@ -59,6 +59,10 @@ export interface ConsumerShellProps {
   onReplayStory: () => void;
   replayLabel: string;
   reportReady: boolean;
+  /** Web 端支持「报告 › 多平台总览看板」 */
+  allBoardEnabled?: boolean;
+  onOpenAllCanvas?: () => void;
+  allCanvasReady?: boolean;
   query: string;
   onQuery: (query: string) => void;
   /** 多账号切换：收进二级页签最右，不另占一行 */
@@ -77,6 +81,8 @@ export function ConsumerShell(props: ConsumerShellProps) {
   last.current[section] = view;
   const lastDouyinLibrary = useRef<WorkspaceViewKey>("watch_history");
   if (DOUYIN_LIBRARY.includes(view)) lastDouyinLibrary.current = view;
+  const lastDouyinReport = useRef<WorkspaceViewKey>("summary");
+  if (view === "summary" || view === "highlights") lastDouyinReport.current = view;
   const open = (target: Section, fallback: WorkspaceViewKey) => go(target === section ? fallback : last.current[target] ?? fallback);
   const more = useContextMenu();
 
@@ -97,8 +103,20 @@ export function ConsumerShell(props: ConsumerShellProps) {
   const { bilibili, kuaishou, heybox } = props.platforms;
   if (section === "home" && view !== "home") {
     back = { label: "首页", view: "home" };
-    left = [tab("summary", "这一年"), tab("highlights", "最近有什么变化")];
-    action = (
+    const isAll = view === "reportAll";
+    if (!isAll) left = [tab("summary", "这一年"), tab("highlights", "最近有什么变化")];
+    if (props.allBoardEnabled) {
+      chips = [tab("reportAll", "多平台总览看板"), { key: "douyin", label: "抖音单平台年度报告", on: !isAll, go: () => go(lastDouyinReport.current) }];
+    }
+    action = isAll ? (
+      props.onOpenAllCanvas ? (
+        <Pressable accessibilityLabel="打开多平台年度报告" accessibilityRole="button" disabled={!props.allCanvasReady} {...fx({ hover: "tint" })} onPress={props.onOpenAllCanvas}
+          style={[s.ink, !props.allCanvasReady && s.disabled, pointer]} testID="workspace-open-year">
+          <Sparkles color={color.white} size={15} strokeWidth={2} />
+          <Text style={s.inkText}>打开多平台年度报告</Text>
+        </Pressable>
+      ) : null
+    ) : (
       <Pressable accessibilityRole="button" disabled={!props.reportReady} {...fx({ hover: "tint" })} onPress={props.onReplayStory}
         style={[s.ink, !props.reportReady && s.disabled, pointer]} testID="workspace-replay">
         <BookOpen color={color.white} size={15} strokeWidth={2} />

@@ -175,6 +175,7 @@ export interface HomePageProps {
   onPlay: (record: PersonalVideoRecord, list: PersonalVideoRecord[]) => void;
   onReplayStory: () => void;
   replayLabel: string;
+  allBoardEnabled?: boolean;
 }
 
 export function HomePage(props: HomePageProps) {
@@ -262,6 +263,7 @@ export function HomePage(props: HomePageProps) {
       </View>
       <View style={st.yearActions}>
         <Button icon={ArrowRight} kind="white" label="看我的报告" onPress={() => props.onGo("summary")} testID="home-report" />
+        {props.allBoardEnabled ? <Button icon={LayoutGrid} kind="ghost" label="多平台总览" onPress={() => props.onGo("reportAll")} testID="home-report-all" /> : null}
         <Button icon={BookOpen} kind="ghost" label={props.replayLabel} onPress={props.onReplayStory} testID="home-story" />
       </View>
     </View>
@@ -639,7 +641,7 @@ const st = StyleSheet.create({
   yearStats: { flexDirection: "row", flexWrap: "wrap", gap: 22, marginTop: 10, maxWidth: 420 },
   yearStat: { color: ON_SOFT, fontSize: 14 },
   yearStrong: { color: ON, fontWeight: "600" },
-  yearActions: { position: "absolute", left: 32, bottom: 28, flexDirection: "row", gap: 10 },
+  yearActions: { position: "absolute", left: 32, right: 32, bottom: 28, flexDirection: "row", flexWrap: "wrap", gap: 10 },
   sideCol: { gap: 20 },
   sparkRow: { flexDirection: "row", alignItems: "center", gap: 12, marginTop: 14 },
   rowTitle: { color: color.text, fontSize: 14, fontWeight: "500" },

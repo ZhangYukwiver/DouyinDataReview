@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { APP_STYLES, applyAppPalette, applyAppStyle, loadAppPalette, loadIdentity, saveAppPalette, saveIdentity, buildPosterStoryUrl, buildStoryEntryUrl, loadAppStyle, loadAutoSync, loadReadTypes, loadStoryStyle, resolveStoryStyle, saveAppStyle, saveAutoSync, saveReadTypes, saveStoryStyle, STORY_STYLES } from "./appStyle";
+import { APP_STYLES, applyAppPalette, applyAppStyle, buildAllBoardUrl, buildAllCanvasUrl, loadAppPalette, loadIdentity, saveAppPalette, saveIdentity, buildPosterStoryUrl, buildStoryEntryUrl, loadAppStyle, loadAutoSync, loadReadTypes, loadStoryStyle, resolveStoryStyle, saveAppStyle, saveAutoSync, saveReadTypes, saveStoryStyle, STORY_STYLES } from "./appStyle";
 
 function memoryStorage(initial: Record<string, string> = {}) {
   const data = new Map(Object.entries(initial));
@@ -130,6 +130,24 @@ describe("app style", () => {
   it("points the poster style straight at its story page", () => {
     expect(buildPosterStoryUrl()).toBe("/story/story-poster.html");
     expect(buildPosterStoryUrl({ motion: "full" })).toBe("/story/story-poster.html?motion=full");
+  });
+
+  it("points the multi-platform board and canvas view at their own pages under /story", () => {
+    expect(buildAllBoardUrl()).toBe("/story/story-all-board.html?embed=1");
+    expect(buildAllBoardUrl({ privacy: true, again: true })).toBe("/story/story-all-board.html?embed=1&privacy=1&again=1");
+    expect(buildAllCanvasUrl()).toBe("/story/story-all-canvas.html");
+    expect(buildAllCanvasUrl({ privacy: true, motion: "reduce" })).toBe("/story/story-all-canvas.html?privacy=1&motion=reduce");
+    expect(buildAllCanvasUrl({ privacy: false, again: false })).toBe("/story/story-all-canvas.html");
+  });
+
+  it("prefixes the multi-platform pages with the base url (the demo build lives under /app)", () => {
+    vi.stubEnv("EXPO_BASE_URL", "/DouyinData/app");
+    try {
+      expect(buildAllBoardUrl()).toBe("/DouyinData/app/story/story-all-board.html?embed=1");
+      expect(buildAllCanvasUrl({ again: true })).toBe("/DouyinData/app/story/story-all-canvas.html?again=1");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("builds the entry card url with counts and omits chat when unknown", () => {
