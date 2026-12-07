@@ -357,17 +357,14 @@ describe("direct exploration writes and ambiguity",()=>{
     expect((await value.interact({sessionId:page.sessionId,action:"comment",text:"测试评论",replyTo:"1234567890123",requestId:"request-reply-123"})).outcome).toBe("confirmed");
     await value.clear(); await api.close();
   });
-  it("keeps share state on refresh and allows retry only after a pre-dispatch failure",async()=>{
+  it("rejects share interactions with chat_send_disabled without invoking chat.send",async()=>{
     const {api}=directApiFixture(()=>({payload:{status_code:0,aweme_detail:{...rawVideo(),author:{uid:'789',sec_uid:userId,nickname:'作者'},is_aigc:true,ai_ext:{declared:true}}}}));
     const conversation={id:"0:1:123:456",shortId:"7654321098765432100",type:1,name:"好友"};
     const chat={api,conversations:new Map([[conversation.id,conversation]]),send:vi.fn(async(_request,{onDispatch})=>{onDispatch();return {outcome:"confirmed"};})};
     const getChat=vi.fn(async()=>chat);const value=new DirectExplorer(()=>{throw new Error("browser must not launch");},async()=>api,getChat);
     const page=await value.read({kind:"sharees",id});const input={sessionId:page.sessionId,action:"share",targetId:"456",requestId:"request-share-123456"};
-    getChat.mockRejectedValueOnce(new Error("preflight failed"));
-    await expect(value.interact(input)).rejects.toThrow("preflight failed"); expect(chat.send).not.toHaveBeenCalled();
-    expect((await value.interact(input)).outcome).toBe("confirmed"); expect(chat.send).toHaveBeenCalledOnce();
-    expect(chat.send.mock.calls[0][1].content).toMatchObject({uid:'123',secUID:userId,content_name:'作者',itemId:id,is_aigc:true,ai_ext:'{"declared":true}'});
-    expect((await value.read({kind:"sharees",id,sessionId:page.sessionId})).items[0].shared).toBe(true);
+    await expect(value.interact(input)).rejects.toMatchObject({code:"chat_send_disabled",status:403});
+    expect(chat.send).not.toHaveBeenCalled();
     await value.clear(); await api.close();
   });
 });

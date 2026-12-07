@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { buildConversationExport, conversationExportName, conversationText, groupSenders } from "./conversationExport";
+import { describe, expect, it, vi } from "vitest";
+import { buildConversationExport, conversationExportName, conversationHtml, conversationText, groupSenders, saveConversationExport, studioConversationHtml } from "./conversationExport";
 import type { ChatConversationSummary, ChatMessage } from "../domain/chatRecords";
 
 const friend: ChatConversationSummary = { id: "friend-a", kind: "friend", name: "同名好友", messageCount: 500, ownMessageCount: 250 };
@@ -48,5 +48,109 @@ describe("single conversation export", () => {
     expect(groupSenders([at(1, "m1", "旧昵称"), at(2, "self", null), at(3, "m1", "新昵称"), at(4, "m1", null), at(5, null, null)], "self")).toEqual([
       { id: "m1", name: "新昵称", count: 3 }, { id: "self", name: "我", count: 1 }, { id: "", name: "未知成员", count: 1 },
     ]);
+  });
+
+  it("renders ChatStudio native Douyin-style HTML for friend chats and all message types", () => {
+    const richFriend: ChatConversationSummary = { ...friend, avatarUrl: "https://p3.douyinpic.com/avatar.jpg" };
+    const messages: ChatMessage[] = [
+      { ...message(1), senderId: "peer", senderName: "好友A", sentAt: "2026-11-09T10:00:00Z", text: "[宕机]早安[未知码]" },
+      { ...message(2), senderId: "peer", senderName: "好友A", sentAt: "2026-11-09T10:01:00Z", text: "连续第二句" },
+      { ...message(3), senderId: "self", senderName: "我", sentAt: "2026-11-09T10:02:00Z", text: "收到" },
+      { ...message(4), type: "system", sentAt: "2026-11-09T10:10:00Z", text: "你们已成为好友" },
+      { ...message(5), type: "image", sentAt: "2026-11-09T10:11:00Z", text: "[图片]", mediaUrl: "https://p3.douyinpic.com/pic.jpg" },
+      { ...message(6), type: "sticker", sentAt: "2026-11-09T10:12:00Z", text: "[表情包]", mediaUrl: "https://p3.douyinpic.com/sticker.png" },
+      { ...message(7), type: "share", sentAt: "2026-11-09T10:13:00Z", text: "[分享]", share: { title: "风景视频", author: "摄影师", coverUrl: "https://p3.douyinpic.com/cover.jpg", url: "https://www.douyin.com/video/123" } },
+      { ...message(8), type: "share", sentAt: "2026-11-09T10:14:00Z", text: "纯文本伪分享", share: { title: "纯文本伪分享", author: null, coverUrl: null, url: null } },
+      { ...message(9), type: "comment", sentAt: "2026-11-09T10:15:00Z", text: "评论正文", comment: { id: "c1", author: "热评人", text: "说得好", mediaUrl: null, mediaType: null, sourceType: "video" }, share: { title: "原视频标题", author: null, coverUrl: "https://p3.douyinpic.com/v.jpg", url: "https://www.douyin.com/video/456" } },
+      { ...message(10), type: "voice", sentAt: "2026-11-09T10:16:00Z", text: "语音转文字结果", callDurationSeconds: 12, voiceTranscription: { status: "done" } },
+      { ...message(11), type: "call", sentAt: "2026-11-09T10:17:00Z", text: "[通话]", callDurationSeconds: 95 },
+    ];
+    const data = buildConversationExport(richFriend, messages);
+    const html = conversationHtml(data, "self", { sparkDays: 42, status: "在线", now: new Date("2026-11-09T12:00:00Z") });
+
+    expect(html).toContain("<!DOCTYPE html>");
+    expect(html).toContain("--cs-mine-top: #6f6ff7");
+    expect(html).toContain("--cs-mine-bottom: #398df7");
+    expect(html).toContain('class="cs-phone"');
+    expect(html).toContain('class="cs-spark"');
+    expect(html).toContain("42");
+    expect(html).toContain('class="cs-status">在线</div>');
+    expect(html).toContain('class="cs-row is-folded"');
+    expect(html).toContain('class="cs-row is-mine"');
+    expect(html).toContain('class="cs-system">你们已成为好友</div>');
+    expect(html).toContain('class="cs-inline-emoji"');
+    expect(html).toContain("早安[未知码]");
+    expect(html).toContain('class="cs-card"');
+    expect(html).toContain("https://www.douyin.com/video/123");
+    expect(html).toContain("纯文本伪分享");
+    expect(html).toContain("分享 @热评人 的评论");
+    expect(html).toContain("来自视频");
+    expect(html).toContain('class="cs-voice"');
+    expect(html).toContain('12"');
+    expect(html).toContain("语音转文字结果");
+    expect(html).toContain("通话时长 01:35");
+    expect(conversationExportName(friend.name, "html")).toMatch(/^抖音聊天_同名好友_\d{4}-\d{2}-\d{2}\.html$/u);
+  });
+
+  it("renders group tabs, member names/tags, quotes, and escapes untrusted HTML/URLs", () => {
+    const html = studioConversationHtml({
+      id: "g1",
+      type: "group",
+      title: "<script>alert(1)</script>",
+      avatar: "",
+      status: "",
+      sparkDays: 0,
+      selfId: "me",
+      members: [
+        { id: "me", name: "我", avatar: "", tag: "" },
+        { id: "m1", name: "<b>群友</b>", avatar: "javascript:alert(1)", tag: "群主" },
+      ],
+      messages: [
+        { id: "1", senderId: "m1", timestamp: "2026-11-09T10:00:00Z", type: "text", text: "<img src=x onerror=alert(1)>", quote: { text: "被引用内容" } },
+        { id: "2", senderId: "me", timestamp: "2026-11-09T10:01:00Z", type: "share", text: "", share: { kind: "profile", title: "名片", subtitle: "简介", author: null, coverUrl: null, url: "javascript:alert(2)", buttonText: "已关注" } },
+      ],
+    });
+    expect(html).toContain('class="cs-phone is-group"');
+    expect(html).toContain('class="cs-tabs"');
+    expect(html).toContain('<span class="cs-tag">群主</span>');
+    expect(html).toContain('class="cs-quote"');
+    expect(html).toContain('class="cs-profile"');
+    expect(html).not.toContain("<script>alert(1)</script>");
+    expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+    expect(html).toContain("&lt;b&gt;群友&lt;/b&gt;");
+    expect(html).toContain("&lt;img src=x onerror=alert(1)&gt;");
+    expect(html).not.toContain("javascript:");
+  });
+
+  it("downloads HTML with text/html MIME type", async () => {
+    const created: { blob?: Blob; download?: string; clicked?: boolean } = {};
+    const origDoc = globalThis.document;
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    const link = {
+      href: "",
+      download: "",
+      click: () => { created.clicked = true; created.download = link.download; },
+      remove: () => {},
+    };
+    vi.stubGlobal("document", {
+      createElement: () => link,
+      body: { append: () => {} },
+    });
+    URL.createObjectURL = ((blob: Blob) => { created.blob = blob; return "blob:test"; }) as typeof URL.createObjectURL;
+    URL.revokeObjectURL = vi.fn();
+    try {
+      saveConversationExport(buildConversationExport(friend, [message(1)]), "self", "html", { sparkDays: 7 });
+      expect(created.clicked).toBe(true);
+      expect(created.download).toMatch(/\.html$/u);
+      expect(created.blob?.type).toBe("text/html;charset=utf-8");
+      const content = await created.blob!.text();
+      expect(content).toContain('class="cs-phone"');
+      expect(content).toContain("7");
+    } finally {
+      vi.stubGlobal("document", origDoc);
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+    }
   });
 });

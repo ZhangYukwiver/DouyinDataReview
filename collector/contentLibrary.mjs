@@ -443,6 +443,8 @@ function recordToContent(record, platform, accountId, accountName, signal, sourc
     mediaType,
     publishedAt: record.publishedAt ?? record.published_at ?? null,
     stats: derivedStats,
+    // 小黑盒的社区，能按它搜
+    topics: platform === "heybox" ? record.topics : undefined,
     accountId,
     accountName,
     signals: [signal],

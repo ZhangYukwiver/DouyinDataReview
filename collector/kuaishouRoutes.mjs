@@ -191,12 +191,23 @@ export function createKuaishouRoutes({
       if ((method === "POST" && route === "/logout") || (method === "DELETE" && route === "/session")) {
         return { status: 200, body: await service.logout(accountId) };
       }
+      if (method === "GET" && route === "/sync") {
+        return { status: 200, body: { job: service.syncJob(accountId) } };
+      }
+      if (method === "POST" && route === "/sync/cancel") {
+        return { status: 200, body: { ok: await service.cancelSync(accountId) } };
+      }
+      // async：在后台采，进度从 GET /sync 看；不带就等采完一起回
+      if (method === "POST" && route === "/sync" && body?.async === true) {
+        return { status: 202, body: { job: service.startSync(accountId, { lists: body?.lists, full: body?.full }) } };
+      }
       if (method === "POST" && route === "/sync") {
         return {
           status: 200,
           body: await service.sync(accountId, {
             lists: body?.lists,
             maxPages: body?.maxPages,
+            full: body?.full,
             exportFile: body?.exportFile === true,
           }, { signal }),
         };

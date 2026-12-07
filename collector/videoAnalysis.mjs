@@ -1,16 +1,22 @@
 import { createHash, randomUUID } from "node:crypto";
+import { EventEmitter, once } from "node:events";
 import { copyFile, link, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { parseAssistantConfig } from "./assistant/chat.mjs";
 import { transcribeAudio } from "./videoAnalysisAsr.mjs";
-import { extractAudio, extractFrameAt, extractFrames, inspectVideo } from "./videoAnalysisMedia.mjs";
-import { describeCodexFrames, describeFrames, describeVideo, makeStudyNotes } from "./videoAnalysisModel.mjs";
+import { extractAudio, extractFrameAt, extractFrames, inspectVideo, MAX_VIDEO_BYTES, visitVideoChunks, VideoAnalysisMediaError } from "./videoAnalysisMedia.mjs";
+import { describeCodexFrames, describeFrames, describeVideo, isMultiImageReject, makeStudyNotes, withOriginalDiagnostic } from "./videoAnalysisModel.mjs";
 import { runtimeLabel } from "./localAi.mjs";
 
 const titles = { transcript: "带时间戳的逐字稿", script: "原片分镜脚本", notes: "学习笔记" };
 const engines = { bcut: "必剪", qwen: "Qwen3-ASR" };
 // ponytail: 一批最多 100 条；每条要几分钟，再多也是排到明天，真有人要再放开
 const MAX_BATCH = 100;
+const FRAME_BATCH_SIZE = 6;
+const VISION_CONCURRENCY = 3;
+const MAX_RATE_LIMIT_RETRIES = 3;
+const DEFAULT_RATE_LIMIT_DELAY_MS = 1500;
 const fail = (code, message, status = 400) => Object.assign(new Error(message), { code, status });
 const hash = value => createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 24);
 const clock = ms => {
@@ -28,7 +34,7 @@ async function atomic(file, produce, signal) {
   const temp = path.join(path.dirname(file), `.${randomUUID()}${path.extname(file)}`);
   try {
     await produce(temp);
-    signal.throwIfAborted();
+    signal?.throwIfAborted();
     await rename(temp, file);
   } finally { await rm(temp, { force: true }).catch(() => {}); }
 }
@@ -87,7 +93,7 @@ function scriptEntries(frames, segments, durationMs) {
 
 export class VideoAnalysis {
   constructor({ directory, download, localAi, validId = /^\d{1,24}$/u,
-    sourceUrl = id => `https://www.douyin.com/video/${id}`, media = { inspectVideo, extractAudio, extractFrames, extractFrameAt }, transcribe = transcribeAudio }) {
+    sourceUrl = id => `https://www.douyin.com/video/${id}`, media = { inspectVideo, extractAudio, extractFrames, extractFrameAt, visitVideoChunks }, transcribe = transcribeAudio, rateLimitDelayMs = DEFAULT_RATE_LIMIT_DELAY_MS }) {
     this.root = path.join(directory, "video-analysis");
     this.download = download;
     this.validId = validId;
@@ -95,11 +101,10 @@ export class VideoAnalysis {
     this.localAi = localAi;
     this.media = media;
     this.transcribe = transcribe;
+    this.rateLimitDelayMs = rateLimitDelayMs;
     this.jobs = new Map();
     // 这次运行里试过、收不了视频的模型：后面的作品直接走关键帧，不再白传一遍
     this.blind = new Set();
-    // 一次收不了多张关键帧（拒收或数不对）的模型：本次运行改回一张一问
-    this.oneImage = new Set();
   }
 
   directory(videoId) {
@@ -168,7 +173,11 @@ export class VideoAnalysis {
     const job = { controller, view };
     this.jobs.set(videoId, job);
     const signal = controller.signal;
-    const update = (stage, message, patch) => Object.assign(view, { stage, message }, patch);
+    const notes = new Map();
+    const update = (stage, message, patch) => {
+      if (patch?.note) notes.set(stage, patch.note);
+      Object.assign(view, { stage, message }, patch, notes.size ? { note: [...notes.values()].join(" ") } : null);
+    };
     job.done = this.run(videoId, dir, request, signal, update).then(() => {
       Object.assign(view, { status: "completed", stage: "done", message: "解析完成" });
     }, error => {
@@ -263,7 +272,8 @@ export class VideoAnalysis {
     const saved = await readJson(output(request.key));
     // 分镜脚本优先让模型看整段视频：另配了视频模型就用它，没配就试上面的模型（本机 Codex / Claude Code 收不了）；
     // 以前按关键帧拆的不拦着重拆
-    const watch = request.kind === "script" && (request.videoConfig || !request.config.runtime) && !this.blind.has(request.videoId || request.modelId);
+    const wantWatch = request.kind === "script" && (request.videoConfig || !request.config.runtime);
+    const watch = wantWatch && !this.blind.has(request.videoId || request.modelId);
     // 加配图之前写的笔记没有 figures，同样可以重做一次
     const redo = watch ? saved?.source !== "video" : request.kind === "notes" && saved?.article && saved.figures === undefined;
     if (saved && !redo) return;
@@ -321,7 +331,12 @@ export class VideoAnalysis {
       await save(output(transcript.key), transcript, signal);
     }
     if (request.kind === "transcript") return;
-    const shots = watch ? await this.watch(source, media, request, signal, update) : null;
+    let shots = null;
+    if (watch) shots = await this.watch(source, media, request, signal, update);
+    else if (wantWatch) {
+      const videoModel = (request.videoConfig ?? request.config).model;
+      update("video", `${videoModel} 不支持整段视频，改按关键帧识别`, { note: `${videoModel} 不支持直接读取整段视频，已改按关键帧识别。` });
+    }
     if (watch && !shots && saved) return;
     let frames = shots ?? [];
     if (!shots && request.withFrames) frames = await this.describe(dir, source, media, request, signal, update);
@@ -365,18 +380,63 @@ export class VideoAnalysis {
     } finally { await rm(file, { force: true }).catch(() => {}); }
   }
 
-  /** 整段视频交给模型拆镜头；收不了（原片太大、接口拒收、答非所问）返回 null，改用关键帧。 */
+  /** 优先直传，只有视频或模型无法完成这条路径时才退回关键帧。 */
   async watch(source, media, request, signal, update) {
-    // ponytail: 接口请求体一般限 64MB，原片超过 45MB 直接走关键帧；自带的 ffmpeg 没编视频的编码器，要压小再发得先加上
-    if ((await stat(source)).size > 45 * 1024 * 1024) return null;
     const config = request.videoConfig ?? request.config;
-    update("video", `正在把整段视频交给 ${config.model} 拆镜头`);
-    try { return await describeVideo({ config, videoPath: source, durationMs: media.durationMs, signal }); }
-    catch (error) {
+    const size = (await stat(source)).size;
+    try {
+      if (size > MAX_VIDEO_BYTES) return await this.watchChunks(source, size, media.durationMs, request, signal, update);
+      update("video", `正在把整段视频交给 ${config.model} 拆镜头`);
+      return await describeVideo({ config, videoPath: source, durationMs: media.durationMs, signal });
+    } catch (error) {
+      signal.throwIfAborted();
       if (error.code === "video_unsupported") this.blind.add(request.videoId || request.modelId);
-      else if (error.code !== "invalid_model_output") throw error;
+      else if (!(error instanceof VideoAnalysisMediaError) && !["invalid_model_output", "video_rejected", "video_too_large"].includes(error.code)) throw error;
+      const reason = error.code === "tool_failed" ? `媒体工具无法无损切出 MP4。${error.message}` : error.message;
+      const note = error.code === "video_unsupported" ? `${config.model} 不支持直接读取整段视频，已改按关键帧识别。` : `已改用关键帧。原因：${reason}`;
+      update("video", note, { note });
       return null;
     }
+  }
+
+  async watchChunks(source, size, durationMs, request, signal, update) {
+    const config = request.videoConfig ?? request.config;
+    const file = path.join(path.dirname(source), "descriptions", request.videoId || request.modelId, "video-chunks.json");
+    const completed = await readJson(file) ?? [];
+    const resumeMs = completed.at(-1)?.endMs ?? 0;
+    update("video", "正在按原片关键帧无损切分视频");
+    await this.media.visitVideoChunks({ source, size, durationMs, resumeMs, signal }, async part => {
+      const { startMs, endMs } = part;
+      const index = completed.length + 1;
+      const message = `正在把第 ${index}/${index + part.remaining} 段视频交给 ${config.model} 拆镜头（${clock(startMs)}–${clock(endMs)}）`;
+      let firstFailure;
+      for (let attempt = 0; ; attempt++) {
+        update("video", attempt ? `${message}，正在重试镜头识别` : message);
+        try {
+          const relative = await describeVideo({ config, videoPath: part.filePath, durationMs: part.durationMs, signal });
+          const shots = relative.map(shot => ({ ...shot, timeMs: Math.max(startMs, shot.timeMs + part.originMs) }))
+            .filter((shot, i, all) => shot.timeMs < endMs && shot.timeMs !== all[i + 1]?.timeMs);
+          if (!shots.length) throw fail("invalid_model_output", "本段没有有效镜头。", 502);
+          completed.push({ startMs, endMs, shots });
+          // 已返回的有效镜头先原子落盘，即使此时点了停止，也能从下一段继续。
+          await save(file, completed);
+          return;
+        } catch (error) {
+          signal.throwIfAborted();
+          if (error.code !== "invalid_model_output") throw withOriginalDiagnostic(error, firstFailure);
+          if (attempt) throw fail("invalid_model_output", `第 ${index} 段重试后仍未取得有效镜头。${withOriginalDiagnostic(error, firstFailure).message}`, 502);
+          firstFailure = error;
+        }
+      }
+    });
+    const frames = [];
+    for (const { startMs, shots } of completed) {
+      const last = frames.at(-1);
+      // 一段中的重复画面仍可代表不同镜头，只合并接缝两侧相同的画面和屏幕文字。
+      const same = shots[0].timeMs === startMs && last?.scene === shots[0].scene && last.screenText === shots[0].screenText;
+      frames.push(...(same ? shots.slice(1) : shots));
+    }
+    return frames;
   }
 
   async describe(dir, source, media, request, signal, update) {
@@ -393,39 +453,112 @@ export class VideoAnalysis {
       frames = extracted.map(({ timeMs, filePath }) => ({ timeMs, file: path.relative(directory, filePath) }));
       await save(manifest, frames, signal);
     }
-    const descriptions = [];
+    const entries = await Promise.all(frames.map(async (frame, index) => {
+      const cached = path.join(dir, "descriptions", request.modelId, `${frame.timeMs}.json`);
+      return { number: index + 1, timeMs: frame.timeMs, filePath: path.join(directory, frame.file), cached, description: await readJson(cached) };
+    }));
+    const missing = entries.filter(entry => !entry.description);
+    if (!missing.length) return entries.map(entry => ({ ...entry.description, timeMs: entry.timeMs }));
+
     const codex = request.config.runtime === "codex";
-    for (let start = 0; start < frames.length;) {
-      signal.throwIfAborted();
-      const batch = frames.slice(start, start + (this.oneImage.has(request.modelId) ? 1 : 6));
-      update("vision", `正在识别画面 ${start + 1}${batch.length > 1 ? `–${start + batch.length}` : ""}/${frames.length}`);
-      const entries = await Promise.all(batch.map(async frame => {
-        const cached = path.join(dir, "descriptions", request.modelId, `${frame.timeMs}.json`);
-        return { timeMs: frame.timeMs, filePath: path.join(directory, frame.file), cached, description: await readJson(cached) };
-      }));
-      const missing = entries.filter(entry => !entry.description);
-      if (missing.length) {
-        let fresh;
-        try {
-          fresh = codex
-            ? await describeCodexFrames({ config: request.config, localAi: this.localAi, frames: missing, signal })
-            : await describeFrames({ config: request.config, frames: missing, signal });
-        } catch (error) {
-          // 接口拒收多张（Key、限流、网络以外的拒绝）或回答数不对：这批从头一张一张问
-          const split = error.code === "invalid_model_output" ||
-            error.code === "provider_error" && !error.transient && ![401, 403, 404, 429].includes(error.httpStatus);
-          if (codex || missing.length === 1 || !split) throw error;
-          this.oneImage.add(request.modelId);
-          continue;
+    let completed = entries.length - missing.length;
+    let batchLimit = FRAME_BATCH_SIZE;
+    let activeLimit = codex ? 1 : VISION_CONCURRENCY;
+    let rateLimitUntil = 0;
+    let nextIndex = 0;
+    let inFlight = 0;
+    const slots = new EventEmitter();
+    const poolAbort = new AbortController();
+    const batchSignal = AbortSignal.any([signal, poolAbort.signal]);
+
+    const progressMessage = (extra = "") => {
+      const suffix = extra || (batchLimit < FRAME_BATCH_SIZE ? `每批 ${batchLimit} 张` : "");
+      return `正在识别画面 ${completed}/${entries.length}${suffix ? `（${suffix}）` : ""}`;
+    };
+    const shrinkBatchLimit = (size, httpStatus) => {
+      if (size >= batchLimit) return;
+      batchLimit = size;
+      const reason = httpStatus === 413 ? "单批图片体积超出接口限制" : "模型接口限制图片数量";
+      update("vision", progressMessage(), { note: `${reason}，本次改为每批 ${size} 张。` });
+    };
+
+    // 每一次模型调用都在这里领名额，包括原批重试和拆出的小批。
+    const callModel = async items => {
+      for (let attempt = 0; ; attempt++) {
+        for (;;) {
+          batchSignal.throwIfAborted();
+          const remaining = rateLimitUntil - Date.now();
+          if (remaining > 0) await delay(remaining, undefined, { signal: batchSignal });
+          else if (inFlight >= activeLimit) await once(slots, "release", { signal: batchSignal });
+          else break;
         }
-        for (const [i, entry] of missing.entries()) {
-          entry.description = fresh[i];
-          await save(entry.cached, entry.description, signal);
+        inFlight++;
+        try {
+          const step = `识别画面（关键帧 ${items[0].number}–${items.at(-1).number}/${entries.length}）`;
+          const options = { config: request.config, frames: items, signal: batchSignal, step };
+          return codex ? await describeCodexFrames({ ...options, localAi: this.localAi }) : await describeFrames(options);
+        } catch (error) {
+          if (batchSignal.aborted || error.httpStatus !== 429 || attempt >= MAX_RATE_LIMIT_RETRIES) throw error;
+          activeLimit = Math.max(1, activeLimit - 1);
+          rateLimitUntil = Math.max(rateLimitUntil, Date.now() + this.rateLimitDelayMs * (2 ** attempt));
+          update("vision", progressMessage("接口限流，稍后重试"));
+        } finally {
+          inFlight--;
+          slots.emit("release");
         }
       }
-      for (const entry of entries) descriptions.push({ ...entry.description, timeMs: entry.timeMs });
-      start += batch.length;
-    }
-    return descriptions;
+    };
+
+    const runChunk = async (items, firstFailure) => {
+      let fresh;
+      for (let attempt = 0; ; attempt++) {
+        try {
+          fresh = await callModel(items);
+          break;
+        } catch (error) {
+          if (batchSignal.aborted) throw error;
+          const invalid = error.code === "invalid_model_output";
+          if (invalid && attempt === 0) {
+            firstFailure ??= error;
+            continue;
+          }
+          const rejected = isMultiImageReject(error);
+          if (items.length === 1 || codex || (!invalid && !rejected)) throw withOriginalDiagnostic(error, firstFailure);
+
+          const step = items.length > 3 ? 3 : 1;
+          let largestSuccess = 0;
+          for (let i = 0; i < items.length;) {
+            const chunk = items.slice(i, i + Math.min(step, batchLimit));
+            largestSuccess = Math.max(largestSuccess, await runChunk(chunk, firstFailure));
+            i += chunk.length;
+          }
+          if (rejected) shrinkBatchLimit(largestSuccess, error.httpStatus);
+          return largestSuccess;
+        }
+      }
+      for (const [i, entry] of items.entries()) {
+        entry.description = fresh[i];
+        await save(entry.cached, entry.description, batchSignal);
+      }
+      completed += items.length;
+      update("vision", progressMessage());
+      return items.length;
+    };
+
+    update("vision", progressMessage());
+    const worker = async () => {
+      try {
+        while (!batchSignal.aborted && nextIndex < missing.length) {
+          const batch = missing.slice(nextIndex, nextIndex + batchLimit);
+          nextIndex += batch.length;
+          await runChunk(batch);
+        }
+      } catch (error) {
+        poolAbort.abort(error);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(activeLimit, Math.ceil(missing.length / FRAME_BATCH_SIZE)) }, worker));
+    batchSignal.throwIfAborted();
+    return entries.map(entry => ({ ...entry.description, timeMs: entry.timeMs }));
   }
 }

@@ -496,7 +496,14 @@ export function ChatStudio({ connection = null, incoming = null, onPlay }: ChatS
           <Popover button={<>{I.plus}新建{I.chevron}</>} width={220} right>
             {close => <NewPop studio={studio} close={close} onDone={() => { setSelectedId(null); setPicked(new Set()); }} />}
           </Popover>
-          <button type="button" className="ed-btn" onClick={studio.downloadJSON} title="导出草稿 JSON，之后能再导入接着改">{I.export}导出</button>
+          <Popover button={<>{I.export}导出{I.chevron}</>} width={210} right>
+            {close => (
+              <div className="ed-menu">
+                <button type="button" onClick={() => { studio.downloadHTML(); close(); }}>{I.screen}<span>导出 HTML</span></button>
+                <button type="button" onClick={() => { studio.downloadJSON(); close(); }}>{I.file}<span>导出草稿 JSON</span></button>
+              </div>
+            )}
+          </Popover>
           <button type="button" className="ed-btn is-primary" onClick={() => setClean(true)} data-testid="chat-studio-present"
             title="只留手机画面，用来录屏。按 Esc、双击顶部栏或点右上角「返回编辑」回来">{I.screen}纯净展示</button>
         </div>

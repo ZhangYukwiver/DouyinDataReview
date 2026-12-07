@@ -27,6 +27,8 @@ type ActionIntent = { action: ExploreAction["action"]; label: string; desired?: 
 type Props = {
   connection: ExploreConnection | null; accountId?: string | null; onOpenSettings: () => void; onOpenRecord: (url: string) => Promise<void>;
   onDownloadRecord?: (record: ExploreVideo) => Promise<void>; downloadStates?: Record<string, RecordDownloadState>; onBatchDownloadActiveChange?: (active: boolean) => void;
+  /** 顶栏搜索框点「去抖音搜」带过来的词：进来就按视频搜一次 */
+  initialQuery?: { text: string; key: number } | null;
 };
 // 正在下载以实际状态为准；否则存过 ZIP 的算已下载，哪怕之前单条下载失败过
 const downloadState = (state: RecordDownloadState | undefined, savedZip: boolean): RecordDownloadState => state === "queued" || state === "running" ? state : savedZip ? "complete" : state ?? "idle";
@@ -62,7 +64,7 @@ function DownloadChip({ state, title, disabled, onPress }: { state: RecordDownlo
   </Pressable>;
 }
 
-export function ExploreWorkspace({ connection, accountId = null, onOpenSettings, onOpenRecord, onDownloadRecord, downloadStates = {}, onBatchDownloadActiveChange }: Props) {
+export function ExploreWorkspace({ connection, accountId = null, onOpenSettings, onOpenRecord, onDownloadRecord, downloadStates = {}, onBatchDownloadActiveChange, initialQuery = null }: Props) {
   const { width } = useWindowDimensions();
   const narrow = width < 760;
   const [mode, setMode] = useState<"users" | "videos">("users");
@@ -176,6 +178,10 @@ export function ExploreWorkspace({ connection, accountId = null, onOpenSettings,
   }
   // 点热点榜里的热点：热点是内容话题，直接按内容搜
   function searchHotTopic(topic: string) { setMode("videos"); setQuery(topic); void load({ kind: "videos", query: topic }, "results"); }
+  const initialKey = initialQuery?.key;
+  useEffect(() => {
+    if (initialQuery?.text.trim() && connection) searchHotTopic(initialQuery.text.trim());
+  }, [initialKey, Boolean(connection)]);
   function back() { setError(null); setNotice(null); setComments(null); if (detail) setDetail(null); else setProfile(null); scrollRef.current?.scrollTo({ y: 0, animated: false }); }
   async function commitAction() {
     const session = intent?.action === "follow" ? profile : detail;

@@ -201,6 +201,45 @@ export function BadgeWall({ compact }: { compact: boolean }) {
   );
 }
 
+/** 「我」页的大徽章格：先已获得（每类最高一档）后没获得的，带名字；点开同一个收藏卡 / 全部成就 */
+export function BadgeGrid({ limit = 18, onCount }: { limit?: number; onCount?: (got: number, total: number) => void }) {
+  const state = useAchievements();
+  const [open, setOpen] = useState<Open | null>(null);
+  const got = ACHIEVEMENTS.filter((item) => state.got[item.id]);
+  const shelf = got.filter((item) => !got.some((other) => other.family === item.family && other.tier > item.tier));
+  const locked = ACHIEVEMENTS.filter((item) => !state.got[item.id] && !got.some((other) => other.family === item.family) && (item.tier <= 1));
+  const shown = [...shelf, ...locked].slice(0, limit);
+  useEffect(() => { onCount?.(got.length, ACHIEVEMENTS.length); }, [got.length, onCount]);
+  if (Platform.OS !== "web" || typeof document === "undefined") return null;
+  return (
+    <div className="bg-grid">
+      <style>{css}{`.bg-grid{font-family:${font.body};display:grid;grid-template-columns:repeat(auto-fill,minmax(84px,1fr));gap:14px 8px}
+.bg-cell{all:unset;position:relative;display:flex;flex-direction:column;align-items:center;gap:4px;cursor:pointer;border-radius:12px;padding:6px 2px;transition:background .15s}
+.bg-cell:hover{background:${color.surfaceMuted}}
+.bg-cell img{width:60px;height:60px;filter:drop-shadow(0 2px 3px rgba(0,0,0,.15))}
+.bg-cell.off img{filter:grayscale(1);opacity:.3}
+.bg-cell span{font-size:11px;color:${color.textSecondary};white-space:nowrap;max-width:84px;overflow:hidden;text-overflow:ellipsis}
+.bg-dot{position:absolute;top:6px;left:calc(50% + 22px);width:8px;height:8px;border-radius:50%;background:${color.accentAction}}`}</style>
+      {shown.map((item) => {
+        const owned = Boolean(state.got[item.id]);
+        return (
+          <button className={owned ? "bg-cell" : "bg-cell off"} key={item.id} title={`${item.name} · ${item.condition}`} type="button"
+            onClick={() => setOpen(owned ? { view: "card", ids: got.map((one) => one.id), index: got.indexOf(item), back: null } : { view: "card", ids: [item.id], index: 0, back: "all" })}>
+            <img alt="" draggable={false} loading="lazy" src={item.medal} />
+            <span>{item.name}</span>
+            {owned && !state.seen.includes(item.id) ? <div className="bg-dot" /> : null}
+          </button>
+        );
+      })}
+      {open ? createPortal(<Overlay open={open} setOpen={setOpen} state={state} />, document.body) : null}
+      <button aria-label="全部成就" className="bg-cell" data-testid="achievements-all" onClick={() => setOpen({ view: "gallery", filter: "all" })} type="button" style={{ justifyContent: "center" }}>
+        <div className="ac-all" style={{ width: 56, height: 56, paddingTop: 18, fontSize: 13 }}>{got.length}<small>/{ACHIEVEMENTS.length}</small></div>
+        <span>全部</span>
+      </button>
+    </div>
+  );
+}
+
 function Overlay({ open, setOpen, state }: { open: Open; setOpen: (next: Open | null) => void; state: AchievementState }) {
   // 打开时哪些还没看过：这次看的时候一直挂着「新获得」，关了再开才消失
   const [seenBefore] = useState(state.seen);

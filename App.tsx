@@ -79,8 +79,10 @@ import {
   type CollectorAccounts,
   canReadCollector,
   type CollectorAccountChange,
+  collectorFeedFilterEvents,
   type CollectorImportResult,
   type CollectorSnapshot,
+  type FeedFilterEvent,
   type CollectorStatus,
   type PlaybackMedia,
   type VideoDownloadJob,
@@ -107,13 +109,17 @@ import { shouldAutoSync, shouldSuppressBrowserLoginAutoSync } from "./src/servic
 import { createChatAutomaticRequestTracker, createChatStartupRequest } from "./src/services/chatStartup";
 import { sparkRenewJob } from "./src/services/sparkRenew";
 import { commentDmJob } from "./src/services/commentDm";
-import { applyAppStyle, buildPosterStoryUrl, buildStoryEntryUrl, loadAppStyle, loadAssistantFabShown, loadAssistantInstalled, loadAutoSync, loadFeedShown, loadReadTypes, loadStoryStyle, resolveStoryStyle, saveAppStyle, saveAssistantFabShown, saveAssistantInstalled, saveAutoSync, saveFeedShown, saveReadTypes, saveStoryStyle, type AppStyle, type StoryStyle } from "./src/services/appStyle";
+import { applyAppPalette, applyAppStyle, buildAllCanvasUrl, buildPosterStoryUrl, buildStoryEntryUrl, loadAppPalette, loadAppStyle, loadAssistantFabShown, loadIdentity, saveAppPalette, saveIdentity, loadAssistantInstalled, loadAutoSync, loadFeedShown, loadReadTypes, loadStoryStyle, resolveStoryStyle, saveAppStyle, saveAssistantFabShown, saveAssistantInstalled, saveAutoSync, saveFeedShown, saveReadTypes, saveStoryStyle, type AppPalette, type AppStyle, type StoryStyle, type UserIdentity } from "./src/services/appStyle";
 import { getAssistant, type AssistantVideo, type AssistantView } from "./src/services/assistant";
 import { loadDismissedNotices, loadSiteNotices, saveDismissedNotices, type SiteNotices } from "./src/services/siteNotice";
 import { RELEASE_NOTES } from "./src/components/workspace/releaseNotes";
 import { AssistantDock, AssistantWorkspace } from "./src/components/workspace/AssistantWorkspace";
 import { PlaybackContext } from "./src/components/workspace/PlaybackContext";
-import { buildStoryData, clearStoryData, writeStoryData } from "./src/services/storyData";
+import { buildStoryData, clearStoryData, writeStoryData, type StoryData } from "./src/services/storyData";
+import { buildAllTotals, clearAllTotals, writeAllTotals, type AllTotals } from "./src/services/allTotals";
+import { ALL_PAGE_BACKGROUND, AllBoardFrame } from "./src/components/workspace/AllBoardFrame";
+import type { BilibiliSnapshot } from "./src/services/bilibili";
+import type { KuaishouSnapshot } from "./src/services/kuaishou";
 import { buildReportModel } from "./src/components/workspace/ReportWorkspace";
 import { ExploreWorkspace, FeedWorkspace } from "./src/components/workspace/ExploreWorkspace";
 import { DataExportDialog } from "./src/components/workspace/DataExportDialog";
@@ -128,12 +134,13 @@ import { KnowledgeWorkspace } from "./src/components/workspace/KnowledgeWorkspac
 import { workspacePacks, useWorkspacePack } from "./src/platforms/workspacePacks";
 import { PlatformFeedWorkspace } from "./src/components/workspace/PlatformFeedWorkspace";
 import { createDouyinFeed } from "./src/services/douyinFeed";
-import { collectKey, collectPlatform, COLLECT_LISTS, stopCollect, type CollectPlatform, type CollectState } from "./src/services/platformCollect";
+import { collectKey, collectPlatform, COLLECT_LISTS, COLLECT_PLATFORMS, loadCollectPrefs, saveCollectPrefs, shouldAutoCollect, stopCollect, type CollectPlatform, type CollectState } from "./src/services/platformCollect";
 import { CatalogWorkspace } from "./src/components/workspace/CatalogWorkspace";
 import { activeAccount, PlatformSwitcher, accountPath, type SetupPlatforms } from "./src/components/workspace/PlatformAccountList";
 import { LoginGate, useWorkspaceRead } from "./src/components/workspace/ContentWorkspaceControls";
 import { isBilibiliSpace, isDouyinSpace, isKuaishouSpace } from "./src/components/workspace/LegacyContentWorkspace";
-import { libraryPlatforms, platformLabels, type AccountGroup, type LoginPlatform, type PlatformDirectory, type WorkspacePlatform, workspaceRequest } from "./src/services/contentWorkspace";
+import { hasMultiPlatformConnected, isPlatformAccountConnected } from "./src/components/workspace/workspaceViews";
+import { libraryPlatforms, platformLabels, withPlatform, type AccountGroup, type LoginPlatform, type PlatformDirectory, type WorkspacePlatform, workspaceRequest } from "./src/services/contentWorkspace";
 import { clearCreatorCache, Empty, ErrorLine, Loading, SmallButton } from "./src/components/workspace/CreatorKit";
 // @ts-expect-error react-native-web 没给内部模块出类型
 import VirtualizedList from "react-native-web/dist/vendor/react-native/VirtualizedList";
@@ -151,6 +158,9 @@ type ViewKey = "summary" | "highlights" | "records" | "chat" | "sources";
 // 官方档案没有聊天字段：每次渲染都给新的 []，按引用记忆的报告模型（上万条记录要算两百毫秒）就会跟着白算
 const NO_CHAT_MESSAGES: ChatMessage[] = [];
 const NO_CHAT_CONVERSATIONS: ChatConversationSummary[] = [];
+type AllExtras = { bilibili?: BilibiliSnapshot | null; kuaishou?: KuaishouSnapshot | null; feedEvents?: FeedFilterEvent[] };
+// 读取范围里的一类对应合计里的哪份清单
+const UNREAD_LIST = { watch_history: "watch", liked_videos: "liked", favorite_videos: "favorite" } as const satisfies Record<PersonalRecordType, string>;
 
 const DOWNLOAD_JOB_POLL_INTERVAL_MS = 800;
 const DOWNLOAD_JOB_TIMEOUT_MS = 15 * 60 * 1_000;
@@ -281,7 +291,7 @@ function opensExploreFromUrl(): boolean {
 function AppContent() {
   const [activeView, setActiveView] = useState<ViewKey>(Platform.OS === "web" ? "summary" : "sources");
   const [dashboardOpen, setDashboardOpen] = useState(Platform.OS === "web");
-  const [dashboardView, setDashboardView] = useState<LegacyWorkspaceViewKey>(() => opensExploreFromUrl() ? "explore" : "catalog");
+  const [dashboardView, setDashboardView] = useState<LegacyWorkspaceViewKey>(() => opensExploreFromUrl() ? "explore" : Platform.OS === "web" && loadAppStyle() === "minimal" ? "home" : "catalog");
   const returnAfterConnect = useRef<LegacyWorkspaceViewKey | null>(null);
   const [privacy, setPrivacy] = useState(false);
   const [selectedArchive, setSelectedArchive] = useState<SelectedArchive | null>(null);
@@ -340,8 +350,10 @@ function AppContent() {
   const [setupPlatform, setSetupPlatform] = useState<LoginPlatform>("douyin");
   const [loginTarget, setLoginTarget] = useState<LoginPlatform | null>(null);
   const [collecting, setCollecting] = useState<Record<string, CollectState>>({});
+  const [collectPrefs, setCollectPrefs] = useState(() => loadCollectPrefs());
   const collectInFlightRef = useRef(new Set<string>());
-  const platformAutoSyncedRef = useRef<Set<string>>(new Set());
+  const collectTriedRef = useRef(new Map<string, number>());
+  const autoCollectRef = useRef<() => void>(() => undefined);
   const [platformSelection, setPlatformSelection] = useState<{ platform: "bilibili" | "kuaishou"; connection: typeof workspaceConnection; previousId: string | null; group: AccountGroup }>();
   const [biliAuthorTarget, setBiliAuthorTarget] = useState<string | null>(null);
   const [ksAuthorTarget, setKsAuthorTarget] = useState<string | null>(null);
@@ -369,9 +381,36 @@ function AppContent() {
   const [downloadChoice, setDownloadChoice] = useState<{ record: PersonalVideoRecord; keepExplore: boolean } | null>(null);
   const [batchDownloadActive, setBatchDownloadActive] = useState(false);
   const [appStyle, setAppStyle] = useState<AppStyle>(() => (Platform.OS === "web" ? loadAppStyle() : "minimal"));
+  const [appPalette, setAppPalette] = useState<AppPalette>(() => (Platform.OS === "web" ? loadAppPalette() : "douyin"));
+  // 第一次打开问一次「你主要想用它做什么」；null = 还没选
+  const [identity, setIdentity] = useState<UserIdentity[] | null>(() => (Platform.OS === "web" ? loadIdentity() : ["viewer"]));
+  // 顶栏「去抖音搜」带进探索页的词
+  const [exploreQuery, setExploreQuery] = useState<{ text: string; key: number } | null>(null);
   const [appUpdate, setAppUpdate] = useState<DesktopUpdateState | null>(null);
   // 内容年志入口卡的地址；非空时以应用内 iframe 盖在工作台上（见 StoryFrame）
   const [storySrc, setStorySrc] = useState<string | null>(null);
+  // 盖在工作台上的那一页的标题和首帧底色：年度回顾是浅色页，别先闪一下内容年志的深色底
+  const [storyLook, setStoryLook] = useState<{ title: string; background: string } | null>(null);
+  // 报告 › 全部：多平台合计（ALL）。只在看「全部」或打开年度回顾时算，算好写进 content-insights.all（见 loadAllTotals）。
+  // inputs 记下这份是按哪份输入算的：输入换了（读完一轮、换了别的平台的数据）就当还没算好，仪表台先不挂旧的
+  const [allTotals, setAllTotals] = useState<{ all: AllTotals | null; inputs: { records: unknown; key: string } } | null>(null);
+  // 「全部」页点刷新、等不到读取结束时补一次：别的平台的数据重取
+  const [allRevision, setAllRevision] = useState(0);
+  // 每作废一次合计加一：换的若只是账号目录里看不出来的东西，也得在「全部」上重算
+  const [allEpoch, setAllEpoch] = useState(0);
+  const allEpochRef = useRef(0);
+  const allRequestRef = useRef(0);
+  // 正在算的那一次（最新的）：被后一次顶掉的调用跟着等它，不空手返回
+  const allFlightRef = useRef<Promise<AllTotals | null | undefined> | null>(null);
+  // 「全部」页点了刷新、读取已经开始：读完那次重算时连别的平台的数据一起重取，只合一次、只写一次
+  const allRefreshRef = useRef(false);
+  // 别的平台取到的数据（B站/快手快照、推荐流处置）按账号和刷新次数留着：GET /v1/bilibili 等不是纯读，别每次重算都去请求。
+  // 留的是取数的 Promise：取到一半又来一次合计，就等同一次取数，不拿旧数据抢先写
+  const allExtrasRef = useRef<{ key: string; promise: Promise<AllExtras> } | null>(null);
+  // 按输入缓存：记录、聊天、别的平台的数据都没换就不重算
+  const allCacheRef = useRef<{ inputs: unknown[]; all: AllTotals } | null>(null);
+  // 仪表台挂过一次以后再挂（从年度回顾回来、切走再切回）就跳过开场
+  const allBoardSeenRef = useRef(false);
   // 采集进行中，报告与内容库用这次采集开始前的快照；采集结束（busy 落下）再换成新数据
   const [frozenSnapshot, setFrozenSnapshot] = useState<CollectorSnapshot | null>(null);
   // 冻结那一刻的采集状态：显示的是读取前那份记录，完整度也按那时的算
@@ -514,7 +553,8 @@ function AppContent() {
     if (Platform.OS !== "web" || typeof document === "undefined") return;
     ensureThemeStyles();
     applyAppStyle(appStyle);
-  }, [appStyle]);
+    applyAppPalette(appPalette);
+  }, [appStyle, appPalette]);
 
   // 内容年志卷尾的「进入持续报告」与导航上的「工作台」从 iframe 里回到应用
   useEffect(() => {
@@ -525,7 +565,8 @@ function AppContent() {
       if (type === "trace:exported") countAchievement("report");
       if (type !== "trace:open-dashboard") return;
       setStorySrc(null);
-      setDashboardView("summary");
+      // 多平台的年度回顾带 view: "reportAll" 回到报告 › 全部；内容年志、海报不带，照旧回持续报告
+      setDashboardView((event.data as { view?: unknown }).view === "reportAll" ? "reportAll" : "summary");
       setDashboardOpen(true);
       setActiveView("summary");
     };
@@ -977,7 +1018,10 @@ function AppContent() {
     void beginSync(collectorUrl, token, true, { timer: options.timer === true });
   }
 
-  autoSyncTriggerRef.current = triggerAutoSync;
+  autoSyncTriggerRef.current = (options) => {
+    triggerAutoSync(options);
+    autoCollectRef.current();
+  };
 
   // 聊天这条线自己的忙：正在起停、正在整理历史，或者可见浏览器被别的任务占着
   const chatControlBusy = chatBusy
@@ -1237,6 +1281,7 @@ function AppContent() {
     setCollectorStatus(status);
     setCollectorSnapshot(snapshot);
     clearStoryData();
+    forgetAllTotals();
     if (isChatReceiving(status)) {
       chatStartupRef.current.cancel();
       chatAutomaticRequestRef.current.clear();
@@ -1279,7 +1324,8 @@ function AppContent() {
     );
   }
 
-  function confirmIncrementalSync() {
+  /** onStarted：确认开始读取以后（点了取消、没开始读就不调） */
+  function confirmIncrementalSync(onStarted?: () => void) {
     if (!collectorToken || collectorBusy || syncConfirmationOpenRef.current) return;
     if (!canReadCollector(collectorStatus, "videos")) { openLogin(); return; }
     if (collectorStatus?.browserSource?.credentials === "reconnect_required") { openLogin(); return; }
@@ -1292,6 +1338,7 @@ function AppContent() {
         syncConfirmationOpenRef.current = false;
         if (!confirmed) return;
         leaveArchiveView();
+        onStarted?.();
         void beginSync(collectorUrl, collectorToken, true);
       },
     );
@@ -1523,6 +1570,7 @@ function AppContent() {
             return;
           }
           clearStoryData();
+          forgetAllTotals();
           setSelectedArchive({ ...archive, inspection: { status: "complete", format: data.format }, data });
           if (data.fromCollector !== undefined) unlockAchievement("restore");
         } catch (error) {
@@ -1553,6 +1601,7 @@ function AppContent() {
         if (!confirmed) return;
         autoSyncInFlightRef.current = false;
         clearStoryData();
+        forgetAllTotals();
         dropArchive();
         void changeCollectorRecords((token) => clearCollectorRecords(collectorUrl, token, accountId), "无法清除记录");
       },
@@ -1641,7 +1690,22 @@ function AppContent() {
 
   function removeArchive() {
     clearStoryData();
+    forgetAllTotals();
     dropArchive();
+  }
+
+  // 换了数据来源（换号、导入、清记录、移除导入文件、切平台账号）：多平台合计作废，免得串到下一个账号；正在算的那次也作废
+  function forgetAllTotals() {
+    clearAllTotals();
+    allRequestRef.current += 1;
+    allEpochRef.current += 1;
+    allFlightRef.current = null;
+    allExtrasRef.current = null;
+    allCacheRef.current = null;
+    allBoardSeenRef.current = false;
+    allRefreshRef.current = false;
+    setAllTotals(null);
+    setAllEpoch((value) => value + 1);
   }
 
   // 看导入文件时手动开始读取，就换回采集器的数据，读到的新记录才看得见
@@ -1824,27 +1888,42 @@ function AppContent() {
   // web 上两种风格的报告都是 /story 下的静态页，以 iframe 盖在工作台上；native 仍走应用内分页报告
   const storyMode = Platform.OS === "web";
 
+  // 抖音 v1 快照的原料：内容年志、海报和多平台合计用同一份（合计只读它，不改它）
+  const storySource = {
+    records: workspaceRecords,
+    chatMessages: displaySnapshot?.chatMessages ?? NO_CHAT_MESSAGES,
+    chatConversations: displaySnapshot?.chatConversations ?? NO_CHAT_CONVERSATIONS,
+    report: personalSummary ?? livingReport,
+    source: displaySnapshot?.source ?? "archive",
+    updatedAt: displaySnapshot?.updatedAt ?? null,
+    warnings: displaySnapshot?.warnings ?? [],
+    archive: displaySnapshot?.source === "archive" && selectedArchive?.data ? { parsedFileCount: selectedArchive.data.parsedFileCount, ignoredFileCount: selectedArchive.data.ignoredFileCount } : null,
+  } as const;
+  const storySourceRef = useRef(storySource);
+  storySourceRef.current = storySource;
+  function buildCurrentStory(input: typeof storySource): StoryData {
+    const model = buildReportModel(input.records, input.chatMessages, input.report, input.chatConversations);
+    return buildStoryData(model, {
+      records: input.records,
+      chatMessages: input.chatMessages,
+      chatConversations: input.chatConversations,
+      source: input.source,
+      updatedAt: input.updatedAt,
+      warnings: input.warnings,
+      archive: input.archive,
+    });
+  }
+
   function enterWorkspace() {
     if (storyMode) {
       // The story pages are static HTML under /story, shown in a same-origin iframe so this session's
       // collector token and records stay alive. They read one aggregated snapshot from localStorage.
-      const chatMessages = displaySnapshot?.chatMessages ?? [];
-      const chatConversations = displaySnapshot?.chatConversations ?? [];
-      const source = displaySnapshot?.source ?? "archive";
-      const model = buildReportModel(workspaceRecords, chatMessages, personalSummary ?? livingReport, chatConversations);
-      const story = buildStoryData(model, {
-        records: workspaceRecords,
-        chatMessages,
-        chatConversations,
-        source,
-        updatedAt: displaySnapshot?.updatedAt ?? null,
-        warnings: displaySnapshot?.warnings ?? [],
-        archive: source === "archive" && selectedArchive?.data ? { parsedFileCount: selectedArchive.data.parsedFileCount, ignoredFileCount: selectedArchive.data.ignoredFileCount } : null,
-      });
+      const story = buildCurrentStory(storySource);
       writeStoryData(story);
       if (displaySnapshot && countPersonalRecords(workspaceRecords) > 0) unlockAchievement("my-year");
       // 极简没有自己的报告页，借用设置里选的那套
       const page = resolveStoryStyle(appStyle, storyStyle);
+      setStoryLook(null);
       setStorySrc(page === "poster" ? buildPosterStoryUrl({ motion: "full" }) : buildStoryEntryUrl({
         watch: workspaceRecords.watch_history.length,
         liked: workspaceRecords.liked_videos.length,
@@ -1855,6 +1934,174 @@ function AppContent() {
     }
     setDashboardOpen(false);
     setActiveView("summary");
+  }
+
+  // ---- 报告 › 多平台总览看板：抖音 + B站 + 快手合起来的一份 ALL（allTotals.ts），看板和多平台年度报告都只读 content-insights.all ----
+  // 导入文件时只算导入的抖音，不混当前其他平台；B站/快手账号在对应平台包开启且用过（登录或同步过）时才去取快照
+  const archiveMode = displaySnapshot?.source === "archive";
+  const biliTotalsAccount = biliEnabled && !archiveMode ? directory?.bilibili.accounts.find((item) => item.id === directory.bilibili.activeId) : undefined;
+  const biliTotalsId = biliTotalsAccount && isPlatformAccountConnected(biliTotalsAccount) ? biliTotalsAccount.id : null;
+  const ksTotalsAccount = kuaishouEnabled && !archiveMode ? directory?.kuaishou?.accounts.find((item) => item.id === directory.kuaishou?.activeId) : undefined;
+  const ksTotalsId = ksTotalsAccount && isPlatformAccountConnected(ksTotalsAccount) ? ksTotalsAccount.id : null;
+  const douyinConnected = Boolean(
+    collectorStatus?.account
+    || countPersonalRecords(workspaceRecords) > 0
+    || (displaySnapshot?.chatMessages.length ?? 0) > 0,
+  );
+  const multiPlatformConnected = hasMultiPlatformConnected({
+    archiveMode,
+    douyinConnected,
+    biliEnabled,
+    kuaishouEnabled,
+    directory,
+  });
+  // 这几样变了才重取别的平台的数据；B站/快手同步过以后账号的 lastSyncedAt 会变
+  const allExtrasKey = [
+    collectorUrl, collectorToken ?? "", archiveMode ? "archive" : "",
+    biliTotalsId ?? "", biliTotalsAccount?.lastSyncedAt ?? "",
+    ksTotalsId ?? "", ksTotalsAccount?.lastSyncedAt ?? "",
+    allRevision,
+  ].join("|");
+  // 合计里「最近一次读到」取账号目录里各平台当前账号的同步时间：抖音读完一轮它也会变
+  const allSyncedKey = directory ? Object.values(directory).map((group) => group?.accounts.find((item) => item.id === group.activeId)?.lastSyncedAt ?? "").join("|") : "";
+  // 设置里没勾的几类（以及未授权读取私信时），手上也没有就算「没读过」（null），不算 0。导入的文件不管这个
+  const allUnread: Array<"watch" | "liked" | "favorite" | "chat"> = archiveMode
+    ? []
+    : [
+      ...PERSONAL_RECORD_TYPES.filter((type) => !readTypes.includes(type.id)).map((type) => UNREAD_LIST[type.id]),
+      ...(!canReadCollector(collectorStatus, "chat") ? (["chat"] as const) : []),
+    ];
+
+  // 聊天历史读完以后重算一次（照抖音卡片墙，读取中不跟）。读完那一刻算一次；最后一批聊天要是晚一拍才拉回来，10 秒内到的再算一次。
+  // 之后实时收到的消息不触发（每条都重算，仪表台就得一下下重载），等下次进「全部」、刷新或者记录换了再带上
+  const chatReading = Boolean(collectorStatus?.chat.progress);
+  const allChatRef = useRef<{ reading: boolean; round: number; messages: unknown; until: number }>({ reading: false, round: 0, messages: null, until: 0 });
+  {
+    const mark = allChatRef.current;
+    const messages = displaySnapshot?.chatMessages;
+    if (chatReading) mark.reading = true;
+    else if (mark.reading) Object.assign(mark, { reading: false, round: mark.round + 1, messages, until: Date.now() + 10_000 });
+    else if (mark.until && messages !== mark.messages) Object.assign(mark, { round: Date.now() < mark.until ? mark.round + 1 : mark.round, messages, until: 0 });
+  }
+  const allChatRound = allChatRef.current.round;
+  // 一份合计对应的输入：记录（读完一轮整份换）、别的平台的数据、作废次数、聊天读完的轮次、读取范围
+  const allInputsKey = [allExtrasKey, allEpoch, allChatRound, allUnread.join(",")].join("#");
+  const allRecords = displaySnapshot?.records;
+  const allFresh = allTotals && allTotals.inputs.records === allRecords && allTotals.inputs.key === allInputsKey ? allTotals : null;
+
+  // 连着采集器时等账号目录到了再算，免得先算出一份只有抖音的、马上又换
+  const allWanted = storyMode && activeView !== "sources" && dashboardView === "reportAll" && !storySrc && (!workspaceConnection || directoryResult !== undefined);
+  // 等合计的那几秒里用户切走了：回顾就别再弹出来
+  const allViewRef = useRef({ onAll: false, story: false });
+  allViewRef.current = { onAll: activeView !== "sources" && dashboardView === "reportAll", story: storySrc !== null };
+
+  async function platformFeeds(): Promise<AllExtras> {
+    // 每样最多等 3 秒；取不到（超时、局域网配对的 403、在线体验版没有这个接口、同步抛错）就当这个平台没接，不报错
+    const within = <T,>(work: () => Promise<T>) => new Promise<T | undefined>((resolve) => {
+      const timer = setTimeout(() => resolve(undefined), 3_000);
+      Promise.resolve().then(work).then((value) => { clearTimeout(timer); resolve(value); }, () => { clearTimeout(timer); resolve(undefined); });
+    });
+    const connection = workspaceConnection;
+    const token = collectorToken;
+    const [bilibili, kuaishou, feedEvents] = await Promise.all([
+      connection && biliTotalsId
+        ? within(() => (biliPack.module
+          ? biliPack.module.api.getBilibiliStatus(connection, biliTotalsId).then((status) => status.snapshot)
+          : workspaceRequest<{ snapshot?: BilibiliSnapshot | null }>(connection, `/v1/bilibili?account=${encodeURIComponent(biliTotalsId)}`).then((status) => status.snapshot ?? null)))
+        : Promise.resolve(undefined),
+      connection && ksTotalsId
+        ? within(() => (ksPack.module
+          ? ksPack.module.api.getKuaishouStatus(connection, ksTotalsId).then((status) => status.snapshot)
+          : workspaceRequest<{ snapshot?: KuaishouSnapshot | null }>(connection, `/v1/kuaishou?account=${encodeURIComponent(ksTotalsId)}`).then((status) => status.snapshot ?? null)))
+        : Promise.resolve(undefined),
+      token && !archiveMode ? within(() => collectorFeedFilterEvents(collectorUrl, token)) : Promise.resolve(undefined),
+    ]);
+    return { bilibili, kuaishou, feedEvents };
+  }
+
+  /** 算一份并写进 localStorage（数没变就不重写）。undefined = 被后一次请求顶掉了；null = 没算出来 */
+  async function computeAllTotals(requestId: number, stamp: { records: unknown; key: string }): Promise<AllTotals | null | undefined> {
+    const latest = () => allRequestRef.current === requestId;
+    try {
+      let fetching = allExtrasRef.current;
+      if (fetching?.key !== allExtrasKey || allRefreshRef.current) {
+        allRefreshRef.current = false;
+        fetching = { key: allExtrasKey, promise: platformFeeds().catch((): AllExtras => ({})) };
+        allExtrasRef.current = fetching;
+      }
+      const extras = await fetching.promise;
+      if (!latest()) return undefined;
+      // 取数等了一会儿：记录和聊天用这会儿最新的（读取进行中还是冻结的那份）
+      const input = storySourceRef.current;
+      const inputs = [input.records, input.chatMessages, input.chatConversations, input.report, input.source, extras, allSyncedKey, allUnread.join(",")];
+      const cached = allCacheRef.current;
+      let all = cached && cached.inputs.every((value, index) => value === inputs[index]) ? cached.all : null;
+      if (!all) {
+        all = buildAllTotals({
+          story: buildCurrentStory(input),
+          feeds: {
+            douyin: input.records,
+            ...(extras.bilibili !== undefined ? { bilibili: extras.bilibili } : {}),
+            ...(extras.kuaishou !== undefined ? { kuaishou: extras.kuaishou } : {}),
+          },
+          feedEvents: extras.feedEvents,
+          unread: { douyin: allUnread },
+          directory,
+        });
+        allCacheRef.current = { inputs, all };
+      }
+      if (!latest()) return undefined;
+      writeAllTotals(all);
+      setAllTotals({ all, inputs: stamp });
+      return all;
+    } catch (error) {
+      // 不该出现：抖音报告模型本身算崩了。仪表台说一句没算出来，不一直转「正在合计」
+      console.error("[all totals] failed", error);
+      if (!latest()) return undefined;
+      setAllTotals({ all: null, inputs: stamp });
+      return null;
+    }
+  }
+
+  /** 拿到一份最新的合计。被同一份数据的后一次请求顶掉时跟着等那一次；中途换了数据来源（作废过）才返回 null */
+  async function loadAllTotals(): Promise<AllTotals | null> {
+    const epoch = allEpochRef.current;
+    let flight = computeAllTotals(++allRequestRef.current, { records: allRecords, key: allInputsKey });
+    allFlightRef.current = flight;
+    let value = await flight;
+    while (value === undefined && allEpochRef.current === epoch && allFlightRef.current && allFlightRef.current !== flight) {
+      flight = allFlightRef.current;
+      value = await flight;
+    }
+    return value && allEpochRef.current === epoch ? value : null;
+  }
+
+  useEffect(() => {
+    if (allWanted) void loadAllTotals();
+    // 只在进「全部」、换了别的平台的数据、记录整份换了（读完、换号、导入）、聊天历史读完时重算；
+    // 聊天一条条进来不重算，页面也就不跟着重载
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allWanted, allInputsKey, allRecords]);
+  // 「全部」页点了刷新，读取结束了却没换记录（重算没跑）：补一次，别的平台的数据照样重取
+  const collectorBusyRef = useRef(collectorBusy);
+  useEffect(() => {
+    if (collectorBusyRef.current && !collectorBusy && allRefreshRef.current) setAllRevision((value) => value + 1);
+    collectorBusyRef.current = collectorBusy;
+  }, [collectorBusy]);
+  const allShown = allWanted && Boolean(allFresh?.all && !allFresh.all.empty);
+  useEffect(() => { if (allShown) allBoardSeenRef.current = true; }, [allShown]);
+
+  async function openAllCanvas() {
+    if (!storyMode) return;
+    const epoch = allEpochRef.current;
+    // 先确保 localStorage 里是最新的合计（输入没变就用缓存，不重算）
+    const all = await loadAllTotals();
+    if (!all || all.empty || allEpochRef.current !== epoch) return;
+    // 等的这几秒里切到了别的页、或者已经开了别的报告：不再弹
+    if (!allViewRef.current.onAll || allViewRef.current.story) return;
+    unlockAchievement("my-year");
+    setStoryLook({ title: "多平台年度报告", background: ALL_PAGE_BACKGROUND });
+    setStorySrc(buildAllCanvasUrl({ privacy }));
   }
 
   function replayStory() {
@@ -1868,7 +2115,7 @@ function AppContent() {
 
   function openDashboard() {
     setStorySrc(null);
-    setDashboardView("catalog");
+    setDashboardView(appStyle === "minimal" ? "home" : "catalog");
     setDashboardOpen(true);
     setActiveView("summary");
   }
@@ -2004,38 +2251,59 @@ function AppContent() {
   const browserConnection = collectorToken && !isDesktopApp() ? { baseUrl: collectorUrl, token: collectorToken, status: collectorStatus,
     onBusyChange: setSwitchingAccount, onChange: adoptBrowserLogin } : undefined;
   // B 站、快手、小黑盒各采各的；抖音的读取不再顺带它们
-  const collect = useCallback(async (platform: CollectPlatform, lists?: readonly string[]) => {
+  const collect = useCallback(async (platform: CollectPlatform, full = false) => {
     if (!workspaceConnection) return;
     const accountId = activeAccount(directory, platform)?.id ?? "default";
     const key = collectKey(platform, accountId);
     if (collectInFlightRef.current.has(key)) return;
     collectInFlightRef.current.add(key);
-    const report = (state: CollectState) => setCollecting((current) => ({ ...current, [key]: state }));
-    report({ busy: true, note: null });
+    collectTriedRef.current.set(key, Date.now());
+    // 点过「停止读取」后进度还会再来一两次，别把「正在停」冲掉
+    const progress = (note: string | null, running: boolean) => setCollecting((current) => ({ ...current, [key]: { busy: true, full: running, stopping: current[key]?.busy === true && current[key].stopping === true, note } }));
+    progress(null, full);
     try {
-      const note = await collectPlatform(workspaceConnection, platform, accountId, lists ?? COLLECT_LISTS[platform].map((list) => list.id), (progress) => report({ busy: true, note: progress }));
-      report({ busy: false, note });
+      const note = await collectPlatform(workspaceConnection, platform, accountId, { lists: collectPrefs[platform].lists, full }, progress);
+      setCollecting((current) => ({ ...current, [key]: { busy: false, full, note } }));
     } catch (error) {
-      report({ busy: false, failed: true, note: error instanceof Error ? error.message : "采集失败，请重试。" });
+      setCollecting((current) => ({ ...current, [key]: { busy: false, full, failed: true, note: error instanceof Error ? error.message : "采集失败，请重试。" } }));
     } finally {
       collectInFlightRef.current.delete(key);
       refreshDirectory();
     }
-  }, [directory, workspaceConnection]);
+  }, [collectPrefs, directory, workspaceConnection]);
 
-  // 已登录但从未采集过的 B 站 / 快手账号，连上采集器后自动补采一次，无需手动再点（小黑盒扫完码自己接着读）
-  useEffect(() => {
-    if (!workspaceConnection || !directory || !autoSyncEnabled) return;
-    for (const plat of ["bilibili", "kuaishou"] as const) {
-      if ((plat === "bilibili" && !biliEnabled) || (plat === "kuaishou" && !kuaishouEnabled)) continue;
-      const active = activeAccount(directory, plat);
-      if (!active?.loggedIn || active.lastSyncedAt) continue;
-      const key = collectKey(plat, active.id);
-      if (platformAutoSyncedRef.current.has(key)) continue;
-      platformAutoSyncedRef.current.add(key);
-      void collect(plat);
+  // 手动采集先问一声，和抖音一样
+  const confirmCollect = (platform: CollectPlatform, full: boolean) => {
+    if (syncConfirmationOpenRef.current) return;
+    syncConfirmationOpenRef.current = true;
+    const names = COLLECT_LISTS[platform].filter((list) => collectPrefs[platform].lists.includes(list.id)).map((list) => list.label).join("和");
+    confirmAlert(
+      full ? "开始读取全部可见记录" : "增量读取",
+      full ? `${withPlatform("从头读取", platform, "的")}${names}，读到底为止，在平台上取消了的收藏和喜欢也会跟着消失。`
+        : `${withPlatform("这次读", platform, "的")}${names}。没完整读过的分类会读取全部可见记录；读过的只读到本地已有的记录为止。`,
+      full ? "开始" : "读取新记录",
+      (confirmed) => {
+        syncConfirmationOpenRef.current = false;
+        if (confirmed) void collect(platform, full);
+      },
+    );
+  };
+
+  // 自动补读：和抖音同样的时机（连上采集器、回到前台、托盘定时），各平台看各自的开关
+  autoCollectRef.current = () => {
+    if (!workspaceConnection || !directory || switchingAccount || platformSwitching) return;
+    for (const platform of COLLECT_PLATFORMS) {
+      if (!setupPlatforms.available.includes(platform)) continue;
+      // 正在这个平台的页面上看东西就不自己开读取，同一个账号的操作要排队
+      if (!pageHidden() && (space === platform || (space === null && dashboardView === "allFeed" && activeView !== "sources"))) continue;
+      const account = activeAccount(directory, platform);
+      const key = collectKey(platform, account?.id);
+      if (shouldAutoCollect({ platform, auto: collectPrefs[platform].auto, loggedIn: Boolean(account?.loggedIn), busy: collectInFlightRef.current.has(key),
+        lastSyncedAt: account?.lastSyncedAt ?? null, lastTriedAt: collectTriedRef.current.get(key) ?? null })) void collect(platform);
     }
-  }, [autoSyncEnabled, biliEnabled, collect, directory, kuaishouEnabled, workspaceConnection]);
+  };
+  const autoCollectKey = COLLECT_PLATFORMS.map((platform) => collectPrefs[platform].auto).join();
+  useEffect(() => { autoCollectRef.current(); }, [autoCollectKey, directory, workspaceConnection]);
 
   useEffect(refreshDirectory, [collectorAccounts, space, activeView === "sources"]);
   const chooseAccount = async (p: WorkspacePlatform, id: string) => {
@@ -2052,6 +2320,7 @@ function AppContent() {
         const group = await workspaceRequest<AccountGroup>(workspaceConnection, accountPath(p, id) + "/activate", { method: "POST" });
         if (group.activeId !== id) throw new Error(`${platformLabels[p]}账号切换未完成。`);
         setPlatformSelection({ platform: p, connection: workspaceConnection, previousId: loadedDirectory?.[p]?.activeId ?? null, group });
+        forgetAllTotals();
       }
       finally { setPlatformSwitching(false); }
     }
@@ -2081,10 +2350,22 @@ function AppContent() {
     loginTarget: loginTarget && availablePlatforms.includes(loginTarget) ? loginTarget : null,
     onLogin: (platform) => { if (platform) setSetupPlatform(platform); setLoginTarget(platform); },
     collecting,
-    onCollect: (platform, lists) => void collect(platform, lists),
+    onCollect: confirmCollect,
     onStopCollect: (platform) => {
-      if (workspaceConnection) void stopCollect(workspaceConnection, platform, activeAccount(directory, platform)?.id ?? "default").catch((e: Error) => showAlert("没能停下采集", e.message));
+      if (!workspaceConnection) return;
+      const accountId = activeAccount(directory, platform)?.id ?? "default";
+      const key = collectKey(platform, accountId);
+      const stopping = (value: boolean) => setCollecting((current) => (current[key]?.busy ? { ...current, [key]: { ...current[key], stopping: value } } : current));
+      stopping(true);
+      void stopCollect(workspaceConnection, platform, accountId).catch((e: Error) => { stopping(false); showAlert("没能停下采集", e.message); });
     },
+    onLoggedIn: (platform) => void collect(platform),
+    prefs: collectPrefs,
+    onChangePrefs: (platform, change) => setCollectPrefs((current) => {
+      const next = { ...current, [platform]: { ...current[platform], ...change } };
+      saveCollectPrefs(next);
+      return next;
+    }),
   };
   // web 上「账号与采集」是工作台外壳里的一页，侧栏一直在；native 还是整屏
   const setupPage = activeView === "sources" ? (
@@ -2230,7 +2511,7 @@ function AppContent() {
           // 年志盖在工作台上面时别让刷视频在底下接着放
           feed={!feedShown ? undefined : storySrc ? null : <FeedWorkspace connection={collectorToken ? { baseUrl: collectorUrl, token: collectorToken } : null} accountId={collectorStatus?.account?.id ?? null} onOpenSettings={openSettings} onOpenRecord={openRecord}
             onDownloadRecord={(record) => downloadRecord(record, true)} downloadStates={downloadStates} />}
-          explore={<ExploreWorkspace connection={collectorToken ? { baseUrl: collectorUrl, token: collectorToken } : null} accountId={collectorStatus?.account?.id ?? null} onOpenSettings={openSettings} onOpenRecord={openRecord} onDownloadRecord={(record) => downloadRecord(record, true)} downloadStates={downloadStates} onBatchDownloadActiveChange={setBatchDownloadActive} />}
+          explore={<ExploreWorkspace initialQuery={exploreQuery} connection={collectorToken ? { baseUrl: collectorUrl, token: collectorToken } : null} accountId={collectorStatus?.account?.id ?? null} onOpenSettings={openSettings} onOpenRecord={openRecord} onDownloadRecord={(record) => downloadRecord(record, true)} downloadStates={downloadStates} onBatchDownloadActiveChange={setBatchDownloadActive} />}
           creator={<CreatorWorkspace connection={collectorToken ? { baseUrl: collectorUrl, token: collectorToken } : null} onOpenSettings={openSettings} onOpenRecord={openRecord} />}
           catalog={scopedCatalog("catalog")} topics={scopedCatalog("topics")} knowledge={scopedCatalog("knowledge")}
           allFeed={!feedShown || !(biliEnabled || kuaishouEnabled) ? undefined : storySrc ? null : privacy ? <Empty text="隐私模式已开启。" />
@@ -2239,7 +2520,7 @@ function AppContent() {
               additional={[...(biliPack.module && biliAccountId ? [{ createSource: biliPack.module.createBilibiliFeed, accountId: biliAccountId }] : []),
                 ...(ksPack.module && ksAccountId ? [{ createSource: ksPack.module.createKuaishouFeed, accountId: ksAccountId }] : [])]}
               title="全部推荐" onOpenRecord={openRecord} saveFile={triggerBrowserDownload} /> : waitingForDirectory}
-          platformSwitcher={space && (directory?.[space]?.accounts.length ?? 0) > 1 && <PlatformSwitcher platform={space} accounts={directory} disabled={switchingAccount || platformSwitching}
+          platformSwitcher={space && (directory?.[space]?.accounts.length ?? 0) > 1 && <PlatformSwitcher compact={appStyle === "minimal"} platform={space} accounts={directory} disabled={switchingAccount || platformSwitching}
             onSelect={id => void chooseAccount(space, id).catch(e => showAlert("无法切换账号", e.message))}
             onManage={() => openAccounts(space)} />}
           // 隐私模式下不开演绎台：画面上全是聊天正文和头像
@@ -2259,6 +2540,23 @@ function AppContent() {
           appStyle={appStyle}
           storyStyle={storyStyle}
           onOpenPreferences={openPreferences}
+          consumer={{
+            identity,
+            onChangeIdentity: (next) => { setIdentity(next); saveIdentity(next); },
+            feedShown,
+            autoSync: autoSyncEnabled,
+            onToggleAutoSync: toggleAutoSync,
+            onOpenAssistant: () => assistantInstalled ? changeDashboardView("assistant") : openPreferences("ai"),
+            onImport: openSettings,
+            onSearchDouyin: (text) => { setExploreQuery({ text, key: Date.now() }); changeDashboardView("explore"); },
+            platforms: [
+              { key: "douyin", label: "抖音", on: Boolean(collectorStatus?.account), note: collectorStatus?.account ? (displaySnapshot?.updatedAt ? `已登录 · ${new Date(displaySnapshot.updatedAt).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })} 同步` : "已登录") : "还没登录", onPress: () => openAccounts("douyin", !collectorStatus?.account) },
+              { key: "bilibili", label: "B 站", on: Boolean(biliAccount?.loggedIn), note: biliAccount?.loggedIn ? biliAccount.nickname ?? "已登录" : biliEnabled ? "还没登录" : "没装", onPress: () => biliEnabled ? openAccounts("bilibili", !biliAccount?.loggedIn) : openPreferences("platforms") },
+              { key: "kuaishou", label: "快手", on: Boolean(ksAccount?.loggedIn), note: ksAccount?.loggedIn ? ksAccount.nickname ?? "已登录" : kuaishouEnabled ? "还没登录" : "没装", onPress: () => kuaishouEnabled ? openAccounts("kuaishou", !ksAccount?.loggedIn) : openPreferences("platforms") },
+              { key: "heybox", label: "小黑盒", on: heyboxEnabled, note: heyboxEnabled ? "已添加" : "没装", onPress: () => heyboxEnabled ? openAccounts("heybox") : openPreferences("platforms") },
+            ],
+            version: `v${appUpdate?.currentVersion ?? RELEASE_NOTES[0]?.version ?? ""}`,
+          }}
           busy={collectorBusy}
           chatConversations={displaySnapshot?.chatConversations ?? NO_CHAT_CONVERSATIONS}
           chatMessages={displaySnapshot?.chatMessages ?? NO_CHAT_MESSAGES}
@@ -2284,7 +2582,17 @@ function AppContent() {
           onOpenRecord={openRecord}
           onOpenSettings={openSettings}
           onReplayStory={replayStory}
-          onSync={() => collectorToken ? confirmIncrementalSync() : openSettings()}
+          onSync={() => {
+            if (!collectorToken) { openSettings(); return; }
+            // 「全部」页的刷新：抖音照常增量读取；确认开始读了，读完那次重算时别的平台的数据也重取，合一次、写一次
+            const onAll = dashboardView === "reportAll";
+            confirmIncrementalSync(onAll ? () => { allRefreshRef.current = true; } : undefined);
+          }}
+          allBoard={storySrc ? null : <AllBoardFrame empty={!allFresh?.all || allFresh.all.empty} pending={!allFresh} failed={Boolean(allFresh && !allFresh.all)} privacy={privacy}
+            again={allBoardSeenRef.current} onOpenCanvas={() => void openAllCanvas()} />}
+          multiPlatformConnected={multiPlatformConnected}
+          onOpenAllCanvas={() => void openAllCanvas()}
+          allCanvasReady={Boolean(allTotals?.all && !allTotals.all.empty)}
           onTogglePrivacy={() => setPrivacy((value) => !value)}
           privacy={privacy}
           records={workspaceRecords}
@@ -2322,7 +2630,7 @@ function AppContent() {
           updatedAt={displaySnapshot?.updatedAt ?? null}
         />
       )}
-      {storySrc && storyMode ? <StoryFrame src={storySrc} /> : null}
+      {storySrc && storyMode ? <StoryFrame src={storySrc} title={storyLook?.title} background={storyLook?.background} /> : null}
       <SettingsDialog
         visible={preferences !== null}
         section={preferences ?? undefined}
@@ -2331,6 +2639,11 @@ function AppContent() {
         onChangeAppStyle={(style) => {
           setAppStyle(style);
           saveAppStyle(style);
+        }}
+        appPalette={appPalette}
+        onChangeAppPalette={(palette) => {
+          setAppPalette(palette);
+          saveAppPalette(palette);
         }}
         storyStyle={storyStyle}
         onChangeStoryStyle={(style) => {

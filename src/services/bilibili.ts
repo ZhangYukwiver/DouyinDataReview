@@ -34,8 +34,14 @@ export interface BilibiliItem {
   durationSeconds: number | null;
   publishedAt: string | null;
   watchedAt: string | null;
+  /** 收藏时间（收藏夹接口的 fav_time）；旧快照没有 */
   favoritedAt?: string | null;
+  /** 看到第几秒；看完的记成时长（B站接口用 -1 表示看完） */
   progress: number | null;
+  /** 分区名（观看历史和视频详情的 tname）；收藏夹接口或旧快照不给 */
+  category?: string | null;
+  /** 观看历史里 B站标的「看完了」；不知道是 null */
+  completed?: boolean | null;
   sources: string[];
   folderIds: string[];
   stats: { playCount: number | null; likeCount: number | null; commentCount: number | null };
@@ -57,6 +63,8 @@ export interface BilibiliJob {
   type: "login" | "sync";
   state: "starting" | "login" | "syncing" | "done" | "failed" | "cancelled";
   message: string;
+  /** 采集任务才有：完整读取还是增量 */
+  full?: boolean;
   qr?: string | null;
   qrHint?: string;
   interactive?: boolean;
@@ -97,8 +105,9 @@ export const getBilibiliStatus = (connection: ExploreConnection, accountId: stri
 export const startBilibiliLogin = (connection: ExploreConnection, accountId: string, options: { interactive?: boolean; replace?: boolean } = {}) =>
   request<{ job: BilibiliJob }>(connection, "/login", { method: "POST", body: JSON.stringify({ account: accountId, ...options }) });
 
-export const startBilibiliSync = (connection: ExploreConnection, accountId: string, lists: BilibiliListKey[] = ["favorites", "history"]) =>
-  request<{ job: BilibiliJob }>(connection, "/sync", { method: "POST", body: JSON.stringify({ account: accountId, lists }) });
+/** full：完整读取（整份替换）；false 是增量，只读新的 */
+export const startBilibiliSync = (connection: ExploreConnection, accountId: string, lists: BilibiliListKey[] = ["favorites", "history"], full = true) =>
+  request<{ job: BilibiliJob }>(connection, "/sync", { method: "POST", body: JSON.stringify({ account: accountId, lists, full }) });
 
 export const cancelBilibiliJob = (connection: ExploreConnection, accountId: string, jobId?: string) =>
   request<{ ok: boolean }>(connection, "/cancel", { method: "POST", body: JSON.stringify({ account: accountId, ...(jobId ? { jobId } : {}) }) });

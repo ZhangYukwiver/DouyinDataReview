@@ -113,9 +113,9 @@ describe("browser login HTTP handshake", () => {
     expect(await call("/v1/settings/writes")).toEqual({ status: 200, body: { enabled: false } });
     for (const action of ["like", "collect", "follow", "comment"])
       expect(await call("/v1/explore/interact", "POST", { action })).toMatchObject({ status: 403, body: { error: "writes_disabled" } });
-    // 私信、分享给朋友和续火花不受开关限制
-    expect((await call("/v1/explore/interact", "POST", { action: "share" })).body.error).not.toBe("writes_disabled");
-    expect((await call("/v1/chat/send", "POST", {})).body.error).not.toBe("writes_disabled");
+    // 私信发送和私信分享已关闭，返回 chat_send_disabled
+    expect(await call("/v1/explore/interact", "POST", { action: "share" })).toMatchObject({ status: 403, body: { error: "chat_send_disabled" } });
+    expect(await call("/v1/chat/send", "POST", {})).toMatchObject({ status: 403, body: { error: "chat_send_disabled" } });
     expect((await call("/v1/settings/writes", "POST", { enabled: "true" })).status).toBe(400);
     expect(await call("/v1/settings/writes", "POST", { enabled: true })).toEqual({ status: 200, body: { enabled: true } });
     expect((await call("/v1/explore/interact", "POST", { action: "like" })).body.error).not.toBe("writes_disabled");
@@ -273,6 +273,34 @@ describe("browser login HTTP handshake", () => {
     identity.uid = "123456";
     expect((await call("/v1/browser/connect", "POST", { browser: "chrome" })).body.candidate.uid).toBe("123456");
     expect(options().at(-1)).toEqual({ fresh: false });
+  });
+  it("clears a stale in-app leftover session for the active account when credentials require reconnection", async () => {
+    let loggedIn = false;
+    const { call, identity, browserConnector, connections, loginButton, cookies, readRecords } = await fixture({
+      isLoggedIn: () => loggedIn,
+      extraSources: [{ id: "app", label: "应用内登录", inApp: true }],
+    });
+    let logins = 0;
+    loginButton.click.mockImplementation(async () => { loggedIn = true; cookies[0].value = `scan-${++logins}`; });
+    const first = (await call("/v1/browser/connect", "POST", { browser: "app" })).body.candidate;
+    readRecords.mockImplementationOnce(async function () {
+      throw this.externalSessionError(new DirectHistoryError("login_required", "抖音登录已失效"));
+    });
+    await call("/v1/browser/confirm", "POST", { id: first.id });
+    await vi.waitFor(async () => {
+      expect((await call("/v1/status")).body.browserSource.credentials).toBe("reconnect_required");
+    });
+    const scan = browserConnector.getMockImplementation();
+    browserConnector.mockImplementation(async (source, value) => {
+      if (value.fresh) { loggedIn = false; cookies[0].value = ""; }
+      return scan(source, value);
+    });
+    const relogin = await call("/v1/browser/connect", "POST", { browser: "app" });
+    expect(relogin.status).toBe(200);
+    expect(relogin.body.candidate.uid).toBe(identity.uid);
+    const recent = browserConnector.mock.calls.slice(-2).map(([, value]) => value);
+    expect(recent).toEqual([{ fresh: false }, { fresh: true }]);
+    expect(connections.at(-2).disconnect).toHaveBeenCalled();
   });
   it("disconnects the temporary browser when the login wait is cancelled", async () => {
     let loggedIn = false;

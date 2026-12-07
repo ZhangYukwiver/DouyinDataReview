@@ -10,7 +10,7 @@ let directory;
 beforeEach(async () => { directory = await mkdtemp(path.join(os.tmpdir(), "heybox-")); });
 afterEach(() => rm(directory, { recursive: true, force: true }));
 
-const visit = (id, timestamp) => ({ type: "link", id, userid: 1, timestamp, content: { linkid: id, title: `帖子${id}`, image: "//img/a.png", has_video: 0 } });
+const visit = (id, timestamp) => ({ type: "link", id, userid: 1, timestamp, content: { linkid: id, title: `帖子${id}`, image: "//img/a.png", has_video: 0, ...(id === 1 ? { extra_tag: "Steam" } : {}) } });
 const favorite = id => ({ link: { linkid: id, title: `收藏${id}`, description: "简介", create_at: 1700000000, up: 3, comment_num: 2, imgs: ["http://img/b.png"], user: { username: "作者", userid: 9 }, topics: [{ name: "话题" }] }, is_deleted: 0 });
 
 // 假小黑盒：history / favorites 按 offset、limit 分页，fail 能让某次请求返回别的状态
@@ -32,6 +32,11 @@ function fakeServer(state) {
       return reply({ status: "ok", result: step === "ok" ? { error: "ok", heyboxid: state.id, pkey: "key", nickname: "昵称" } : { error: step } });
     }
     if (url.pathname === "/account/restore_login") return reply({ status: "ok", result: { account_detail: { userid: state.id, username: "昵称" }, pkey: "key2" } });
+    if (url.pathname === "/bbs/app/link/author_info") {
+      const id = Number(url.searchParams.get("link_id"));
+      const author = state.authors ? state.authors(id) : null;
+      return reply(author === undefined ? { status: "failed", msg: "帖子不存在" } : { status: "ok", result: { author_info: author ? { username: author, userid: 700 + id, avatar: "", bbs_info: {} } : {} } });
+    }
     if (url.pathname.endsWith("/history/visit")) return reply({ status: "ok", result: { history_visit: state.history.slice(offset, offset + limit) } });
     if (url.pathname.endsWith("/v2/links")) return reply({ status: "ok", result: { links: state.favorites.slice(offset, offset + limit), has_next: offset + limit < state.favorites.length ? 1 : 0 } });
     throw new Error(`意外的请求 ${url.pathname}`);
@@ -40,7 +45,7 @@ function fakeServer(state) {
 }
 const create = state => {
   const { server, calls } = fakeServer(state);
-  return { heybox: createHeybox({ dataDirectory: directory, fetch: server, pageDelayMs: 0, pollDelayMs: 0 }), calls };
+  return { heybox: createHeybox({ dataDirectory: directory, fetch: server, pageDelayMs: 0, pollDelayMs: 0, authorDelayMs: 0 }), calls };
 };
 const run = async (heybox, type) => { heybox.start(type); await heybox.idle(); return heybox.status(); };
 
@@ -54,6 +59,8 @@ describe("小黑盒", () => {
     const item = favoriteItem(favorite(5));
     expect(item).toMatchObject({ contentId: "5", coverUrl: "https://img/b.png", publishedAt: "2023-11-14T22:13:20.000Z", url: "https://www.xiaoheihe.cn/app/bbs/link/5" });
     expect(item.occurredAt).toBeUndefined();
+    expect(historyItem({ type: "link", timestamp: 1700000000, content: { linkid: 7, title: "帖子", extra_tag: "Steam" } })).toMatchObject({ author: null, topics: ["Steam"] });
+    expect(item.topics).toEqual(["话题"]);
     expect(historyItem({ type: "game", timestamp: 1, content: {} })).toBeNull();
     expect(favoriteItem({ link: { linkid: "../x" } })).toBeNull();
   });
@@ -81,6 +88,67 @@ describe("小黑盒", () => {
     calls.length = 0;
     await run(heybox, "sync");
     expect(calls.filter(call => call.path.endsWith("/history/visit"))).toHaveLength(1);
+  });
+
+  it("浏览历史补上作者：收藏里有的直接用，其余逐条问；问不到的记下不再问，再读一遍不丢", async () => {
+    const state = { id: "42", qr: ["ok"], history: [visit(1, 900), visit(2, 800), visit(3, 700), visit(4, 600)], favorites: [favorite(2)], authors: id => ({ 1: "甲", 3: undefined, 4: null })[id] };
+    const { heybox, calls } = create(state);
+    const authorCalls = () => calls.filter(call => call.path === "/bbs/app/link/author_info").length;
+    const named = snapshot => Object.fromEntries(snapshot.history.map(item => [item.contentId, item.author]));
+    const first = await run(heybox, "login");
+    expect(first.job.state).toBe("done");
+    expect(named(first.snapshot)).toEqual({ 1: "甲", 2: "作者", 3: null, 4: null });
+    expect(first.snapshot.history[0].authorId).toBe("701");
+    expect(authorCalls()).toBe(3);
+    // 又看了一遍 1：接口照样不给作者，补过的还在；没问到的不再问
+    state.history[0] = visit(1, 1000);
+    const second = await run(heybox, "sync");
+    expect(named(second.snapshot)).toEqual({ 1: "甲", 2: "作者", 3: null, 4: null });
+    expect(authorCalls()).toBe(3);
+    // 要人机验证：停下不补，这次读取照样算成功；下次接着补
+    state.history.unshift(visit(5, 1100), visit(6, 1050));
+    state.fail = url => url.pathname === "/bbs/app/link/author_info" ? { status: "show_captcha" } : null;
+    expect(await run(heybox, "sync")).toMatchObject({ job: { state: "done" } });
+    state.fail = null;
+    state.authors = id => `作者${id}`;
+    const healed = await run(heybox, "sync");
+    expect(named(healed.snapshot)).toMatchObject({ 5: "作者5", 6: "作者6", 3: null });
+    // 连着三条被拒当成被限制：不记成没有作者，下次照样问
+    state.history.unshift(visit(7, 1300), visit(8, 1250), visit(9, 1200));
+    state.authors = () => undefined;
+    await run(heybox, "sync");
+    state.authors = id => `作者${id}`;
+    expect(named((await run(heybox, "sync")).snapshot)).toMatchObject({ 7: "作者7", 8: "作者8", 9: "作者9" });
+    // 完整读取把没问到的也再问一遍
+    await heybox.handle({ method: "POST", pathname: "/v1/heybox/sync", loopback: true, body: { full: true } });
+    await heybox.idle();
+    expect(named((await heybox.status()).snapshot)).toMatchObject({ 3: "作者3", 4: "作者4" });
+  });
+
+  it("只读勾选的那类；完整读取把历史从头翻到底", async () => {
+    const state = { id: "42", qr: ["ok"], history: Array.from({ length: 65 }, (_, i) => visit(i + 1, 1000 - i)), favorites: [favorite(1)] };
+    const { heybox, calls } = create(state);
+    await run(heybox, "login");
+    const sync = async (body) => {
+      calls.length = 0;
+      const reply = await heybox.handle({ method: "POST", pathname: "/v1/heybox/sync", loopback: true, body });
+      await heybox.idle();
+      return { reply, job: (await heybox.status()).job };
+    };
+    state.favorites = [favorite(1), favorite(2)];
+    const favorites = await sync({ lists: ["favorites"], full: false });
+    expect(favorites.job).toMatchObject({ state: "done", full: false, message: "增量读完：收藏新增 1 条" });
+    expect(calls.some(call => call.path.endsWith("/history/visit"))).toBe(false);
+    const full = await sync({ lists: ["history"], full: true });
+    expect(full.job).toMatchObject({ full: true, message: "读完了：浏览历史 65 条" });
+    expect(calls.filter(call => call.path.endsWith("/history/visit")).length).toBeGreaterThan(1);
+    expect((await heybox.status()).snapshot.favorites).toHaveLength(2);
+    expect((await sync({ lists: [] })).reply).toMatchObject({ status: 400 });
+    state.favorites = [favorite(3)];
+    await sync({ lists: ["favorites"], full: false });
+    expect((await heybox.status()).snapshot.favorites.map(item => item.contentId)).toEqual(["3", "1", "2"]);
+    await sync({ lists: ["favorites"], full: true });
+    expect((await heybox.status()).snapshot.favorites.map(item => item.contentId)).toEqual(["3"]);
   });
 
   it("历史读到一半断了，下次从头读到底，不留缺口", async () => {
@@ -150,5 +218,7 @@ describe("小黑盒", () => {
     expect(Object.keys(entries).sort()).toEqual(["heybox:1", "heybox:2"]);
     expect(entries["heybox:2"].sourceAccounts[0].signals.sort()).toEqual(["favorited", "watched"]);
     expect(entries["heybox:2"].mediaType).toBe("image");
+    expect(entries["heybox:2"]).toMatchObject({ author: "作者", topics: ["话题"] });
+    expect(entries["heybox:1"]).toMatchObject({ author: null, topics: ["Steam"] });
   });
 });

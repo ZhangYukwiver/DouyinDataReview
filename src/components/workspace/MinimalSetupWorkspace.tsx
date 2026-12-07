@@ -41,7 +41,7 @@ import {
 } from "lucide-react-native";
 
 import type { CollectorStatus } from "../../services/localCollector";
-import type { PlatformRecords } from "../../services/platformCollect";
+import { AUTO_COLLECT_GAP_MS, type PlatformRecords } from "../../services/platformCollect";
 import { platformLabels } from "../../services/contentWorkspace";
 import type { SetupWorkspaceProps } from "./SourceWorkspace";
 import { DOUYIN_READ_TYPES, ReadTypePicker } from "./ReadTypePicker";
@@ -98,7 +98,6 @@ function useSize(): [Size | null, (event: LayoutChangeEvent) => void] {
 
 const PAGE_MAX = 1640;
 const NO_RECORDS: PlatformRecords = { watch_history: [], liked_videos: [], favorite_videos: [] };
-const COLLECT_ICONS = { play: Play, pause: Pause, login: QrCode };
 const READ_ICONS: Record<ReadActionIcon, Icon> = { play: Play, pause: Pause, refresh: RefreshCw, eye: Eye, message: MessageCircle };
 
 export function MinimalSetupWorkspace({
@@ -292,28 +291,20 @@ export function MinimalSetupWorkspace({
                 <View style={styles.collectHead}>
                   <Text numberOfLines={1} style={styles.panelTitle}>{platformLabels[platforms.selected]}采集</Text>
                   <Text numberOfLines={1} style={[styles.meta, styles.flex]}>{collect ? collect.name : connected ? accountName : ""}</Text>
-                  {collect && !collect.pickable ? <Text style={styles.meta}>{collect.options.map((option) => option.label).join("和")}一起读</Text>
-                    : collect ? <ReadTypePicker options={collect.options} types={collect.picked} onToggle={collect.toggle} disabled={collect.busy} textStyle={styles.meta} activeStyle={styles.readTypeOn} />
-                      : <ReadTypePicker options={DOUYIN_READ_TYPES} types={readTypes} onToggle={onToggleReadType} disabled={busy || !setup.videosAllowed} textStyle={styles.meta} activeStyle={styles.readTypeOn} />}
+                  {collect ? <ReadTypePicker options={collect.options} types={collect.picked} onToggle={collect.toggle} disabled={collect.busy} textStyle={styles.meta} activeStyle={styles.readTypeOn} />
+                    : <ReadTypePicker options={DOUYIN_READ_TYPES} types={readTypes} onToggle={onToggleReadType} disabled={busy || !setup.videosAllowed} textStyle={styles.meta} activeStyle={styles.readTypeOn} />}
                 </View>
                 {collect ? <>
-                  <View style={styles.collectAction}>
-                    <Button active={collect.action.icon === "pause"} busy={collect.action.busy} disabled={collect.action.disabled} icon={COLLECT_ICONS[collect.action.icon]} kind={collect.action.icon === "pause" ? "secondary" : "primary"} label={collect.action.label} onPress={collect.action.onPress} testID="platform-collect" />
-                  </View>
-                  <Text accessibilityLiveRegion="polite" numberOfLines={3} style={[styles.hint, collect.failed && styles.hintFailed]} testID="platform-collect-note">{collect.hint}</Text>
+                  <ReadButtons actions={collect.actions} oneRow onRun={collect.run} />
+                  <Text accessibilityLiveRegion="polite" numberOfLines={2} style={[styles.hint, collect.failed && styles.hintFailed]} testID="platform-collect-note">{collect.hint}</Text>
+                  <View style={[styles.rule, short && styles.ruleShort]} />
+                  <AutoRow detail={tight ? undefined : `回到前台时自动采集新增的记录，至少隔 ${AUTO_COLLECT_GAP_MS[collect.platform] / 60_000} 分钟一次。`} disabled={collect.auto.disabled} on={collect.auto.on} onToggle={collect.auto.toggle} state={collect.auto.state} />
                 </> : <>
                 <ChatProgress progress={setup.chatProgress} />
                 <ReadButtons actions={actions} oneRow={oneRow} onRun={run} />
                 <Text style={styles.hint}>{status?.readPermissions ? `视频读取${setup.videosAllowed ? "已开启" : "未开启"} · 聊天读取${setup.chatAllowed ? "已开启" : "未开启"}。重新登录时可调整。` : "凭据有效时，完整和增量读取均无需打开浏览器。"}</Text>
                 <View style={[styles.rule, short && styles.ruleShort]} />
-                <Pressable accessibilityRole="switch" disabled={!setup.videosAllowed} accessibilityState={{ checked: autoSyncEnabled && setup.videosAllowed, disabled: !setup.videosAllowed }} aria-checked={autoSyncEnabled && setup.videosAllowed} onPress={onToggleAutoSync} style={(state) => [styles.auto, pointer, state.pressed && styles.autoPressed]}>
-                  <View style={styles.flex}>
-                    <Text style={styles.strong}>自动补读新记录</Text>
-                    {tight ? null : <Text numberOfLines={1} style={styles.fine}>应用回到前台时，自动读取新增的记录。</Text>}
-                  </View>
-                  <Text style={[styles.autoState, autoSyncEnabled && setup.videosAllowed && styles.autoStateOn]}>{!setup.videosAllowed ? "未授权" : autoSyncEnabled ? "已开启" : "已暂停"}</Text>
-                  <Switch on={autoSyncEnabled && setup.videosAllowed} />
-                </Pressable>
+                <AutoRow detail={tight ? undefined : "应用回到前台时，自动读取新增的记录。"} disabled={!setup.videosAllowed} on={autoSyncEnabled && setup.videosAllowed} onToggle={onToggleAutoSync} state={!setup.videosAllowed ? "未授权" : autoSyncEnabled ? "已开启" : "已暂停"} />
                 </>}
               </View>
             </View>
@@ -481,6 +472,20 @@ function PanelHead({ detail, title }: { detail?: string; title: string }) {
       <Text numberOfLines={1} style={styles.panelTitle}>{title}</Text>
       {detail ? <Text numberOfLines={1} style={styles.meta}>{detail}</Text> : null}
     </View>
+  );
+}
+
+/** 「自动补读新记录」那一行，抖音和别的平台共用 */
+function AutoRow({ detail, disabled, on, onToggle, state }: { detail?: string; disabled: boolean; on: boolean; onToggle: () => void; state: string }) {
+  return (
+    <Pressable accessibilityRole="switch" disabled={disabled} accessibilityState={{ checked: on, disabled }} aria-checked={on} onPress={onToggle} style={(press) => [styles.auto, pointer, press.pressed && styles.autoPressed]} testID="auto-read">
+      <View style={styles.flex}>
+        <Text style={styles.strong}>自动补读新记录</Text>
+        {detail ? <Text numberOfLines={1} style={styles.fine}>{detail}</Text> : null}
+      </View>
+      <Text style={[styles.autoState, on && styles.autoStateOn]}>{state}</Text>
+      <Switch on={on} />
+    </Pressable>
   );
 }
 
@@ -1008,7 +1013,6 @@ const styles = StyleSheet.create({
   actionRow: { flexDirection: "row", gap: 8 },
   action: { flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0, paddingHorizontal: 8 },
   collectHead: { flexDirection: "row", alignItems: "center", gap: 12, marginBottom: 10 },
-  collectAction: { flexDirection: "row" },
   hintFailed: { color: color.danger },
   hint: { marginTop: 8, color: color.textMuted, fontSize: 12, lineHeight: 18 },
   readTypeOn: { color: color.text, fontWeight: "600" },

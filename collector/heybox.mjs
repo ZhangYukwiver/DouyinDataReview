@@ -9,6 +9,8 @@ const ALPHABET = "AB45STUVWZEFGJ6CH01D237IXYPQRKLMN89";
 const PAGE_SIZE = 30;
 const MAX_PAGES = 1000;
 const LOGIN_TIMEOUT_MS = 10 * 60_000;
+const LISTS = ["history", "favorites"];
+const MAX_AUTHORS = 300;
 const ACTIVE_STATES = new Set(["starting", "login", "syncing"]);
 const ID_PATTERN = /^\d{1,20}$/u;
 
@@ -63,7 +65,8 @@ function postOf(link) {
     coverUrl: image(link.image ?? link.imgs?.[0] ?? link.thumbs?.[0]),
     mediaType: Number(link.has_video) === 1 ? "video" : "image",
     url: `https://www.xiaoheihe.cn/app/bbs/link/${id}`,
-    topics: (Array.isArray(link.topics) ? link.topics : []).map(topic => text(topic?.name)).filter(Boolean),
+    // 浏览历史的接口只给所在社区（extra_tag），作者另外补，见 fillAuthors
+    topics: [...new Set([...(Array.isArray(link.topics) ? link.topics : []).map(topic => text(topic?.name)), text(link.extra_tag)].filter(Boolean))],
     // create_at 是帖子的发布时间；小黑盒不给收藏时间
     publishedAt: iso(link.create_at),
     stats: link.up === undefined && link.comment_num === undefined ? null : { likeCount: count(link.link_award_num ?? link.up), commentCount: count(link.comment_num) },
@@ -80,12 +83,12 @@ export function favoriteItem(row) {
   return post ? { ...post, deleted: Number(row.is_deleted) === 1 } : null;
 }
 
-/** 历史按帖子合并，同一帖留最近一次浏览；服务器不再返回的旧记录照样留着 */
+/** 历史按帖子合并，同一帖留最近一次浏览；服务器不再返回的旧记录照样留着，补过的作者也留着（历史接口不给） */
 export function mergeHistory(current, incoming) {
   const byId = new Map(current.map(item => [item.contentId, item]));
   for (const item of incoming) {
     const old = byId.get(item.contentId);
-    if (!old || old.occurredAt <= item.occurredAt) byId.set(item.contentId, item);
+    if (!old || old.occurredAt <= item.occurredAt) byId.set(item.contentId, { ...item, ...(old && !item.author ? { author: old.author, authorId: old.authorId, ...(old.noAuthor ? { noAuthor: true } : {}) } : {}) });
   }
   return [...byId.values()].sort((left, right) => right.occurredAt.localeCompare(left.occurredAt) || left.contentId.localeCompare(right.contentId));
 }
@@ -118,7 +121,7 @@ const pause = (milliseconds, signal) => new Promise((resolve, reject) => {
  * 小黑盒：扫码登录、读浏览历史和收藏。一次只登录一个账号，快照按账号编号分开存，
  * 换号扫码不会动旧号已读到的记录。只调读取接口；帖子详情会往本人的浏览历史里写一条，这里不碰。
  */
-export function createHeybox({ dataDirectory, fetch: request = fetch, pageDelayMs = 900, pollDelayMs = 2500 }) {
+export function createHeybox({ dataDirectory, fetch: request = fetch, pageDelayMs = 900, pollDelayMs = 2500, authorDelayMs = 500 }) {
   const root = path.join(dataDirectory, "heybox");
   const sessionFile = path.join(root, "session.json");
   const snapshotFile = id => path.join(root, "snapshots", `${id}.json`);
@@ -156,6 +159,7 @@ export function createHeybox({ dataDirectory, fetch: request = fetch, pageDelayM
       if (signal?.aborted) throw error;
       return null;
     });
+    if (response.status === 429 || response.status === 403) throw new HeyboxError("heybox_restricted", "小黑盒限制了本次读取，请稍后再试。", response.status);
     if (body?.status === "ok") return body;
     if (["login", "relogin", "lack_token"].includes(body?.status)) throw new HeyboxError("heybox_login_required", "小黑盒登录失效了，请重新扫码。", 401);
     if (body?.status === "show_captcha") throw new HeyboxError("heybox_captcha", "小黑盒要求人机验证，先停下了。过一会儿再试，或在小黑盒 App 里正常用一会儿。", 429);
@@ -221,7 +225,41 @@ export function createHeybox({ dataDirectory, fetch: request = fetch, pageDelayM
     }
   }
 
-  async function sync(current, session, signal) {
+  /**
+   * 浏览历史没有作者：收藏里有的直接用，其余逐条问 link/author_info（网页上作者小卡片用的，只回作者，不往浏览历史里写）。
+   * 一次最多补 MAX_AUTHORS 条，剩下的下次接着补；帖子没了问不到的记下不再问。要验证或连不上就停，不影响这次读取。
+   */
+  async function fillAuthors(current, session, next, signal) {
+    const known = new Map(next.favorites.filter(item => item.author).map(item => [item.contentId, item]));
+    for (const item of next.history) {
+      const favorite = item.author ? null : known.get(item.contentId);
+      if (favorite) Object.assign(item, { author: favorite.author, authorId: favorite.authorId });
+    }
+    const pending = next.history.filter(item => !item.author && !item.noAuthor).slice(0, MAX_AUTHORS);
+    // 连着几条都被拒多半是被限制了，不能都当成帖子没了：停下，这几条下次再问
+    let refused = [];
+    const settle = () => { for (const item of refused) item.noAuthor = true; refused = []; };
+    for (const [index, item] of pending.entries()) {
+      if (index) await pause(authorDelayMs, signal);
+      current.message = `正在补浏览历史的作者，${index + 1} / ${pending.length}`;
+      try {
+        const { result } = await call(session, "/bbs/app/link/author_info", { link_id: item.contentId }, signal);
+        const author = text(result?.author_info?.username);
+        if (author) Object.assign(item, { author, authorId: text(result.author_info.userid) });
+        else item.noAuthor = true;
+        settle();
+      } catch (error) {
+        if (signal.aborted || error.code === "heybox_login_required") throw error;
+        if (error.code !== "heybox_rejected") return;
+        refused.push(item);
+        if (refused.length >= 3) return;
+      }
+    }
+    settle();
+  }
+
+  // full：完整读取，浏览历史从头翻到底；否则增量，碰到整页都没变就停。lists 里没有的那类不动
+  async function sync(current, session, signal, { full, lists = LISTS } = {}) {
     const { id } = session.account;
     current.state = "syncing";
     current.message = "正在核对登录";
@@ -236,7 +274,7 @@ export function createHeybox({ dataDirectory, fetch: request = fetch, pageDelayM
     const next = { ...previous, account: session.account };
     const known = new Map(previous.history.map(item => [item.contentId, item.occurredAt]));
     const history = [];
-    try {
+    if (lists.includes("history")) try {
       await pages(current, "浏览历史", async offset => {
         const { result } = await call(session, "/bbs/app/profile/history/visit", { type: "all", offset, limit: PAGE_SIZE, dw: 636 }, signal);
         return { rows: result?.history_visit, more: true };
@@ -245,7 +283,7 @@ export function createHeybox({ dataDirectory, fetch: request = fetch, pageDelayM
         items.push(...found);
         history.push(...found);
         // 之前完整读过一遍：遇到整页都没变就不用再往后翻
-        return previous.historyComplete && found.length > 0 && found.every(item => known.get(item.contentId) === item.occurredAt);
+        return !full && previous.historyComplete && found.length > 0 && found.every(item => known.get(item.contentId) === item.occurredAt);
       }, signal);
       next.historyComplete = true;
     } catch (error) {
@@ -256,20 +294,36 @@ export function createHeybox({ dataDirectory, fetch: request = fetch, pageDelayM
     next.history = mergeHistory(previous.history, history);
     await writeJson(snapshotFile(id), next);
 
-    // 收藏整份替换：取消收藏的要跟着消失，所以读全了才写
-    const favorites = await pages(current, "收藏", async offset => {
-      const { result } = await call(session, "/bbs/app/profile/fav/folder/v2/links", { enable_new_style_collect: 1, dw: 604, no_more: "false", offset, limit: PAGE_SIZE }, signal);
-      return { rows: result?.links, more: Number(result?.has_next) === 1 };
-    }, (rows, items) => { items.push(...rows.map(favoriteItem).filter(Boolean)); }, signal);
-    next.favorites = [...new Map(favorites.map(item => [item.contentId, item])).values()];
+    if (lists.includes("favorites")) {
+      const byId = new Map(previous.favorites.map(item => [item.contentId, item]));
+      const favorites = await pages(current, "收藏", async offset => {
+        const { result } = await call(session, "/bbs/app/profile/fav/folder/v2/links", { enable_new_style_collect: 1, dw: 604, no_more: "false", offset, limit: PAGE_SIZE }, signal);
+        return { rows: result?.links, more: Number(result?.has_next) === 1 };
+      }, (rows, items) => {
+        const found = rows.map(favoriteItem).filter(Boolean);
+        items.push(...found);
+        return full === false && found.length > 0 && found.every(item => byId.has(item.contentId));
+      }, signal);
+      // 旧客户端没有 full，沿用读全后替换收藏的约定。
+      const merged = new Map(favorites.map(item => [item.contentId, item]));
+      if (full === false) for (const [id, item] of byId) if (!merged.has(id)) merged.set(id, item);
+      next.favorites = [...merged.values()];
+    }
     next.fetchedAt = new Date().toISOString();
     await writeJson(snapshotFile(id), next);
-    current.message = `读完了：浏览历史 ${next.history.length} 条、收藏 ${next.favorites.length} 条`;
+    if (lists.includes("history")) {
+      // 完整读取时把上次没问到的也再问一遍
+      if (full) for (const item of next.history) delete item.noAuthor;
+      try { await fillAuthors(current, session, next, signal); } finally { await writeJson(snapshotFile(id), next); }
+    }
+    const labels = { history: "浏览历史", favorites: "收藏" };
+    const added = key => { const old = new Set(previous[key].map(item => item.contentId)); return next[key].filter(item => !old.has(item.contentId)).length; };
+    current.message = `${full ? "读完了" : "增量读完"}：${LISTS.filter(key => lists.includes(key)).map(key => full ? `${labels[key]} ${next[key].length} 条` : `${labels[key]}新增 ${added(key)} 条`).join("、")}`;
   }
 
-  function start(type) {
+  function start(type, { full, lists = LISTS } = {}) {
     if (job && ACTIVE_STATES.has(job.state)) throw new HeyboxError("heybox_busy", "小黑盒正在登录或读取，请等它结束。", 409);
-    const current = { id: randomUUID(), type, state: "starting", message: "正在准备", qr: null, error: null, startedAt: new Date().toISOString(), finishedAt: null };
+    const current = { id: randomUUID(), type, full, state: "starting", message: "正在准备", qr: null, error: null, startedAt: new Date().toISOString(), finishedAt: null };
     const own = new AbortController();
     job = current;
     controller = own;
@@ -279,7 +333,7 @@ export function createHeybox({ dataDirectory, fetch: request = fetch, pageDelayM
         own.signal.throwIfAborted();
         let session = type === "login" ? await login(current, own.signal) : await loadSession();
         if (!session) throw new HeyboxError("heybox_login_required", "还没登录小黑盒。", 401);
-        await sync(current, session, own.signal);
+        await sync(current, session, own.signal, { full, lists });
         current.state = "done";
       } catch (error) {
         if (own.signal.aborted) return;
@@ -297,7 +351,7 @@ export function createHeybox({ dataDirectory, fetch: request = fetch, pageDelayM
 
   async function cancel() {
     if (job && ACTIVE_STATES.has(job.state)) {
-      Object.assign(job, { state: "cancelled", message: "已取消", qr: null, finishedAt: new Date().toISOString() });
+      Object.assign(job, { state: "cancelled", message: job.type === "sync" ? "已停止，读到的已存好。" : "已取消", qr: null, finishedAt: new Date().toISOString() });
       controller?.abort();
     }
     await running;
@@ -343,15 +397,18 @@ export function createHeybox({ dataDirectory, fetch: request = fetch, pageDelayM
     }] };
   }
 
-  async function handle({ method, pathname, loopback }) {
+  async function handle({ method, pathname, loopback, body = null }) {
     if (pathname !== HEYBOX_ROUTE_PREFIX && !pathname.startsWith(`${HEYBOX_ROUTE_PREFIX}/`)) return null;
     const route = `${method} ${pathname.slice(HEYBOX_ROUTE_PREFIX.length)}`;
     if (!loopback) return { status: 403, body: { error: "loopback_only", message: "小黑盒账号只能在当前电脑管理。" } };
     try {
       if (route === "GET ") return { status: 200, body: await status() };
       if (route === "GET /job") return { status: 200, body: { job: job ? { ...job } : null } };
-      if (route === "POST /login") return { status: 202, body: { job: start("login") } };
-      if (route === "POST /sync") return { status: 202, body: { job: start("sync") } };
+      if (route === "POST /login" || route === "POST /sync") {
+        const lists = body?.lists === undefined ? LISTS : LISTS.filter(key => Array.isArray(body.lists) && body.lists.includes(key));
+        if (!lists.length) throw new HeyboxError("invalid_request", "至少选浏览历史或收藏中的一类。", 400);
+        return { status: 202, body: { job: start(route === "POST /login" ? "login" : "sync", { full: body?.full, lists }) } };
+      }
       if (route === "POST /cancel") { await cancel(); return { status: 200, body: { ok: true } }; }
       if (route === "POST /logout") { await cancel(); await rm(sessionFile, { force: true }); job = null; return { status: 200, body: { ok: true } }; }
       return { status: 404, body: { error: "not_found" } };

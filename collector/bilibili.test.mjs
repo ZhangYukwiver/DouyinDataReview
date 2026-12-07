@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { bvidFromUrl, mergeItems, normalizeAccount, normalizeFolder, normalizeItem, normalizeBvid } from "./bilibili.mjs";
 import { createBilibili } from "./bilibili.mjs";
+import { biliToRecords, buildPlatformTotals } from "../src/services/platformTotals";
 
 describe("bilibili normalization", () => {
   it("accepts canonical BVIDs and derives them from Bilibili links", () => {
@@ -20,6 +21,76 @@ describe("bilibili normalization", () => {
     expect(normalizeFolder({ id: 123, title: "教程", media_count: 4 })).toEqual({ id: "123", title: "教程", mediaCount: 4, isDefault: false });
   });
 
+  // /x/v3/fav/folder/created/list-all 不带 rid 的一项：fav_state 恒为 0、没有 type，默认收藏夹只能从 attr 认
+  it("tells the default folder by attr, the way list-all reports it", () => {
+    const folder = (attr, extra = {}) => normalizeFolder({ id: 1052622027, fid: 10526220, mid: 27, attr, title: "收藏", fav_state: 0, media_count: 5, ...extra });
+    // 公开、私密的默认收藏夹
+    expect([0, 1].map((attr) => folder(attr).isDefault)).toEqual([true, true]);
+    expect([2, 3, 22, 23].map((attr) => folder(attr).isDefault)).toEqual([false, false, false, false]);
+    // 有 attr 就只认 attr：带上 rid 时的 fav_state、偶尔出现的 type 都不算
+    expect(folder(22, { fav_state: 1, type: 0 }).isDefault).toBe(false);
+    // 整理过的再整理一遍，标记不丢
+    expect(normalizeFolder(folder(0)).isDefault).toBe(true);
+  });
+
+  // 观看历史 /x/v2/history 的一行：owner、stat、pubdate、tname，progress 为 -1 表示看完了
+  const historyRow = {
+    aid: 113400000000001, videos: 1, tid: 17, tname: "单机游戏", copyright: 1, pic: "http://i0.hdslb.com/bfs/archive/a1.jpg", title: "某个游戏的实况",
+    pubdate: 1730000000, ctime: 1730000000, desc: "", state: 0, duration: 1234,
+    owner: { mid: 12345, name: "某UP主", face: "http://i0.hdslb.com/bfs/face/f1.jpg" },
+    stat: { aid: 113400000000001, view: 98765, danmaku: 321, reply: 45, favorite: 600, coin: 200, share: 30, now_rank: 0, his_rank: 0, like: 4321, dislike: 0 },
+    dynamic: "", cid: 2222, bvid: "BV1xx411c7mD", progress: -1, view_at: 1731230000, kid: 113400000000001, business: "archive", redirect_link: "",
+  };
+  // 收藏夹 /x/v3/fav/resource/list 的一条 medias：upper、cnt_info、pubtime、fav_time，没有分区也没有点赞数
+  const favoriteRow = {
+    id: 113400000000002, type: 2, title: "收藏的教程", cover: "http://i1.hdslb.com/bfs/archive/b2.jpg", intro: "", page: 1, duration: 600,
+    upper: { mid: 67890, name: "另一个UP", face: "http://i1.hdslb.com/bfs/face/f2.jpg" }, attr: 0,
+    cnt_info: { collect: 1000, play: 50000, danmaku: 300, vt: 0, play_switch: 0, reply: 0, view_text_1: "5万" },
+    link: "bilibili://video/113400000000002", ctime: 1720000000, pubtime: 1720000000, fav_time: 1731300000, bv_id: "BV1yy411c7mE", bvid: "BV1yy411c7mE", season: null,
+  };
+
+  it("reads a watch-history row with its uploader, stats, category and a finished mark", () => {
+    expect(normalizeItem(historyRow, { accountId: "default", source: "history" })).toEqual({
+      platform: "bilibili", accountId: "default", key: "bilibili:BV1xx411c7mD", bvid: "BV1xx411c7mD", aid: "113400000000001", title: "某个游戏的实况",
+      author: "某UP主", authorId: "12345", cover: "https://i0.hdslb.com/bfs/archive/a1.jpg", url: "https://www.bilibili.com/video/BV1xx411c7mD",
+      durationSeconds: 1234, publishedAt: new Date(1730000000 * 1000).toISOString(), watchedAt: new Date(1731230000 * 1000).toISOString(),
+      // -1 = 看完了：记成看完，进度是整段时长
+      progress: 1234, completed: true, favoritedAt: null, category: "单机游戏",
+      sources: ["history"], folderIds: [], stats: { playCount: 98765, likeCount: 4321, commentCount: 45 }, savedAt: null,
+    });
+    const halfway = normalizeItem({ ...historyRow, progress: 300 }, { source: "history" });
+    expect([halfway.progress, halfway.completed]).toEqual([300, false]);
+    // 没有进度的（比如手动保存）既不算看完也不算没看完
+    expect(normalizeItem({ ...historyRow, progress: undefined }, { source: "manual" })).toMatchObject({ progress: null, completed: null });
+  });
+
+  it("reads a favorite row with its uploader, play count, publish and favorite times", () => {
+    expect(normalizeItem(favoriteRow, { accountId: "default", source: "favorite", folderId: "10" })).toEqual({
+      platform: "bilibili", accountId: "default", key: "bilibili:BV1yy411c7mE", bvid: "BV1yy411c7mE", aid: "113400000000002", title: "收藏的教程",
+      author: "另一个UP", authorId: "67890", cover: "https://i1.hdslb.com/bfs/archive/b2.jpg", url: "https://www.bilibili.com/video/BV1yy411c7mE",
+      durationSeconds: 600, publishedAt: new Date(1720000000 * 1000).toISOString(), watchedAt: null, progress: null, completed: null,
+      favoritedAt: new Date(1731300000 * 1000).toISOString(), category: null,
+      sources: ["favorite"], folderIds: ["10"], stats: { playCount: 50000, likeCount: null, commentCount: null }, savedAt: null,
+    });
+    // 收藏夹的计数里要是带了点赞数也认
+    expect(normalizeItem({ ...favoriteRow, cnt_info: { ...favoriteRow.cnt_info, thumb_up: 120 } }, { source: "favorite" }).stats.likeCount).toBe(120);
+  });
+
+  it("keeps the new fields when the same video is merged from both lists and normalized again", () => {
+    const history = normalizeItem({ ...historyRow, bvid: "BV1zz411c7mF" }, { accountId: "default", source: "history" });
+    const favorite = normalizeItem({ ...favoriteRow, bvid: "BV1zz411c7mF", bv_id: "BV1zz411c7mF", duration: 1234 }, { accountId: "default", source: "favorite", folderId: "10" });
+    const [merged] = mergeItems([history, favorite]);
+    expect(merged).toMatchObject({
+      sources: ["history", "favorite"], folderIds: ["10"], author: "另一个UP", category: "单机游戏", completed: true, progress: 1234,
+      watchedAt: history.watchedAt, favoritedAt: favorite.favoritedAt, publishedAt: favorite.publishedAt,
+      // 收藏夹那份没有点赞数：留观看历史带来的，不盖成空
+      stats: { playCount: 50000, likeCount: 4321, commentCount: 45 },
+    });
+    // 快照存盘、下次同步时整份再过一遍 mergeItems：一个字段都不能少
+    expect(mergeItems([merged])).toEqual([merged]);
+    expect(mergeItems(JSON.parse(JSON.stringify([merged])))).toEqual([merged]);
+  });
+
   it("keeps one item per BVID while retaining all folders and sources", () => {
     const first = normalizeItem({ bvid: "BV1ABCDEFGHI", title: "标题", pic: "//cover", author: { name: "作者", mid: 7 }, fav_time: 1_690_000_000 }, { accountId: "default", source: "favorite", folderId: "10" });
     const second = normalizeItem({ bvid: "BV1ABCDEFGHI", title: "更新标题", view_at: 1_700_000_000 }, { accountId: "default", source: "history", folderId: "11" });
@@ -27,6 +98,17 @@ describe("bilibili normalization", () => {
       key: "bilibili:BV1ABCDEFGHI", bvid: "BV1ABCDEFGHI", title: "更新标题", sources: ["favorite", "history"], folderIds: ["10", "11"],
       favoritedAt: new Date(1_690_000_000_000).toISOString(), watchedAt: new Date(1_700_000_000_000).toISOString(), savedAt: null,
     })]);
+  });
+
+  it("prefers platform counts and duration to normalized fallbacks, including zero", () => {
+    const raw = { bvid: historyRow.bvid, duration: 100, durationSeconds: 9, progress: -1,
+      stat: { view: 0, reply: 7 }, cnt_info: { play: 4, thumb_up: 0 }, like_count: 8,
+      stats: { playCount: 10, likeCount: 11, commentCount: 12 } };
+    expect(normalizeItem(raw)).toMatchObject({ durationSeconds: 100, progress: 100, completed: true,
+      stats: { playCount: 0, likeCount: 0, commentCount: 7 } });
+    expect(normalizeItem({ bvid: raw.bvid, stat: { view: null, like: "" } }).stats).toEqual({
+      playCount: null, likeCount: null, commentCount: null,
+    });
   });
 });
 
@@ -55,6 +137,16 @@ function fakeContext({ fail = false, mid = 123, loggedIn = true, favoritePageOne
   return { pages: () => [page], newPage: async () => page, close: async () => {} };
 }
 
+/** 把按网址回 { status, body } 的假页面当接口会话用 */
+const apiOf = context => ({
+  request: { fetch: async url => {
+    const { status, body } = await context.pages()[0].evaluate(null, url);
+    return { status: () => status, text: async () => JSON.stringify(body), dispose: async () => {} };
+  } },
+  cookies: async () => [],
+  close: async () => {},
+});
+
 async function waitForJob(service, accountId, id) {
   for (let index = 0; index < 100; index += 1) {
     const status = await service.status(accountId);
@@ -65,11 +157,106 @@ async function waitForJob(service, accountId, id) {
 }
 
 describe("bilibili sync safety", () => {
+  it("counts completed history with unknown duration after a favorites-only sync", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "bilibili-watch-progress-"));
+    const history = [
+      { bvid: "BV1000000001", progress: -1, duration: 120, stat: { like: 17 } },
+      { bvid: "BV1000000002", progress: -1, tname: "音乐", tag_name: "备用分类", stat: { like: 0 } },
+      { bvid: "BV1000000003", progress: 0, duration: 100, stat: { view: 80 } },
+      { bvid: "BV1000000004", progress: 40, duration: 100 },
+    ];
+    const responses = {
+      "/x/web-interface/nav": { isLogin: true, mid: 123, uname: "测试账号" },
+      "/x/v2/history": history,
+      "/x/v3/fav/folder/created/list-all": { list: [{ id: 10, title: "默认夹", media_count: 2 }] },
+      "/x/v3/fav/resource/list": { has_more: false, medias: history.slice(0, 2).map(({ bvid }) => ({ bvid })) },
+    };
+    const page = { evaluate: async (_callback, target) => {
+      const data = responses[new URL(target).pathname];
+      if (!data) throw new Error(`Unexpected fixture request ${target}`);
+      return { status: 200, body: { code: 0, data } };
+    } };
+    const service = createBilibili({ dataDirectory: directory, requestDelayMs: 0, openApi: async () => apiOf({ pages: () => [page] }) });
+    try {
+      for (const list of ["history", "favorites"]) {
+        const job = service.startSync("default", { lists: [list] });
+        expect((await waitForJob(service, "default", job.id)).job.state).toBe("done");
+      }
+      const snapshot = await service.readSnapshot("default");
+      expect(snapshot.items).toMatchObject([
+        { progress: 120, completed: true, durationSeconds: 120, stats: { likeCount: 17 }, sources: ["history", "favorite"] },
+        { progress: null, completed: true, durationSeconds: null, category: "音乐", stats: { likeCount: 0 }, sources: ["history", "favorite"] },
+        { progress: 0, completed: false, stats: { likeCount: null } },
+        { progress: 40, completed: false, stats: { likeCount: null } },
+      ]);
+      expect(biliToRecords(snapshot).watch_history).toMatchObject([
+        { watchCompleted: true, watchProgress: { watchedSeconds: 120, percent: 100 }, stats: { diggCount: 17 } },
+        { watchCompleted: true, durationSeconds: null, watchProgress: { watchedSeconds: null, percent: 100 }, stats: { diggCount: 0 } },
+        { watchCompleted: false, watchProgress: { watchedSeconds: 0, percent: 0 }, stats: { diggCount: null } },
+        { watchCompleted: false, watchProgress: { watchedSeconds: 40, percent: 40 } },
+      ]);
+      const story = { counts: { chat: 0 }, source: { updatedAt: null } };
+      const totals = buildPlatformTotals({ story, feeds: { bilibili: snapshot } });
+      expect(totals.platforms.bilibili).toMatchObject({
+        lists: { liked: null }, heat: { sampled: 2, median: 0, hottest: { count: 17 } },
+        merge: { progress: { done: 2, mid: 1, shallow: 1 }, tags: null },
+      });
+    } finally { await service.close(); await rm(directory, { recursive: true, force: true }); }
+  });
+
+  it("keeps outer history metadata and clears obsolete favorite times only on full replacement", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "bilibili-dashboard-"));
+    const removed = "BV1000000001";
+    const kept = "BV1000000002";
+    const before = 1_700_000_100;
+    const updated = 1_700_000_000;
+    const iso = seconds => new Date(seconds * 1_000).toISOString();
+    let favorites = [{ bvid: removed, fav_time: before }, { bvid: kept, fav_time: before, pubtime: updated }];
+    const history = [{ title: "外层标题", history: { bvid: removed, title: "内层标题" },
+      tname: "音乐", tag_name: "备用分类", duration: 126, progress: -1, view_at: before, pubdate: updated, pubtime: before }];
+    const page = { evaluate: async (_callback, target) => {
+      const responses = {
+        "/x/web-interface/nav": { isLogin: true, mid: 123, uname: "测试账号" },
+        "/x/v3/fav/folder/created/list-all": { list: [{ id: 10, attr: 5, title: "默认夹", media_count: favorites.length }] },
+        "/x/v3/fav/resource/list": { has_more: false, medias: favorites },
+        "/x/v2/history": history,
+      };
+      const data = responses[new URL(target).pathname];
+      if (!data) throw new Error(`unexpected ${target}`);
+      return { status: 200, body: { code: 0, data } };
+    } };
+    const service = createBilibili({ dataDirectory: directory, requestDelayMs: 0, openApi: async () => apiOf({ pages: () => [page] }) });
+    const sync = async options => {
+      const job = service.startSync("default", options);
+      const status = await waitForJob(service, "default", job.id);
+      expect(status.job.state).toBe("done");
+      return status.snapshot;
+    };
+    try {
+      const first = await sync({ full: true });
+      expect(first.folders[0].isDefault).toBe(true);
+      expect(first.items.find(item => item.bvid === removed)).toMatchObject({
+        title: "内层标题", category: "音乐", watchedAt: iso(before), publishedAt: iso(updated),
+        completed: true, progress: 126, favoritedAt: iso(before), sources: ["favorite", "history"],
+      });
+      favorites = [{ bvid: kept, fav_time: updated, pubtime: updated }];
+      const incremental = await sync({ lists: ["favorites"], full: false });
+      expect(incremental.items.find(item => item.bvid === removed).favoritedAt).toBe(iso(before));
+      const full = await sync({ lists: ["favorites"], full: true });
+      expect(full.items.find(item => item.bvid === removed)).toMatchObject({
+        favoritedAt: null, folderIds: [], sources: ["history"], watchedAt: iso(before), completed: true,
+      });
+      expect(full.items.find(item => item.bvid === kept)).toMatchObject({
+        favoritedAt: iso(updated), folderIds: ["10"], sources: ["favorite"], publishedAt: iso(updated),
+      });
+    } finally { await service.close(); await rm(directory, { recursive: true, force: true }); }
+  });
+
   it("reads all paginated folders and history, rejects identity changes, and preserves cache on retryable errors", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "bilibili-sync-"));
     let context = fakeContext();
     try {
-      const service = createBilibili({ dataDirectory: directory, openContext: async () => context });
+      const service = createBilibili({ dataDirectory: directory, openApi: async () => apiOf(context), requestDelayMs: 0, retryBaseDelayMs: 0 });
       const first = service.startSync("default", { expectedMid: "123" });
       const done = await waitForJob(service, "default", first.id);
       expect(done.job.state).toBe("done");
@@ -83,7 +270,7 @@ describe("bilibili sync safety", () => {
       context = fakeContext({ fail: true });
       const failed = service.startSync("default", { expectedMid: "123" });
       const failedStatus = await waitForJob(service, "default", failed.id);
-      expect(failedStatus.job.error).toBe("bilibili_failed");
+      expect(failedStatus.job.error).toBe("bilibili_upstream_failed");
       expect((await service.status("default")).snapshot.items.map(item => item.key)).toEqual(cachedKeys);
 
       context = fakeContext({ mid: 456 });
@@ -99,7 +286,7 @@ describe("bilibili sync safety", () => {
     let context = fakeContext();
     const identities = [];
     try {
-      const service = createBilibili({ dataDirectory: directory, openContext: async () => context, onAccountIdentity: value => identities.push(value) });
+      const service = createBilibili({ dataDirectory: directory, openApi: async () => apiOf(context), requestDelayMs: 0, retryBaseDelayMs: 0, onAccountIdentity: value => identities.push(value) });
       const initial = service.startSync("default", { expectedMid: "123" });
       const seeded = await waitForJob(service, "default", initial.id);
       const before = seeded.snapshot;
@@ -132,7 +319,7 @@ describe("bilibili sync safety", () => {
       return { status: 200, body: { code: 0, data: [] } };
     } }], close: async () => {} };
     try {
-      const service = createBilibili({ dataDirectory: directory, openContext: async () => context });
+      const service = createBilibili({ dataDirectory: directory, openApi: async () => apiOf(context), requestDelayMs: 0, retryBaseDelayMs: 0 });
       const job = service.startSync("default", { lists: ["history"] });
       await started;
       await expect(service.logout("default")).rejects.toMatchObject({ code: "bilibili_busy" });
@@ -154,7 +341,7 @@ describe("bilibili sync safety", () => {
       return { status: 200, body: { code: 0, data: [] } };
     } }], close: async () => {} };
     try {
-      const service = createBilibili({ dataDirectory: directory, openContext: async () => context });
+      const service = createBilibili({ dataDirectory: directory, openApi: async () => apiOf(context), requestDelayMs: 0, retryBaseDelayMs: 0 });
       const job = service.startSync("default", { lists: ["history"] });
       await started;
       const closing = service.close();
@@ -168,7 +355,7 @@ describe("bilibili sync safety", () => {
     const directory = await mkdtemp(path.join(tmpdir(), "bilibili-replace-"));
     let context = fakeContext();
     try {
-      const service = createBilibili({ dataDirectory: directory, openContext: async () => context });
+      const service = createBilibili({ dataDirectory: directory, openApi: async () => apiOf(context), requestDelayMs: 0, retryBaseDelayMs: 0 });
       const initial = service.startSync("default");
       const first = await waitForJob(service, "default", initial.id);
       expect(first.job.state).toBe("done");
@@ -195,6 +382,53 @@ describe("bilibili sync safety", () => {
       const failed = await waitForJob(service, "default", repeated.id);
       expect(failed.job.error).toBe("bilibili_pagination_incomplete");
       expect((await service.status("default")).snapshot.items.map(item => item.key)).toEqual(cachedKeys);
+    } finally { await rm(directory, { recursive: true, force: true }); }
+  });
+
+  it("增量碰到没变的整页就停、只并不删；停下时读到的先存，下次从头翻到底", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "bilibili-incremental-"));
+    const row = (n, viewAt) => ({ bvid: `BV1${String(n).padStart(9, "0")}`, title: `视频${n}`, view_at: viewAt });
+    const all = Array.from({ length: 60 }, (_, index) => row(index + 1, 1_760_000_000 - index));
+    let rows = all;
+    let onHistoryPage = async () => {};
+    let requested = [];
+    const context = { pages: () => [{ goto: async () => {}, evaluate: async (_callback, target) => {
+      if (target.includes("/x/web-interface/nav")) return { status: 200, body: { code: 0, data: { isLogin: true, mid: 123, uname: "测试账号" } } };
+      const page = Number(new URL(target).searchParams.get("pn"));
+      requested.push(page);
+      await onHistoryPage(page);
+      return { status: 200, body: { code: 0, data: rows.slice((page - 1) * 20, page * 20) } };
+    } }], close: async () => {} };
+    const ids = (snapshot) => snapshot.items.filter(item => item.sources.includes("history")).map(item => item.bvid);
+    try {
+      const service = createBilibili({ dataDirectory: directory, openApi: async () => apiOf(context), requestDelayMs: 0, retryBaseDelayMs: 0 });
+      const sync = async (full) => {
+        requested = [];
+        const job = service.startSync("default", { lists: ["history"], full });
+        expect(job.full).toBe(full);
+        return waitForJob(service, "default", job.id);
+      };
+      // 还没读过：增量也翻到底
+      expect((await sync(false)).job).toMatchObject({ state: "done", message: "增量读完：观看历史新增 60 条" });
+      // 新看了一条、服务器那边删了最后 20 条：增量只翻到没变的那页，删的不动
+      rows = [row(99, 1_760_000_100), ...all.slice(0, 40)];
+      const next = await sync(false);
+      expect(next.job.message).toBe("增量读完：观看历史新增 1 条");
+      expect(requested).toEqual([1, 2]);
+      expect(ids(next.snapshot)).toHaveLength(61);
+      // 完整读取整份替换
+      expect(ids((await sync(true)).snapshot)).toHaveLength(41);
+      // 读了一页就停下：那一页并进去，旧的都在；缺口要靠下次翻到底补上
+      rows = [...Array.from({ length: 25 }, (_, index) => row(200 + index, 1_760_000_500 - index)), ...all];
+      onHistoryPage = async (page) => { if (page === 2) service.cancel(null, "default"); };
+      const stopped = await sync(false);
+      expect(stopped.job).toMatchObject({ state: "cancelled", message: "已停止，读到的已存好。" });
+      expect(ids(stopped.snapshot).length).toBeGreaterThan(41);
+      expect(stopped.snapshot.complete.history).toBe(false);
+      onHistoryPage = async () => {};
+      const healed = await sync(false);
+      expect(requested).toEqual([1, 2, 3, 4, 5]);
+      expect(healed.snapshot.complete.history).toBe(true);
     } finally { await rm(directory, { recursive: true, force: true }); }
   });
 
@@ -303,7 +537,7 @@ describe("bilibili sync safety", () => {
     try {
       const service = createBilibili({
         dataDirectory: directory,
-        openContext: async () => context,
+        openApi: async () => apiOf(context),
         requestDelayMs: 5,
         retryBaseDelayMs: 5,
       });
@@ -335,7 +569,7 @@ describe("bilibili sync safety", () => {
     try {
       const service = createBilibili({
         dataDirectory: directory,
-        openContext: async () => context,
+        openApi: async () => apiOf(context),
         requestDelayMs: 0,
         retryBaseDelayMs: 5,
         maxRetries: 1,

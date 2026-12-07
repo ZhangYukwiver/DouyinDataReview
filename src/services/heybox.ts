@@ -13,7 +13,7 @@ export interface HeyboxItem {
 export interface HeyboxAccount { id: string; name: string | null; avatar: string | null }
 export interface HeyboxJob {
   id: string; type: "login" | "sync"; state: "starting" | "login" | "syncing" | "done" | "failed" | "cancelled";
-  message: string; qr: string | null; error: string | null;
+  message: string; qr: string | null; error: string | null; full?: boolean;
 }
 export interface HeyboxStatus {
   account: HeyboxAccount | null; job: HeyboxJob | null;
@@ -23,8 +23,8 @@ export interface HeyboxStatus {
 export const heyboxJobActive = (job: HeyboxJob | null | undefined) => job?.state === "starting" || job?.state === "login" || job?.state === "syncing";
 export const getHeyboxStatus = (connection: ExploreConnection, signal?: AbortSignal) => workspaceRequest<HeyboxStatus>(connection, "/v1/heybox", { signal });
 export const getHeyboxJob = (connection: ExploreConnection, signal?: AbortSignal) => workspaceRequest<{ job: HeyboxJob | null }>(connection, "/v1/heybox/job", { signal });
-export const postHeybox = (connection: ExploreConnection, action: "login" | "sync" | "cancel" | "logout") =>
-  workspaceRequest<{ job?: HeyboxJob }>(connection, `/v1/heybox/${action}`, { method: "POST" });
+export const postHeybox = (connection: ExploreConnection, action: "login" | "sync" | "cancel" | "logout", body?: { lists?: readonly string[]; full?: boolean }) =>
+  workspaceRequest<{ job?: HeyboxJob }>(connection, `/v1/heybox/${action}`, { method: "POST", ...(body ? { body } : {}) });
 
 /** 登录二维码画成 SVG data URL，四周留 4 格白边手机才认得稳 */
 export function qrDataUrl(text: string) {

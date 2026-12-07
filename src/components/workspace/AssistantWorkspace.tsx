@@ -109,7 +109,7 @@ export function AssistantWorkspace({ connection, view, videoLibrary, onOpenSetti
     <ScrollView ref={scrollRef} style={styles.scroll} contentContainerStyle={[styles.list, panel && styles.panelPad]}>
       {!shown.length && !view?.streaming ? <View style={styles.empty}>
         <Text style={styles.emptyTitle}>{ready ? "想知道点什么，或者想让我做点什么？" : "先配一下用哪个 AI"}</Text>
-        <Text style={[kit.muted, { textAlign: "center" }]}>我能查你的观看记录、喜欢、收藏、私信和创作者数据，也能替你搜抖音、下载作品、整理文件夹。发私信、点赞、评论这类别人看得到的事，每次都会先问你。</Text>
+        <Text style={[kit.muted, { textAlign: "center" }]}>我能查你的观看记录、喜欢、收藏、私信和创作者数据，也能替你搜抖音、下载作品、整理文件夹。点赞、评论这类别人看得到的事，每次都会先问你。</Text>
         {ready ? <View style={styles.chips}>{SUGGESTIONS.map((item) => (
           <Pressable key={item} accessibilityRole="button" onPress={() => void send(item)} style={(state) => [styles.chip, (state as { hovered?: boolean }).hovered && styles.chipHover, pointer, ease("background-color", 140)]} {...ws("btn small")}>
             <Text style={styles.chipText}>{item}</Text>

@@ -872,81 +872,19 @@ describe("推荐流过滤扩展接口", () => {
   });
 });
 
-describe("chat send account isolation and HTTP resilience", () => {
-  it("rejects stale-account sends for a shared group chat after another window switches accounts and pins the active collector", async () => {
-    const calls = [];
-    const sendSpy = vi.spyOn(DouyinCollector.prototype, "sendChatMessage").mockImplementation(async function (input) {
-      calls.push({ accountId: this.getStatus().account?.id ?? null, input });
-      return { outcome: "confirmed", message: "已发送" };
-    });
+describe("chat send disabled at HTTP boundary", () => {
+  it("rejects POST /v1/chat/send with 403 chat_send_disabled without dispatching", async () => {
+    const sendSpy = vi.spyOn(DouyinCollector.prototype, "sendChatMessage");
     try {
-      const { runtime, call, headers } = await startPaired("chat-send-accounts-");
-      const created = await call("/v1/accounts", "POST");
-      expect(created.status).toBe(201);
-      const secondId = created.body.activeId;
-      const sharedGroupId = "7091970798369407526";
-
-      // Window 1 still shows default while Window 2 already switched the collector to secondId.
-      const stale = await fetch(`${runtime.baseUrl}/v1/chat/send`, {
+      const { runtime, headers } = await startPaired("chat-send-disabled-");
+      const response = await fetch(`${runtime.baseUrl}/v1/chat/send`, {
         method: "POST",
         headers: { ...headers, "Content-Type": "application/json" },
-        body: JSON.stringify({ requestId: "req-stale-window-0001", conversationId: sharedGroupId, text: "旧窗口发言", accountId: "default" }),
+        body: JSON.stringify({ requestId: "req-disabled-000001", conversationId: "7091970798369407526", text: "测试" }),
       });
-      expect(stale.status).toBe(409);
-      expect(await stale.json()).toMatchObject({ error: "account_changed" });
-      expect(calls).toHaveLength(0);
-
-      // Mismatched query and body accountIds are rejected as malformed.
-      const mismatched = await fetch(`${runtime.baseUrl}/v1/chat/send?account=default`, {
-        method: "POST",
-        headers: { ...headers, "Content-Type": "application/json" },
-        body: JSON.stringify({ requestId: "req-mismatch-000001", conversationId: sharedGroupId, text: "冲突账号", accountId: secondId }),
-      });
-      expect(mismatched.status).toBe(400);
-      expect(calls).toHaveLength(0);
-
-      // A request matching the currently active account sends through that exact collector instance.
-      const ok = await fetch(`${runtime.baseUrl}/v1/chat/send?account=${encodeURIComponent(secondId)}`, {
-        method: "POST",
-        headers: { ...headers, "Content-Type": "application/json" },
-        body: JSON.stringify({ requestId: "req-active-window-01", conversationId: sharedGroupId, text: "新窗口发言", accountId: secondId }),
-      });
-      expect(ok.status).toBe(200);
-      expect(await ok.json()).toEqual({ outcome: "confirmed", message: "已发送" });
-      expect(calls).toHaveLength(1);
-      expect(calls[0].accountId).toBe(secondId);
-
-      // If another window switches accounts while the request body is still streaming in,
-      // the server rejects the send instead of dispatching it on the newly active collector.
-      const port = Number(new URL(runtime.baseUrl).port);
-      const inFlightResponse = new Promise((resolve, reject) => {
-        const req = http.request({
-          hostname: "127.0.0.1",
-          port,
-          path: "/v1/chat/send",
-          method: "POST",
-          headers: { ...headers, "Content-Type": "application/json" },
-        }, (res) => {
-          const chunks = [];
-          res.on("data", (chunk) => chunks.push(chunk));
-          res.on("end", () => resolve({ status: res.statusCode, body: JSON.parse(Buffer.concat(chunks).toString("utf8")) }));
-        });
-        req.on("error", reject);
-        req.write(JSON.stringify({ requestId: "req-in-flight-00001", conversationId: sharedGroupId, text: "切号中发送" }).slice(0, 20));
-        setTimeout(async () => {
-          try {
-            const switched = await call("/v1/accounts/default/activate", "POST");
-            expect(switched.status).toBe(200);
-            req.end(JSON.stringify({ requestId: "req-in-flight-00001", conversationId: sharedGroupId, text: "切号中发送" }).slice(20));
-          } catch (error) {
-            reject(error);
-          }
-        }, 40);
-      });
-      const raced = await inFlightResponse;
-      expect(raced.status).toBe(409);
-      expect(raced.body.error).toBe("account_changed");
-      expect(calls).toHaveLength(1);
+      expect(response.status).toBe(403);
+      expect(await response.json()).toMatchObject({ error: "chat_send_disabled" });
+      expect(sendSpy).not.toHaveBeenCalled();
     } finally {
       sendSpy.mockRestore();
     }

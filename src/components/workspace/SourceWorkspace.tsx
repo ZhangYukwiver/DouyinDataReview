@@ -249,7 +249,8 @@ function LoginModal({ browserLogin, platforms }: Pick<SetupWorkspaceProps, "brow
   if (loginTarget === "douyin") return browserLogin ? <DouyinLoginModal {...browserLogin} onClose={close} /> : null;
   const account = activeAccount(directory, loginTarget);
   return <PlatformQrLoginPanel accountId={account?.id ?? "default"} accountName={account?.nickname ?? null} connection={connection} key={`${loginTarget}-${account?.id}`}
-    loggedIn={Boolean(account?.loggedIn)} onClose={close} onSuccess={() => { close(); platforms.onCollect(loginTarget); }} platform={loginTarget} />;
+    lists={platforms.prefs[loginTarget].lists} loggedIn={Boolean(account?.loggedIn)} onClose={close}
+    onSuccess={() => { close(); if (loginTarget !== "heybox") platforms.onLoggedIn(loginTarget); }} platform={loginTarget} />;
 }
 
 function SketchSetupWorkspace({
@@ -419,13 +420,15 @@ function SketchSetupWorkspace({
               </View>
               <FitSlot style={styles.slotChart}>{(size) => <RecordSketches digest={digest} roomy={roomy} size={size} />}</FitSlot>
               {collect ? <>
-                {collect.pickable
-                  ? <ReadTypePicker options={collect.options} types={collect.picked} onToggle={collect.toggle} disabled={collect.busy} textStyle={styles.meta} activeStyle={styles.strong} />
-                  : <Text style={styles.meta}>{collect.options.map((option) => option.label).join("和")}一起读</Text>}
+                <ReadTypePicker options={collect.options} types={collect.picked} onToggle={collect.toggle} disabled={collect.busy} textStyle={styles.meta} activeStyle={styles.strong} />
                 <View style={styles.actions}>
-                  <ActionButton busy={collect.action.busy} compact={narrow} disabled={collect.action.disabled} icon={COLLECT_ICONS[collect.action.icon]} label={collect.action.label} onPress={collect.action.onPress} seed="act-platform" />
+                  {collect.actions.map((action) => (
+                    <ActionButton key={action.key} seed={`act-${action.key}`} compact={narrow} disabled={action.disabled} icon={READ_ICONS[action.icon]} label={action.label} onPress={() => collect.run(action.command)} busy={action.busy} />
+                  ))}
                 </View>
                 <Text accessibilityLiveRegion="polite" numberOfLines={2} style={styles.hint}>{collect.hint}</Text>
+                <HRule seed="auto-rule" color={C.pencil} style={[styles.rule, short && styles.ruleShort]} />
+                <AutoRow disabled={collect.auto.disabled} on={collect.auto.on} onToggle={collect.auto.toggle} state={collect.auto.state} />
               </> : <>
               <ChatProgress progress={chatProgress} />
               <ReadTypePicker options={DOUYIN_READ_TYPES} types={readTypes} onToggle={onToggleReadType} disabled={busy || !setup.videosAllowed} textStyle={styles.meta} activeStyle={styles.strong} />
@@ -436,11 +439,7 @@ function SketchSetupWorkspace({
               </View>
               <Text style={styles.hint}>{status?.readPermissions ? `视频读取${setup.videosAllowed ? "已开启" : "未开启"} · 聊天读取${setup.chatAllowed ? "已开启" : "未开启"}。重新登录时可调整。` : "凭据有效时，完整和增量读取均无需打开浏览器。"}</Text>
               <HRule seed="auto-rule" color={C.pencil} style={[styles.rule, short && styles.ruleShort]} />
-              <Pressable accessibilityRole="switch" disabled={!setup.videosAllowed} accessibilityState={{ checked: autoSyncEnabled && setup.videosAllowed, disabled: !setup.videosAllowed }} aria-checked={autoSyncEnabled && setup.videosAllowed} onPress={onToggleAutoSync} style={(state) => [styles.auto, state.pressed && styles.pressed, pointer]}>
-                <Text style={[styles.strong, styles.flex]}>自动补读新记录</Text>
-                <Hand style={[styles.autoState, autoSyncEnabled && setup.videosAllowed && styles.autoStateOn]}>{!setup.videosAllowed ? "未授权" : autoSyncEnabled ? "已开启" : "已暂停"}</Hand>
-                <SketchSwitch on={autoSyncEnabled && setup.videosAllowed} />
-              </Pressable>
+              <AutoRow disabled={!setup.videosAllowed} on={autoSyncEnabled && setup.videosAllowed} onToggle={onToggleAutoSync} state={!setup.videosAllowed ? "未授权" : autoSyncEnabled ? "已开启" : "已暂停"} />
               </>}
             </SketchBox>
 
@@ -650,6 +649,17 @@ function SketchButton({ busy, compact, disabled, full, icon: ButtonIcon, iconAft
 }
 
 // 五个按钮排两行：读取三个一行、聊天两个一行。最窄 900 宽时一个按钮也有 95px，四个字放得下，省下的一行留给柱图
+/** 「自动补读新记录」那一行，抖音和别的平台共用 */
+function AutoRow({ disabled, on, onToggle, state }: { disabled: boolean; on: boolean; onToggle: () => void; state: string }) {
+  return (
+    <Pressable accessibilityRole="switch" disabled={disabled} accessibilityState={{ checked: on, disabled }} aria-checked={on} onPress={onToggle} style={(press) => [styles.auto, press.pressed && styles.pressed, pointer]}>
+      <Text style={[styles.strong, styles.flex]}>自动补读新记录</Text>
+      <Hand style={[styles.autoState, on && styles.autoStateOn]}>{state}</Hand>
+      <SketchSwitch on={on} />
+    </Pressable>
+  );
+}
+
 function ActionButton({ busy, compact, disabled, icon, label, onPress, seed }: { busy?: boolean; compact: boolean; disabled: boolean; icon: Icon; label: string; onPress: () => void; seed: string }) {
   return <SketchButton busy={busy} compact={compact} disabled={disabled} icon={icon} label={label} onPress={onPress} seed={seed} style={[styles.action, compact && styles.actionCompact]} />;
 }
@@ -994,7 +1004,6 @@ const NOTE_LOOK: Record<SetupTip["key"], { color: string; tilt: number }> = {
 };
 
 const NO_RECORDS: PlatformRecords = { watch_history: [], liked_videos: [], favorite_videos: [] };
-const COLLECT_ICONS = { play: Play, pause: Pause, login: QrCode };
 const RECORD_ICONS: Record<PersonalRecordType, Icon> = { watch_history: Eye, liked_videos: Heart, favorite_videos: BookmarkIcon };
 const READ_ICONS: Record<ReadActionIcon, Icon> = { play: Play, pause: Pause, refresh: RefreshCw, eye: Eye, message: MessageCircle };
 

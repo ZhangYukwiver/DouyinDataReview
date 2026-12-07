@@ -14,26 +14,21 @@ const SNAPSHOT_FILE = "snapshot.json";
 const SNAPSHOT_SCHEMA_VERSION = 1;
 const SNAPSHOT_SOURCES = ["likes", "favorites", "history", "manual"];
 
-const EXPORT_LIST_CONFIG = {
-  likes: {
-    label: "喜欢",
-    operationName: "visionProfileLikePhotoList",
-    dataKey: "visionProfileLikePhotoList",
-    referer: (uid) => `${KUAISHOU_ORIGIN}/profile/${uid}`,
-  },
-  favorites: {
-    label: "收藏",
-    operationName: "visionProfileCollectPhotoList",
-    dataKey: "visionProfileCollectPhotoList",
-    referer: (uid) => `${KUAISHOU_ORIGIN}/profile/${uid}`,
-  },
-  history: {
-    label: "观看历史",
-    operationName: "visionWatchHistory",
-    dataKey: "visionWatchHistory",
-    referer: () => `${KUAISHOU_ORIGIN}/`,
-  },
+// 快手网页版只有这两类。喜欢有不要签名的 GraphQL 可以直接请求；收藏只有带网页签名的接口，要登录后的页面自己去取。
+// 观看历史没有开放：接口 404，GraphQL 里也没有这个字段
+const RECORD_LISTS = {
+  likes: { label: "喜欢", path: "/rest/v/feed/liked", tab: /^(?:点赞|喜欢)/u },
+  favorites: { label: "收藏", path: "/rest/v/collect/list", tab: /^收藏/u },
 };
+const RECORD_KEYS = Object.keys(RECORD_LISTS);
+// 快手回这几个结果码就是登录没了
+const LOGIN_LOST_RESULTS = new Set([109, 100001, 401]);
+
+function recordRefusal(result) {
+  if (LOGIN_LOST_RESULTS.has(result)) return Object.assign(new KuaishouError("kuaishou_login_required", "快手登录已失效，请重新登录后再采集。"), { sessionExpired: true });
+  if (result === 2 || result === 429) return new KuaishouError("rate_limited", "快手限制了读取，请稍后再试。", 429);
+  return new KuaishouError("platform_rejected", "快手拒绝了本次读取，请在官方页面检查登录和验证状态。", 403);
+}
 
 const httpsUrl = (value) => (typeof value === "string" && /^https?:\/\//iu.test(value.trim())
   ? value.trim().replace(/^http:\/\//iu, "https://")
@@ -469,43 +464,14 @@ export async function readKuaishouProfile(api, options = {}, { signal } = {}) {
 }
 
 export function validateKuaishouExportLists(lists) {
-  const selected = lists === undefined ? ["likes", "favorites", "history"] : lists;
-  if (!Array.isArray(selected) || !selected.length || selected.some((key) => typeof key !== "string" || !Object.hasOwn(EXPORT_LIST_CONFIG, key))) {
-    throw new KuaishouError("invalid_request", "lists 应为包含 likes、favorites 或 history 的非空数组。", 400);
+  const selected = lists === undefined ? RECORD_KEYS : lists;
+  if (!Array.isArray(selected) || !selected.length || selected.some((key) => key !== "history" && !Object.hasOwn(RECORD_LISTS, key))) {
+    throw new KuaishouError("invalid_request", "lists 应为包含 likes 或 favorites 的非空数组。", 400);
   }
-  return [...new Set(selected)];
-}
-
-async function collectRecordList(api, key, uid, { maxPages, signal }) {
-  const config = EXPORT_LIST_CONFIG[key];
-  const seenCursors = new Set();
-  const videos = new Map();
-  let pcursor = "";
-  for (let page = 0; page < maxPages; page += 1) {
-    signal?.throwIfAborted();
-    if (seenCursors.has(pcursor)) break;
-    seenCursors.add(pcursor);
-    const variables = key === "history"
-      ? { pcursor, page: "history" }
-      : { userId: uid, pcursor, page: "profile" };
-    const data = await api.graphql(config.operationName, variables, {
-      referer: config.referer(uid),
-      signal,
-    });
-    const section = data?.[config.dataKey];
-    if (!section || !Array.isArray(section.feeds)) {
-      throw new KuaishouError("schema_changed", `快手${config.label}列表返回结构异常。`, 502);
-    }
-    for (const raw of section.feeds) {
-      const normalized = normalizeKuaishouVideo(raw);
-      if (normalized) videos.set(normalized.photo_id, normalized);
-    }
-    const nextCursor = typeof section.pcursor === "string" ? section.pcursor : "no_more";
-    if (!hasMoreCursor(nextCursor, section.feeds.length)) break;
-    pcursor = nextCursor;
-    await delay(250, undefined, { signal });
-  }
-  return [...videos.values()];
+  // 旧版页面还会带上观看历史：跳过它
+  const readable = [...new Set(selected)].filter((key) => key !== "history");
+  if (!readable.length) throw new KuaishouError("invalid_request", "快手网页版没有观看历史，请选择喜欢或收藏。", 400);
+  return readable;
 }
 
 function snapshotItemOf(video, sources = [], savedAt = null) {
@@ -539,6 +505,8 @@ export function normalizeKuaishouSnapshot(raw) {
       }
       : null,
     warnings: Array.isArray(raw.warnings) ? raw.warnings.filter((item) => typeof item === "string") : [],
+    // 这一类之前读到过底没有：读到过，增量读取碰到整页都见过的就可以停；没有就得从头翻到底，免得中间留缺口
+    complete: Object.fromEntries(RECORD_KEYS.map((key) => [key, raw.complete ? raw.complete[key] === true : items.some((item) => item.sources.includes(key))])),
     items,
   };
 }
@@ -569,6 +537,7 @@ export function mergeKuaishouSnapshot(existing, {
   replacedSources = [],
   manualItem = null,
   warnings = [],
+  complete = {},
 } = {}) {
   const byId = new Map();
   const replaced = new Set(replacedSources);
@@ -628,6 +597,7 @@ export function mergeKuaishouSnapshot(existing, {
     fetchedAt,
     account: account ?? existing?.account ?? null,
     warnings: Array.isArray(warnings) ? warnings : [],
+    complete: { ...existing?.complete, ...complete },
     items: [...byId.values()],
   };
   return { snapshot, savedManual };
@@ -698,35 +668,70 @@ async function searchKuaishouViaBrowser(api, { keyword, signal, launchBrowser = 
   }
 }
 
+const newListState = () => ({ videos: new Map(), seen: false, finished: false, pcursor: "", pages: 0, allKnown: false });
+
+// 一页读到的放进这一类；碰到整页都见过就记下可以停
+function takePage(state, feeds, pcursor, known) {
+  const videos = feeds.map(normalizeKuaishouVideo).filter(Boolean);
+  for (const video of videos) state.videos.set(video.photo_id, video);
+  state.seen = true;
+  state.pcursor = typeof pcursor === "string" ? pcursor : "no_more";
+  state.pages += 1;
+  state.allKnown = videos.length > 0 && videos.every((video) => known?.has(video.photo_id));
+}
+const reachedEnd = (state) => state.allKnown || !state.pcursor || state.pcursor === "no_more";
+
+/** 直接请求读喜欢，不开浏览器。第一页就读不到或是空的（没登录也可能是空的）就不算数，交给页面那条路去读 */
+async function collectKuaishouLikesViaApi(api, { maxPages, known, sink, onProgress, wait, signal }) {
+  const state = newListState();
+  const seenCursors = new Set();
+  sink.lists.likes = state;
+  while (state.pages < maxPages) {
+    signal?.throwIfAborted();
+    if (seenCursors.has(state.pcursor)) break;
+    seenCursors.add(state.pcursor);
+    const section = (await api.graphql("visionProfileLikePhotoList", { pcursor: state.pcursor, page: "profile" },
+      { referer: `${KUAISHOU_ORIGIN}/profile/${api.session.eid ?? api.session.uid}`, signal }))?.visionProfileLikePhotoList;
+    if (section?.result != null && Number(section.result) !== 1) throw recordRefusal(Number(section.result));
+    if (!Array.isArray(section?.feeds) || (!state.pages && !section.feeds.length)) {
+      throw new KuaishouError("schema_changed", "快手喜欢列表没有返回数据。", 502);
+    }
+    takePage(state, section.feeds, section.feeds.length ? section.pcursor : "no_more", known);
+    onProgress(`正在读取喜欢，已读 ${state.videos.size} 条`);
+    if (reachedEnd(state)) { state.finished = true; return; }
+    await wait(600);
+  }
+}
+
 /**
- * 通过无头浏览器会话采集快手个人主页的点赞（/rest/v/feed/liked）和收藏（/rest/v/collect/list）。
- * 快手网页版对上述接口启用了浏览器侧 __NS_hxfalcon 签名校验；采用官方页面原生加载并拦截 JSON 响应，
- * 无需逆向签名算法，且采集完成后立即关闭无头浏览器。
+ * 通过无头浏览器会话读个人主页的点赞和收藏：官方页面自己带签名去取，这里只拦截它的 JSON 响应，读完立即关掉浏览器。
+ * known 里是增量读取时已经有的作品编号，碰到整页都见过就停。读到的随时写进 sink，中途停下也拿得到已读的部分。
  */
 export async function collectKuaishouRecordsViaBrowser(api, {
-  lists = ["likes", "favorites"],
+  lists = RECORD_KEYS,
   eid = null,
-  maxPages = 20,
+  maxPages = 200,
+  known = {},
+  sink = {},
+  onProgress = () => {},
   signal,
   launchBrowser = launchKuaishouHeadlessBrowser,
+  // 等页面的时间按这个倍数算，测试里调小
+  pace = 1,
 } = {}) {
   signal?.throwIfAborted();
-  const wanted = lists.filter((key) => key === "likes" || key === "favorites");
-  if (!wanted.length) return { lists: {}, profile: null };
+  const wait = (ms) => delay(ms * pace, undefined, { signal });
+  const wanted = lists.filter((key) => Object.hasOwn(RECORD_LISTS, key));
+  sink.profile = null;
+  sink.lists = { ...sink.lists, ...Object.fromEntries(wanted.map((key) => [key, newListState()])) };
+  if (!wanted.length) return sink;
+  const profileSlug = eid || api.session.eid || api.session.uid;
+  if (!profileSlug) throw new KuaishouError("kuaishou_login_required", "未能识别当前快手账号主页 ID，请重新登录。");
 
   const browser = await launchBrowser();
   const close = () => browser.close().catch(() => {});
   signal?.addEventListener("abort", close, { once: true });
-
-  const collected = {
-    likes: new Map(),
-    favorites: new Map(),
-  };
-  const cursorState = {
-    likes: { seen: false, pcursor: "", pages: 0, lastAt: 0 },
-    favorites: { seen: false, pcursor: "", pages: 0, lastAt: 0 },
-  };
-  let discoveredProfile = null;
+  let refused;
 
   try {
     const context = await browser.newContext({
@@ -740,118 +745,107 @@ export async function collectKuaishouRecordsViaBrowser(api, {
     const page = await context.newPage();
 
     page.on("response", async (res) => {
-      const url = res.url();
-      if (url.includes("/rest/v/profile/get")) {
-        const json = await res.json().catch(() => null);
-        if (json && Number(json.result) === 1) {
-          discoveredProfile = {
-            eid: typeof json.eid === "string" && json.eid.trim() ? json.eid.trim() : null,
-            nickname: typeof json.userName === "string" && json.userName.trim() ? json.userName.trim().slice(0, 120) : null,
-            avatar: httpsUrl(json.headurl ?? json.avatar),
-          };
-        }
+      const url = new URL(res.url());
+      if (refused || url.origin !== KUAISHOU_ORIGIN) return;
+      const profileReply = url.pathname === "/rest/v/profile/get";
+      const key = wanted.find((item) => url.pathname === RECORD_LISTS[item].path);
+      if (!profileReply && !key) return;
+      if (res.status() >= 400) { refused = recordRefusal(res.status()); return; }
+      const json = await res.json().catch(() => null);
+      if (!json) return;
+      if (Number(json.result) !== 1) { refused = recordRefusal(Number(json.result)); return; }
+      if (profileReply) {
+        sink.profile = {
+          eid: typeof json.eid === "string" && json.eid.trim() ? json.eid.trim() : null,
+          nickname: typeof json.userName === "string" && json.userName.trim() ? json.userName.trim().slice(0, 120) : null,
+          avatar: httpsUrl(json.headurl ?? json.avatar),
+        };
         return;
       }
-      const key = url.includes("/rest/v/feed/liked")
-        ? "likes"
-        : url.includes("/rest/v/collect/list")
-          ? "favorites"
-          : null;
-      if (!key) return;
-      const json = await res.json().catch(() => null);
-      if (!json || Number(json.result) !== 1 || !Array.isArray(json.feeds)) return;
-      for (const raw of json.feeds) {
-        const normalized = normalizeKuaishouVideo(raw);
-        if (normalized) collected[key].set(normalized.photo_id, normalized);
-      }
-      const nextCursor = typeof json.pcursor === "string" ? json.pcursor : "no_more";
-      cursorState[key].seen = true;
-      cursorState[key].pcursor = nextCursor;
-      cursorState[key].pages += 1;
-      cursorState[key].lastAt = Date.now();
+      if (!Array.isArray(json.feeds)) return;
+      const state = sink.lists[key];
+      takePage(state, json.feeds, json.pcursor, known[key]);
+      onProgress(`正在读取${RECORD_LISTS[key].label}，已读 ${state.videos.size} 条`);
     });
 
-    const profileSlug = eid || api.session.eid || api.session.uid;
-    if (!profileSlug) {
-      throw new KuaishouError("kuaishou_login_required", "未能识别当前快手账号主页 ID，请重新登录。");
-    }
+    onProgress("正在打开快手个人主页…");
     await page.goto(`${KUAISHOU_ORIGIN}/profile/${profileSlug}`, {
       waitUntil: "domcontentloaded",
       timeout: 25_000,
     }).catch(() => {});
-    await delay(2_200, undefined, { signal });
-
-    const tabPattern = {
-      likes: /^(?:点赞|喜欢)/u,
-      favorites: /^收藏/u,
-    };
+    await wait(2_200);
 
     for (const key of wanted) {
       signal?.throwIfAborted();
-      const tab = page.locator(".tab-item, [class*='tab-item']").filter({ hasText: tabPattern[key] }).first();
-      const visible = await tab.isVisible().catch(() => false);
-      if (!visible) continue;
+      if (refused) break;
+      const state = sink.lists[key];
+      const tab = page.locator(".tab-item, [class*='tab-item']").filter({ hasText: RECORD_LISTS[key].tab }).first();
+      if (!await tab.isVisible().catch(() => false)) continue;
       await tab.click({ timeout: 5_000 }).catch(() => {});
 
-      const waitFirstUntil = Date.now() + 8_000;
-      while (!cursorState[key].seen && Date.now() < waitFirstUntil) {
+      const waitFirstUntil = Date.now() + 8_000 * pace;
+      while (!state.seen && !refused && Date.now() < waitFirstUntil) {
         signal?.throwIfAborted();
-        await delay(250, undefined, { signal });
+        await wait(250);
       }
-      if (!cursorState[key].seen) continue;
+      if (!state.seen) continue;
 
-      // 分页滚动加载，直到 pcursor === "no_more" 或达到 maxPages
-      while (
-        cursorState[key].pcursor
-        && cursorState[key].pcursor !== "no_more"
-        && cursorState[key].pages < maxPages
-      ) {
+      // 滚动翻页，直到没有更多、碰到整页都见过的，或者到页数上限
+      while (!refused && !reachedEnd(state) && state.pages < maxPages) {
         signal?.throwIfAborted();
-        const beforePages = cursorState[key].pages;
+        const beforePages = state.pages;
         await page.evaluate(() => {
           window.scrollTo(0, document.body.scrollHeight);
         }).catch(() => {});
-        const waitNextUntil = Date.now() + 3_500;
-        while (cursorState[key].pages === beforePages && Date.now() < waitNextUntil) {
+        const waitNextUntil = Date.now() + 3_500 * pace;
+        while (!refused && state.pages === beforePages && Date.now() < waitNextUntil) {
           signal?.throwIfAborted();
-          await delay(250, undefined, { signal });
+          await wait(250);
         }
-        if (cursorState[key].pages === beforePages) break;
-        await delay(300, undefined, { signal });
+        if (state.pages === beforePages) break;
+        await wait(300);
       }
+      state.finished = reachedEnd(state);
     }
 
-    return {
-      lists: Object.fromEntries(wanted.map((key) => [key, [...collected[key].values()]])),
-      seen: Object.fromEntries(wanted.map((key) => [key, cursorState[key].seen])),
-      profile: discoveredProfile,
-    };
+    if (refused) throw refused;
+    return sink;
+  } catch (error) {
+    // 停下时浏览器先被关掉，页面上的操作会报各种错：都算停下
+    signal?.throwIfAborted();
+    throw error;
   } finally {
     signal?.removeEventListener("abort", close);
     await close();
   }
 }
 
+/**
+ * 读喜欢和收藏并写进快照。incremental：只读新的，碰到整页都见过就停，不删旧的；完整读取读到底才整份替换（取消的要跟着消失）。
+ * 中途停下（signal）：已读到的照样并进快照，结果带 aborted。
+ */
 export async function exportKuaishouRecords(api, {
   dataDirectory,
   accountDirectory = null,
   accountId = "default",
   lists,
-  maxPages = 50,
+  maxPages = 200,
+  incremental = false,
   writeExportFile = true,
   writeSnapshot = true,
-  browserFallback = true,
+  onProgress = () => {},
   launchBrowser = undefined,
+  pace = 1,
   signal,
 } = {}) {
   const selected = validateKuaishouExportLists(lists);
-  const clampedPages = Math.min(200, Math.max(1, Number(maxPages) || 50));
+  const directory = resolveKuaishouDirectory(dataDirectory, accountDirectory);
+  const existing = await readKuaishouSnapshot(directory);
 
-  // 先尝试通过 visionOwnerInfo 补全真实 3x... eid、昵称与头像
+  // 先补全真实 3x... eid、昵称与头像；补不到也能接着读
   if (api.usesDefaultRequestFactory && (!api.session.eid || !api.session.nickname)) {
     try {
-      const ownerPayload = await api.graphql("visionOwnerInfo", {}, { signal });
-      const owner = ownerPayload?.visionOwnerInfo;
+      const owner = (await api.graphql("visionOwnerInfo", {}, { signal }))?.visionOwnerInfo;
       if (owner) {
         if (typeof owner.id === "string" && owner.id.trim()) api.session.eid = owner.id.trim();
         if (typeof owner.name === "string" && owner.name.trim()) api.session.nickname = owner.name.trim().slice(0, 120);
@@ -860,110 +854,105 @@ export async function exportKuaishouRecords(api, {
         }
         await api.persistSession?.().catch(() => {});
       }
-    } catch { /* ignore owner info failure; fallback below */ }
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (error.code !== "schema_changed") throw error;
+    }
   }
 
   const uid = api.session.eid || api.session.uid || api.cookie("userId");
-  if (!uid && selected.some((key) => key !== "history")) {
-    throw new KuaishouError("kuaishou_login_required", "缺少当前快手账号 userId，请重新登录后导出喜欢或收藏。");
+  if (!uid) throw new KuaishouError("kuaishou_login_required", "缺少当前快手账号 userId，请重新登录后采集喜欢或收藏。");
+
+  const knownOf = (key) => new Set((existing?.items ?? []).filter((item) => item.sources.includes(key)).map((item) => item.photo_id));
+  const sink = { lists: {}, profile: null };
+  const pages = Math.min(200, Math.max(1, Number(maxPages) || 200));
+  const known = incremental ? Object.fromEntries(selected.filter((key) => existing?.complete?.[key]).map((key) => [key, knownOf(key)])) : {};
+  let aborted = false;
+  let pageError = null;
+  try {
+    if (selected.includes("likes")) {
+      try {
+        await collectKuaishouLikesViaApi(api, { maxPages: pages, known: known.likes, sink, onProgress, wait: (ms) => delay(ms * pace, undefined, { signal }), signal });
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (error.code !== "schema_changed" && !(sink.lists.likes?.seen && error.code === "request_failed")) throw error;
+      }
+    }
+    const viaPage = selected.filter((key) => !sink.lists[key]?.seen);
+    if (viaPage.length) await collectKuaishouRecordsViaBrowser(api, {
+      lists: viaPage,
+      eid: uid,
+      maxPages: pages,
+      known,
+      sink,
+      onProgress,
+      signal,
+      pace,
+      ...(launchBrowser ? { launchBrowser } : {}),
+    });
+  } catch (error) {
+    const seen = selected.some((key) => sink.lists[key]?.seen);
+    // 喜欢已经直接读到了，收藏那边开不了浏览器之类的：喜欢照样存，收藏记成没读到；登录没了还是要说
+    if (!seen || (!signal?.aborted && !(sink.lists.likes?.finished && error?.code === "kuaishou_browser_unavailable"))) throw error;
+    aborted = Boolean(signal?.aborted);
+    if (!aborted) pageError = error instanceof KuaishouError ? error.message : "没有读到，请过一会儿再试";
+  }
+
+  for (const key of selected) sink.lists[key] ??= newListState();
+  const read = selected.filter((key) => sink.lists[key].seen);
+  if (!read.length) throw new KuaishouError("kuaishou_records_unavailable", "没有读到快手的喜欢和收藏：个人主页上没出现这两个页签，请过一会儿再试。", 502);
+  if (sink.profile) {
+    let dirty = false;
+    for (const field of ["eid", "nickname", "avatar"]) {
+      if (sink.profile[field] && !api.session[field]) { api.session[field] = sink.profile[field]; dirty = true; }
+    }
+    if (dirty) await api.persistSession?.().catch(() => {});
   }
 
   const exportedAt = new Date().toISOString();
+  const warnings = selected.flatMap((key) => {
+    const { label } = RECORD_LISTS[key];
+    if (!sink.lists[key].seen) return aborted ? [] : [`${label}没有读到：${(pageError ?? "请过一会儿再试").replace(/。$/u, "")}`];
+    return sink.lists[key].finished || aborted ? [] : [`${label}没有读到底，已有的记录都留着`];
+  });
   const output = {
     exported_at: exportedAt,
     account: {
       accountId,
-      user_id: api.session.uid ?? uid ?? null,
-      uid: api.session.uid ?? uid ?? null,
+      user_id: api.session.uid ?? uid,
+      uid: api.session.uid ?? uid,
       eid: api.session.eid ?? null,
       nickname: api.session.nickname ?? null,
       avatar: api.session.avatar ?? null,
     },
-    lists: {},
-    warnings: [],
+    lists: Object.fromEntries(selected.map((key) => {
+      const videos = [...sink.lists[key].videos.values()];
+      return [key, { count: videos.length, videos }];
+    })),
+    warnings,
   };
-
-  const succeededLists = [];
-  const failedForBrowser = [];
-  const warningByList = new Map();
-
-  for (const key of selected) {
-    signal?.throwIfAborted();
-    try {
-      const items = await collectRecordList(api, key, uid, { maxPages: clampedPages, signal });
-      output.lists[key] = { count: items.length, videos: items };
-      succeededLists.push(key);
-    } catch (error) {
-      if (signal?.aborted || error?.code === "kuaishou_login_required") throw error;
-      output.lists[key] = { count: 0, videos: [] };
-      if (key === "likes" || key === "favorites") {
-        failedForBrowser.push(key);
-      }
-      warningByList.set(key, `${EXPORT_LIST_CONFIG[key].label}读取失败：${error instanceof Error ? error.message : "接口暂不可用"}`);
-    }
-  }
-
-  // 快手网页端新版个人喜欢/收藏接口走 __NS_hxfalcon 签名；GraphQL 失败时自动通过无头浏览器采集
-  const canUseBrowser = browserFallback !== false && (typeof launchBrowser === "function" || api.usesDefaultRequestFactory);
-  if (failedForBrowser.length && canUseBrowser) {
-    try {
-      const browserData = await collectKuaishouRecordsViaBrowser(api, {
-        lists: failedForBrowser,
-        eid: api.session.eid || uid,
-        maxPages: Math.min(clampedPages, 30),
-        signal,
-        ...(typeof launchBrowser === "function" ? { launchBrowser } : {}),
-      });
-      if (browserData.profile) {
-        let dirty = false;
-        if (browserData.profile.eid && !api.session.eid) { api.session.eid = browserData.profile.eid; dirty = true; }
-        if (browserData.profile.nickname && !api.session.nickname) { api.session.nickname = browserData.profile.nickname; dirty = true; }
-        if (browserData.profile.avatar && !api.session.avatar) { api.session.avatar = browserData.profile.avatar; dirty = true; }
-        if (dirty) {
-          output.account.eid = api.session.eid ?? null;
-          output.account.nickname = api.session.nickname ?? null;
-          output.account.avatar = api.session.avatar ?? null;
-          await api.persistSession?.().catch(() => {});
-        }
-      }
-      for (const key of failedForBrowser) {
-        if (browserData.seen?.[key]) {
-          const videos = browserData.lists[key] ?? [];
-          output.lists[key] = { count: videos.length, videos };
-          succeededLists.push(key);
-          warningByList.delete(key);
-        }
-      }
-    } catch (error) {
-      if (signal?.aborted) throw error;
-      // 浏览器回退失败则保留原有警告信息
-    }
-  }
-
-  // 快手网页版未开放观看历史列表时，用温和提示替代 400/502 接口报错
-  if (warningByList.has("history") && canUseBrowser && succeededLists.length > 0) {
-    warningByList.set("history", "快手网页版暂未开放观看历史列表，本次已同步点赞与收藏。");
-  }
-  output.warnings = [...warningByList.values()];
-
-  const directory = resolveKuaishouDirectory(dataDirectory, accountDirectory);
-  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const added = Object.fromEntries(read.map((key) => {
+    const before = knownOf(key);
+    return [key, output.lists[key].videos.filter((video) => !before.has(video.photo_id)).length];
+  }));
 
   let snapshot = null;
   if (writeSnapshot) {
-    const existing = await readKuaishouSnapshot(directory);
     const merged = mergeKuaishouSnapshot(existing, {
       account: { accountId, uid: output.account.uid, nickname: output.account.nickname, avatar: output.account.avatar },
-      fetchedAt: exportedAt,
-      syncedLists: Object.fromEntries(succeededLists.map((key) => [key, output.lists[key]])),
-      replacedSources: succeededLists,
-      warnings: output.warnings,
+      fetchedAt: aborted ? existing?.fetchedAt ?? null : exportedAt,
+      syncedLists: Object.fromEntries(read.map((key) => [key, output.lists[key]])),
+      // 没读到底就不能当成全部：只并进去，不替换
+      replacedSources: incremental ? [] : read.filter((key) => sink.lists[key].finished),
+      warnings,
+      complete: Object.fromEntries(read.map((key) => [key, sink.lists[key].finished])),
     });
     snapshot = await saveKuaishouSnapshot(directory, merged.snapshot);
   }
 
   let file = null;
-  if (writeExportFile) {
+  if (writeExportFile && !aborted) {
+    await mkdir(directory, { recursive: true, mode: 0o700 });
     file = path.join(directory, `records-${randomUUID()}.json`);
     const temporary = `${file}.tmp`;
     try {
@@ -974,5 +963,5 @@ export async function exportKuaishouRecords(api, {
       await rm(temporary, { force: true });
     }
   }
-  return { file, snapshot, ...output };
+  return { file, snapshot, added, aborted, ...output };
 }

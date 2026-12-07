@@ -66,6 +66,7 @@ export function BrowserConnectionPanel({ visible, baseUrl, token, status, blocke
   const [connecting, setConnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [appImportFailed, setAppImportFailed] = useState(false);
+  const loggedIn = status?.browserSource?.credentials === "ready";
   const needsNewQr = credentialsExpired(visible, status) || appImportFailed;
   const [notice, setNotice] = useState<string | null>(null);
   const [qrcode, setQrcode] = useState<{ image: string; hint: string; verify: boolean } | null>(null);
@@ -246,7 +247,6 @@ export function BrowserConnectionPanel({ visible, baseUrl, token, status, blocke
   }
   // 首屏：二维码那块由版式画，没点之前蒙着遮罩（码其实已在后台备好），点了遮罩消失；改用浏览器导入时回到完整的选项
   if (compact && renderStart && !candidate && !showOther && inApp && (!busy || connecting)) {
-    const loggedIn = status?.browserSource?.credentials === "ready";
     const name = status?.account?.nickname ? `「${status.account.nickname}」` : "";
     return (
       <View style={[styles.panel, styles.panelCompact]} testID="browser-login-panel">
@@ -334,7 +334,7 @@ export function BrowserConnectionPanel({ visible, baseUrl, token, status, blocke
           <Text style={styles.detail}>调试权限覆盖整个浏览器；工作台仅访问自己创建的抖音页面和抖音 Cookie。导出后可关闭调试开关，无需安装扩展。</Text>
         </>}
         {compact && waitingForScan ? null : <View style={styles.actions}>
-          <Action label={busy ? "连接处理中…" : inApp ? (needsNewQr ? "重新扫码登录" : "扫码登录") : desktopSource ? "读取登录态" : "连接浏览器"} disabled={disabled || !source?.available} onPress={() => connect(inApp && needsNewQr)} testID="browser-login-connect" />
+          <Action label={busy ? "连接处理中…" : inApp ? (loggedIn || needsNewQr ? "重新扫码登录" : "扫码登录") : desktopSource ? "读取登录态" : "连接浏览器"} disabled={disabled || !source?.available} onPress={() => connect(inApp && (loggedIn || needsNewQr))} testID="browser-login-connect" />
           {compact && inApp ? null : <Action label="刷新检测" disabled={disabled} onPress={() => { void refresh(); }} testID="browser-login-refresh" />}
           {status?.browserSource?.connected ? <Action label="断开连接" disabled={disabled} onPress={() => disconnect()} testID="browser-login-disconnect" /> : null}
           {compact && sources.length > 1 ? <Action label={showOther ? "只用扫码" : "改用 Chrome / Edge / Comet"} disabled={disabled}

@@ -74,7 +74,7 @@ export function KuaishouWorkspace({
   const [notice, setNotice] = useState("");
   const [busyAction, setBusyAction] = useState<string | null>(null);
 
-  const [selectedLists, setSelectedLists] = useState<KuaishouRecordList[]>(["likes", "favorites", "history"]);
+  const [selectedLists, setSelectedLists] = useState<KuaishouRecordList[]>(["likes", "favorites"]);
   const [linkInput, setLinkInput] = useState("");
   const [downloadQuality, setDownloadQuality] = useState<KuaishouQualityOption>("auto");
   const [downloads, setDownloads] = useState<KuaishouDownloadJob[]>([]);
@@ -252,7 +252,7 @@ export function KuaishouWorkspace({
       <View style={kit.between}>
         <View style={{ gap: 4 }}>
           <Text accessibilityRole="header" style={styles.title}>快手</Text>
-          <Text style={kit.muted}>喜欢、收藏和观看历史按账号独立保存，可加入跨平台内容库和专题。</Text>
+          <Text style={kit.muted}>喜欢和收藏按账号独立保存，可加入跨平台内容库和专题。快手网页版没有观看历史。</Text>
         </View>
         <View style={kit.row}>
           {loggedIn && status?.avatar ? <Image source={{ uri: status.avatar }} style={styles.avatar} /> : null}
@@ -275,7 +275,7 @@ export function KuaishouWorkspace({
                 ].filter(Boolean).join(" · ")}
               </Text>
               <View style={styles.scopeChips}>
-                {(["likes", "favorites", "history"] as KuaishouRecordList[]).map((key) => {
+                {(["likes", "favorites"] as KuaishouRecordList[]).map((key) => {
                   const on = selectedLists.includes(key);
                   return (
                     <Pressable
@@ -367,7 +367,7 @@ export function KuaishouWorkspace({
           { value: "all", label: `全部（${counts.all}）` },
           { value: "likes", label: `喜欢（${counts.likes}）` },
           { value: "favorites", label: `收藏（${counts.favorites}）` },
-          { value: "history", label: `观看历史（${counts.history}）` },
+          ...(counts.history ? [{ value: "history" as const, label: `观看历史（${counts.history}）` }] : []),
           { value: "manual", label: `手动保存（${counts.manual}）` },
         ]}
       />

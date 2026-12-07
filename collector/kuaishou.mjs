@@ -13,6 +13,7 @@ import {
   loginKuaishouWithBrowser,
   readKuaishouStatus,
   resolveKuaishouDirectory,
+  saveKuaishouSession,
 } from "./kuaishouApi.mjs";
 import {
   exportKuaishouRecords,
@@ -30,6 +31,13 @@ import { KuaishouCreatorCenter } from "./kuaishouCreator.mjs";
 
 export { KuaishouError };
 
+/** 采完说一句：增量说新读到几条，完整说一共几条；没读全的另附提醒 */
+export function syncSummary({ added, lists, warnings }, full) {
+  const labels = { likes: "喜欢", favorites: "收藏" };
+  const counts = Object.keys(added).map((key) => `${labels[key]}${full ? ` ${lists[key].count}` : `新增 ${added[key]}`} 条`);
+  return [`${full ? "读完了" : "增量读完"}：${counts.join("、")}`, ...warnings].join("。");
+}
+
 export class KuaishouRuntime {
   constructor({
     dataDirectory,
@@ -40,6 +48,8 @@ export class KuaishouRuntime {
     signer = undefined,
     fetchImpl = fetch,
     socketFactory,
+    launchRecordsBrowser = undefined,
+    recordsPace = 1,
     saveDownloadCopy = (files) => saveVideoCopies(path.join(homedir(), "Downloads", "快手视频"), files),
   } = {}) {
     this.dataDirectory = dataDirectory;
@@ -55,6 +65,11 @@ export class KuaishouRuntime {
     this.loginJob = null;
     this.loginPromise = null;
     this.exportController = null;
+    this.launchRecordsBrowser = launchRecordsBrowser;
+    this.recordsPace = recordsPace;
+    this.syncJob = null;
+    this.syncPromise = null;
+    this.syncController = null;
     this.downloader = new KuaishouDownloader({
       dataDirectory,
       accountDirectory: this.accountDirectory,
@@ -72,7 +87,7 @@ export class KuaishouRuntime {
   }
 
   isBusy() {
-    return Boolean(this.loginController || this.exportController || this.downloader.hasActive());
+    return Boolean(this.loginController || this.exportController || this.syncJob?.state === "syncing" || this.downloader.hasActive());
   }
 
   async resolveSigner() {
@@ -113,6 +128,7 @@ export class KuaishouRuntime {
       account: { ...account, accountId: this.accountId },
       snapshot,
       job: this.loginJob ? { ...this.loginJob } : null,
+      syncJob: this.readSyncJob(),
       busy: this.isBusy(),
       downloads: this.downloader.list(),
     };
@@ -266,7 +282,7 @@ export class KuaishouRuntime {
 
   async syncRecords(options = {}, { signal } = {}) {
     if (this.exportController) {
-      throw new KuaishouError("kuaishou_busy", "正在同步快手记录，请稍候。");
+      throw new KuaishouError("kuaishou_busy", "正在采集快手记录，请稍候。", 409);
     }
     const controller = new AbortController();
     this.exportController = controller;
@@ -280,14 +296,65 @@ export class KuaishouRuntime {
         accountId: this.accountId,
         lists: options.lists,
         maxPages: options.maxPages,
+        incremental: options.full === false,
         writeExportFile: options.exportFile === true,
         writeSnapshot: true,
+        onProgress: options.onProgress,
+        launchBrowser: this.launchRecordsBrowser,
+        pace: this.recordsPace,
         signal: controller.signal,
       });
+    } catch (error) {
+      if (error?.sessionExpired) await this.markSessionExpired().catch(() => {});
+      throw error;
     } finally {
       signal?.removeEventListener("abort", abort);
       this.exportController = null;
     }
+  }
+
+  // 登录资料留着（主页编号等还要用），只记下它已经失效；重新扫码会写一份新的
+  async markSessionExpired() {
+    const session = await loadKuaishouSession(this.dataDirectory, { accountDirectory: this.accountDirectory });
+    await saveKuaishouSession(this.dataDirectory, { ...session, expiredAt: new Date().toISOString() }, { accountDirectory: this.accountDirectory });
+    await this.resetApi();
+  }
+
+  readSyncJob() {
+    return this.syncJob ? { ...this.syncJob } : null;
+  }
+
+  /** 后台采集：run 是真正去读的那一步（service 传进来，读完还要更新账号和内容库） */
+  startSyncJob(full, run) {
+    if (this.syncJob?.state === "syncing" || this.exportController) throw new KuaishouError("kuaishou_busy", "正在采集快手记录，请稍候。", 409);
+    const controller = new AbortController();
+    const job = {
+      id: randomUUID(), accountId: this.accountId, type: "sync", full, state: "syncing",
+      message: "正在打开快手…", error: null, startedAt: new Date().toISOString(), finishedAt: null,
+    };
+    this.syncJob = job;
+    this.syncController = controller;
+    this.syncPromise = (async () => {
+      try {
+        const result = await run({ signal: controller.signal, onProgress: (message) => { if (job.state === "syncing") job.message = message; } });
+        job.message = result.aborted ? "已停止，读到的已存好。" : syncSummary(result, full);
+        job.state = result.aborted ? "cancelled" : "done";
+      } catch (error) {
+        job.state = controller.signal.aborted ? "cancelled" : "failed";
+        job.error = controller.signal.aborted ? "kuaishou_sync_cancelled" : error?.code ?? "kuaishou_sync_failed";
+        job.message = controller.signal.aborted ? "已停止采集。" : error instanceof KuaishouError ? error.message : "快手采集中断，请稍后重试。";
+      } finally {
+        job.finishedAt = new Date().toISOString();
+      }
+    })();
+    return { ...job };
+  }
+
+  async cancelSync() {
+    if (this.syncJob?.state !== "syncing") return false;
+    this.syncController.abort();
+    await this.syncPromise;
+    return true;
   }
 
   async exportRecords(options = {}, { signal } = {}) {
@@ -350,7 +417,9 @@ export class KuaishouRuntime {
 
   async close() {
     this.loginController?.abort();
+    this.syncController?.abort();
     this.exportController?.abort();
+    await this.syncPromise;
     await this.liveRooms.closeAll().catch(() => {});
     await this.downloader.close().catch(() => {});
     await this.resetApi();
@@ -436,12 +505,18 @@ export function createKuaishou({
 
     async sync(accountId = "default", payload = {}, options = {}) {
       const { runtime, directory } = runtimeFor(accountId);
-      const result = await runtime.syncRecords(payload, options);
+      let result;
+      try {
+        result = await runtime.syncRecords(payload, options);
+      } catch (error) {
+        if (error?.sessionExpired) await onAccountIdentity({ accountId, loggedIn: false });
+        throw error;
+      }
       await onAccountIdentity({
         accountId,
         account: result.account,
         loggedIn: true,
-        lastSyncedAt: result.exported_at,
+        ...(result.aborted ? {} : { lastSyncedAt: result.exported_at }),
       });
       if (result.snapshot) {
         await onSnapshot({
@@ -453,6 +528,19 @@ export function createKuaishou({
         });
       }
       return result;
+    },
+
+    startSync(accountId = "default", { lists, full } = {}) {
+      return runtimeFor(accountId).runtime.startSyncJob(full !== false,
+        ({ signal, onProgress }) => this.sync(accountId, { lists, full, onProgress }, { signal }));
+    },
+
+    syncJob(accountId = "default") {
+      return runtimeFor(accountId).runtime.readSyncJob();
+    },
+
+    async cancelSync(accountId = "default") {
+      return runtimeFor(accountId).runtime.cancelSync();
     },
 
     async exportRecords(accountId = "default", payload = {}, options = {}) {

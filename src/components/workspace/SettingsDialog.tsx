@@ -4,7 +4,7 @@ import Svg, { Circle } from "react-native-svg";
 import { Check, Copy, Download, FolderOpen, Puzzle, RefreshCw, Trash2, X, type LucideIcon } from "lucide-react-native";
 
 import { canDragDesktopExtension, getDesktopOpenAtLogin, getDesktopQuitOnClose, getDesktopVideoDownloadDirectory, openDesktopVideoDownloadDirectory, setDesktopOpenAtLogin, setDesktopQuitOnClose, startDesktopExtensionDrag, type DesktopUpdateState } from "../../desktopRuntime";
-import { APP_STYLES, loadAppStyleFonts, loadFeedWords, saveFeedWords, STORY_STYLES, type AppStyle, type StoryStyle } from "../../services/appStyle";
+import { APP_PALETTES, APP_STYLES, loadAppStyleFonts, loadFeedWords, saveFeedWords, STORY_STYLES, type AppPalette, type AppStyle, type StoryStyle } from "../../services/appStyle";
 import { readFeedPreferences } from "../../services/feedPreferences";
 import { usageAutoSettings, type UsageAutoSettings } from "../../services/usageSessions";
 import { UsageSessionsPanel } from "./UsageSessionsPanel";
@@ -32,6 +32,9 @@ export interface SettingsDialogProps {
   section?: SettingsSection;
   appStyle: AppStyle;
   onChangeAppStyle: (style: AppStyle) => void;
+  /** 极简风格下的配色，默认抖音黑红 */
+  appPalette?: AppPalette;
+  onChangeAppPalette?: (palette: AppPalette) => void;
   /** 极简风格打开报告时借用的那套故事页 */
   storyStyle: StoryStyle;
   onChangeStoryStyle: (style: StoryStyle) => void;
@@ -266,7 +269,7 @@ function Platforms({ collector, collectorError, installBlocked, appStyle, onPlat
   </>;
 }
 
-function Appearance({ appStyle, contentWidth, onChangeAppStyle, onChangeStoryStyle, storyStyle }: SettingsDialogProps & { contentWidth: number }) {
+function Appearance({ appStyle, appPalette, contentWidth, onChangeAppPalette, onChangeAppStyle, onChangeStoryStyle, storyStyle }: SettingsDialogProps & { contentWidth: number }) {
   // 三项一行；面板窄到放不下时排成单列。宽度按量到的为准（海报的框线粗，估算会多出几像素把第三张挤下去）
   const [gridWidth, setGridWidth] = useState<number | null>(null);
   const width = gridWidth ?? contentWidth;
@@ -306,10 +309,38 @@ function Appearance({ appStyle, contentWidth, onChangeAppStyle, onChangeStorySty
           })}
         </View>
       </View>
+      {appStyle === "minimal" && onChangeAppPalette ? (
+        <View style={[styles.row, styles.rowStacked]}>
+          <RowCopy detail="顶栏、按钮、选中和图表都跟着换。" title="配色" />
+          <View accessibilityLabel="配色" accessibilityRole="radiogroup" style={styles.paletteRow} testID="app-palette">
+            {APP_PALETTES.map((item) => {
+              const on = item.key === appPalette;
+              return (
+                <Pressable
+                  accessibilityLabel={item.label}
+                  accessibilityRole="radio"
+                  accessibilityState={{ checked: on }}
+                  aria-checked={on}
+                  key={item.key}
+                  onPress={(event) => { if (!on) revealFrom(event, () => onChangeAppPalette(item.key)); }}
+                  {...spaceKey((event) => { if (!on) revealFrom(event, () => onChangeAppPalette(item.key)); })}
+                  style={(state) => [styles.paletteCard, on ? styles.styleCardOn : hovered(state) && styles.styleCardHover, pointer, ease("border-color", 140)]}
+                  testID={`app-palette-${item.key}`}
+                >
+                  <View style={[styles.paletteSwatch, { backgroundColor: item.swatch[0] }]}>
+                    <View style={[styles.paletteDot, { backgroundColor: item.swatch[1] }]} />
+                  </View>
+                  <Text numberOfLines={1} style={[styles.styleName, on && styles.styleNameOn]}>{item.label}</Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+      ) : null}
       {appStyle === "minimal" ? (
         <View style={styles.row}>
-          <RowCopy detail="极简没有单独的报告页，打开报告时用这一套。" title="打开报告用" />
-          <View accessibilityLabel="打开报告用" accessibilityRole="radiogroup" style={styles.segment} testID="story-style">
+          <RowCopy detail="极简模式下打开抖音单平台报告时使用的样式。" title="抖音单平台年度报告" />
+          <View accessibilityLabel="抖音单平台年度报告样式" accessibilityRole="radiogroup" style={styles.segment} testID="story-style">
             {STORY_STYLES.map((item) => {
               const on = item.key === storyStyle;
               return (
@@ -452,7 +483,7 @@ function Privacy({ collector, onTogglePrivacy, privacy }: SettingsDialogProps) {
       <View style={styles.row}>
         <RowCopy
           detail={writesError ?? (writes === null ? "先在「账号与采集」连上采集器，才能改这一项。"
-            : "打开后可以在工作台里点赞、收藏、关注和评论。这些别人都看得到，用的是你自己的抖音号，做得太多太快可能被抖音限制甚至封号，所以默认关着。回私信、分享给朋友和续火花不受这一项限制。")}
+            : "打开后可以在工作台里点赞、收藏、关注和评论。这些别人都看得到，用的是你自己的抖音号，做得太多太快可能被抖音限制甚至封号，所以默认关着。")}
           title="允许在抖音上操作"
         />
         <Toggle disabled={writes === null} label="允许在抖音上操作" onPress={toggleWrites} testID="settings-writes" value={writes === true} />
@@ -747,7 +778,7 @@ function Assistant({ appStyle, assistantInstalled, assistantFabShown, collector,
     <>
       <View style={styles.row}>
         <RowCopy
-          detail="在侧栏加一个能对话的 AI：它能查你的观看记录、私信和创作者数据，也能替你搜抖音、下载作品、整理文件夹、开始读取。发私信、点赞、评论这类别人看得到的事，每次都会先弹卡片问你。"
+          detail="在侧栏加一个能对话的 AI：它能查你的观看记录、私信和创作者数据，也能替你搜抖音、下载作品、整理文件夹、开始读取。点赞、评论这类别人看得到的事，每次都会先弹卡片问你。"
           title="AI 助手"
         />
         <Button appStyle={appStyle} kind={assistantInstalled ? "danger" : "primary"} label={assistantInstalled ? "移除" : "安装"} onPress={onToggleAssistant} testID="settings-assistant" />
@@ -822,7 +853,7 @@ function McpAccess({ appStyle, connection }: { appStyle: AppStyle; connection: {
   return (
     <View style={[styles.row, styles.rowStacked]} testID="settings-mcp">
       <RowCopy
-        detail="把命令贴进终端，Claude Code、Codex 这类工具就能用上和 AI 助手一样的功能，不用装 AI 助手。用的时候应用要开着；发私信、点赞这类别人看得到的事，同样先在应用里弹卡片问你。"
+        detail="把命令贴进终端，Claude Code、Codex 这类工具就能用上和 AI 助手一样的功能，不用装 AI 助手。用的时候应用要开着；点赞、评论这类别人看得到的事，同样先在应用里弹卡片问你。"
         title="接入你自己的 AI 客户端（MCP）"
       />
       {items.map(([key, label, text]) => (
@@ -1111,6 +1142,10 @@ const styles = StyleSheet.create({
   progressText: { fontFamily: font.sans, color: color.textMuted, fontSize: 12, fontVariant: ["tabular-nums"] },
   // 风格卡：选中的那张描边加粗一档（内边距少一档抵掉，卡片不跳）
   styleGrid: { flexDirection: "row", flexWrap: "wrap", gap: GRID_GAP },
+  paletteRow: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
+  paletteCard: { width: 104, alignItems: "center", gap: 6, padding: 8, paddingBottom: 10, borderWidth: 1, borderColor: color.border, borderRadius: radius.medium, backgroundColor: color.surface },
+  paletteSwatch: { width: "100%", height: 40, borderRadius: 8, alignItems: "flex-end", justifyContent: "flex-end", padding: 6, borderWidth: 1, borderColor: "rgba(0,0,0,0.06)" },
+  paletteDot: { width: 16, height: 16, borderRadius: 8 },
   styleCard: { gap: 6, padding: 8, paddingBottom: 10, borderWidth: 1, borderColor: color.border, borderRadius: radius.medium, backgroundColor: color.surface },
   styleCardHover: { borderColor: color.frame },
   styleCardOn: { padding: 7, paddingBottom: 9, borderWidth: 2, borderColor: color.accent },

@@ -192,6 +192,16 @@ export function readActions(input: ReadActionInput, state: Pick<SetupState, "vis
   ];
 }
 
+/** B 站、快手、小黑盒的两个读取按钮：和抖音同样的名字、图标和停法；没登录时也能点，点了去登录 */
+export function platformReadActions({ busy, full, stopping, disabled }: { busy: boolean; full: boolean; stopping: boolean; disabled: boolean }): ReadAction[] {
+  const incremental = busy && !full;
+  const complete = busy && full;
+  return [
+    { key: "incremental", label: incremental ? "停止读取" : "增量读取", icon: incremental ? "pause" : "play", disabled: disabled || complete || (incremental && stopping), busy: incremental && stopping, command: incremental ? "stop-sync" : "start-incremental" },
+    { key: "full", label: complete ? "停止读取" : "完整读取", icon: complete ? "pause" : "refresh", disabled: disabled || incremental || (complete && stopping), busy: complete && stopping, command: complete ? "stop-sync" : "start-full" },
+  ];
+}
+
 export interface ReadHandlers {
   onStartIncrementalSync: () => void;
   onStartFullSync: () => void;

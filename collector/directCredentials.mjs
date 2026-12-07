@@ -77,6 +77,7 @@ export function directSecurityHeaders(session, pathname, { signed = true, timest
   const point = createPublicKey(privateKey).export({ type: "spki", format: "der" }).subarray(-65);
   const hmac = security.clientCert.startsWith("pub.");
   const headers = { "bd-ticket-guard-ree-public-key": point.toString("base64"), "bd-ticket-guard-version": "2",
+    "bd-ticket-guard-iteration-version": "1",
     "bd-ticket-guard-web-version": security.tsSign.startsWith("ts.1") ? "1" : "2", "bd-ticket-guard-web-sign-type": hmac ? "1" : "0" };
   if (signed) {
     const content = Buffer.from(`ticket=${security.ticket}&path=${pathname}&timestamp=${timestamp}`);

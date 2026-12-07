@@ -281,6 +281,15 @@ export function syncKuaishou(
   });
 }
 
+export interface KuaishouSyncJob { id: string; state: "syncing" | "done" | "failed" | "cancelled"; full: boolean; message: string; error: string | null }
+/** 后台采集：发起后用 getKuaishouSyncJob 看进度。full 为 false 是增量，只读新的 */
+export const startKuaishouSync = (connection: ExploreConnection, accountId: string, lists: KuaishouRecordList[], full: boolean) =>
+  workspaceRequest<{ job: KuaishouSyncJob }>(connection, `${prefix}/sync`, { method: "POST", body: { accountId, lists, full, async: true } });
+export const getKuaishouSyncJob = (connection: ExploreConnection, accountId: string) =>
+  workspaceRequest<{ job: KuaishouSyncJob | null }>(connection, `${prefix}/sync?account=${encodeURIComponent(accountId)}`);
+export const cancelKuaishouSync = (connection: ExploreConnection, accountId: string) =>
+  workspaceRequest<{ ok: boolean }>(connection, `${prefix}/sync/cancel`, { method: "POST", body: { accountId } });
+
 export function exportKuaishou(
   connection: ExploreConnection,
   accountId?: string | null,

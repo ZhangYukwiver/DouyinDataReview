@@ -147,6 +147,45 @@ export function saveFeedWords(text: string, storage: StyleStorage | undefined = 
   save(FEED_WORDS_KEY, text, storage);
 }
 
+// 极简风格下的配色：默认抖音黑红；森林绿就是原来的极简
+export type AppPalette = "douyin" | "forest" | "mist" | "peach" | "night";
+export const DEFAULT_APP_PALETTE: AppPalette = "douyin";
+export const APP_PALETTES: ReadonlyArray<{ key: AppPalette; label: string; swatch: [string, string] }> = [
+  { key: "douyin", label: "抖音黑红", swatch: ["#161823", "#FE2C55"] },
+  { key: "forest", label: "森林绿", swatch: ["#F2F4F2", "#255A41"] },
+  { key: "mist", label: "雾蓝", swatch: ["#14213D", "#2F6BFF"] },
+  { key: "peach", label: "蜜桃奶油", swatch: ["#FFF7F2", "#FF6B4A"] },
+  { key: "night", label: "深色", swatch: ["#11141B", "#7B6CF6"] },
+];
+const PALETTE_KEY = "content-insights.palette";
+
+export function loadAppPalette(storage: StyleStorage | undefined = globalThis.localStorage): AppPalette {
+  return load(PALETTE_KEY, new Set(APP_PALETTES.map((item) => item.key)), DEFAULT_APP_PALETTE, storage);
+}
+
+export function saveAppPalette(palette: AppPalette, storage: StyleStorage | undefined = globalThis.localStorage): void {
+  save(PALETTE_KEY, palette, storage);
+}
+
+// 用户身份（第一次打开时选，可多选）：决定顶栏有没有「创作」、首页摆什么。没选过是 null，首页先问一次
+export type UserIdentity = "viewer" | "creator" | "multi";
+const IDENTITY_KEY = "content-insights.identity";
+const IDENTITIES: ReadonlySet<string> = new Set(["viewer", "creator", "multi"]);
+
+export function loadIdentity(storage: StyleStorage | undefined = globalThis.localStorage): UserIdentity[] | null {
+  try {
+    const saved = storage?.getItem(IDENTITY_KEY);
+    if (saved == null) return null;
+    return saved.split(",").filter((item): item is UserIdentity => IDENTITIES.has(item));
+  } catch {
+    return null;
+  }
+}
+
+export function saveIdentity(identity: readonly UserIdentity[], storage: StyleStorage | undefined = globalThis.localStorage): void {
+  save(IDENTITY_KEY, identity.join(","), storage);
+}
+
 /** 报告（故事页、分享图、纪念卡）实际用哪套：极简借用单独选的那套，其余风格就是自己。 */
 export function resolveStoryStyle(appStyle: AppStyle, storyStyle: StoryStyle): StoryStyle {
   return appStyle === "minimal" ? storyStyle : appStyle;
@@ -164,6 +203,10 @@ export function applyAppStyle(style: AppStyle, doc: StyleDocument | undefined = 
   if (!doc) return;
   doc.documentElement.dataset.style = style;
   loadAppStyleFonts(style, doc);
+}
+
+export function applyAppPalette(palette: AppPalette, doc: StyleDocument | undefined = globalThis.document as StyleDocument | undefined): void {
+  if (doc) doc.documentElement.dataset.palette = palette;
 }
 
 // 挑风格的面板一打开就先把各套字体表挂上：等点了再挂，字体表会在转场动画中途到，整页再重算一遍样式
@@ -206,4 +249,31 @@ export function buildStoryEntryUrl(
 // 海报风格没有入口卡：故事页自己就是封面，数字全从 localStorage 的快照里读。
 export function buildPosterStoryUrl(options: StoryEntryOptions = {}): string {
   return `${process.env.EXPO_BASE_URL ?? ""}/story/story-poster.html${options.motion === "full" ? "?motion=full" : ""}`;
+}
+
+export interface AllPageOptions {
+  /** 打开时工作台的隐私开关；之后的变化走 postMessage（all:privacy），不改地址 */
+  privacy?: boolean;
+  /** 回来时跳过开场 */
+  again?: boolean;
+  /** 页面自己也认 prefers-reduced-motion；这里只给强制关动效用 */
+  motion?: "reduce";
+}
+
+function allPageUrl(page: string, params: URLSearchParams, options: AllPageOptions): string {
+  if (options.privacy) params.set("privacy", "1");
+  if (options.again) params.set("again", "1");
+  if (options.motion === "reduce") params.set("motion", "reduce");
+  const query = params.toString();
+  return `${process.env.EXPO_BASE_URL ?? ""}/story/${page}${query ? `?${query}` : ""}`;
+}
+
+// 报告 › 多平台总览看板：多平台合计的一屏看板，嵌在报告页内容区（同源 iframe），数据从 localStorage 的 content-insights.all 读
+export function buildAllBoardUrl(options: AllPageOptions = {}): string {
+  return allPageUrl("story-all-board.html", new URLSearchParams({ embed: "1" }), options);
+}
+
+// 多平台年度报告：和内容年志一样全屏盖在工作台上
+export function buildAllCanvasUrl(options: AllPageOptions = {}): string {
+  return allPageUrl("story-all-canvas.html", new URLSearchParams(), options);
 }

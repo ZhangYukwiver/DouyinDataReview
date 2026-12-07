@@ -302,6 +302,7 @@ export async function startCollectorServer({
   usageBrowserDiscovery = discoverUsageBrowser,
   heyboxFetch,
   bilibiliContext,
+  bilibiliApi,
   bilibiliEnabled: allowBilibili = process.env.DY_BILIBILI_ENABLED !== "0",
   kuaishouOptions = {},
   kuaishouEnabled: allowKuaishou = process.env.DY_KUAISHOU_ENABLED !== "0",
@@ -427,7 +428,7 @@ export async function startCollectorServer({
     async prepare(id, load) {
       if (id === "bilibili") {
         const { createBilibiliRoutes } = await load("bilibiliRoutes");
-        return createBilibiliRoutes({ dataDirectory: bilibiliAccountRoot, accountRegistry: bilibiliAccounts, contentLibrary, enabled: true, openContext: bilibiliContext });
+        return createBilibiliRoutes({ dataDirectory: bilibiliAccountRoot, accountRegistry: bilibiliAccounts, contentLibrary, enabled: true, openContext: bilibiliContext, openApi: bilibiliApi });
       }
       if (id === "kuaishou") {
         const [{ createKuaishouRoutes }, { createKuaishouFeedRoutes }, library] = await Promise.all(
@@ -1073,7 +1074,12 @@ export async function startCollectorServer({
       return;
     }
 
-    const heyboxReply = await heybox?.handle({ method: request.method, pathname: url.pathname, loopback: isLoopbackAddress(request.socket.remoteAddress ?? "") });
+    let heyboxBody;
+    if (heybox && request.method === "POST" && ["/v1/heybox/login", "/v1/heybox/sync"].includes(url.pathname)) {
+      try { heyboxBody = await readJsonBody(request); }
+      catch { sendJson(response, 400, { error: "invalid_request", message: "请求格式无效。" }); return; }
+    }
+    const heyboxReply = await heybox?.handle({ method: request.method, pathname: url.pathname, body: heyboxBody, loopback: isLoopbackAddress(request.socket.remoteAddress ?? "") });
     if (heyboxReply) {
       sendJson(response, heyboxReply.status, heyboxReply.body);
       return;
@@ -1384,12 +1390,13 @@ export async function startCollectorServer({
                 const page = await connection.context.newPage();
                 browserLoginPage = page;
                 await page.bringToFront?.();
-                // 认出来时还是打开前那个登录会话，才是窗口里留下的号；扫码登录会换新会话，扫的是谁都照收
+                // 认出来时还是打开前那个登录会话，才是窗口里留下的号；扫码登录会换新会话，扫的是谁都照收。
+                // 如果留着的是别的号，或当前账号凭据已标成需要重连，都清掉分区重新出码，避免反复复用已失效的旧会话。
                 const session = async () => (await connection.context.cookies("https://www.douyin.com/")).find(cookie => cookie.name === "sessionid")?.value;
                 const leftover = source.inApp && !fresh ? await session() : undefined;
                 const identity = await browserIdentity(connection, page, { signal: loginController.signal, timeoutMs: BROWSER_LOGIN_TIMEOUT_MS });
                 loginController.signal.throwIfAborted();
-                if (leftover && leftover === await session() && identity.uid !== accounts.active().uid) { await connection.disconnect(); continue; }
+                if (leftover && leftover === await session() && (identity.uid !== accounts.active().uid || collector.externalSessionState === "reconnect_required")) { await connection.disconnect(); continue; }
                 page.conceal?.();
                 const id = randomUUID();
                 const timer = setTimeout(() => { void clearPendingBrowser(id); }, 2 * 60_000); timer.unref();
@@ -1526,6 +1533,10 @@ export async function startCollectorServer({
         const body = await readJsonBody(request);
         if (rejectWhileSwitching(response)) return;
         const operation = url.pathname.split("/").at(-1);
+        if (operation === "interact" && body?.action === "share") {
+          sendJson(response, 403, { error: "chat_send_disabled", message: "私信分享功能已关闭。" });
+          return;
+        }
         if ((operation === "interact" || operation === "react") && PUBLIC_ACTIONS.has(body?.action) && !writesEnabled) {
           sendJson(response, 403, { error: "writes_disabled", message: WRITES_DISABLED_MESSAGE });
           return;
@@ -1942,45 +1953,7 @@ export async function startCollectorServer({
       const started = collector.startChatObservation();
       sendJson(response, started ? 202 : 200, { started, status: collector.getStatus() });
     } else if (request.method === "POST" && url.pathname === "/v1/chat/send") {
-      const initialTarget = collector;
-      try {
-        // 16000 characters of worst-case JSON escaping fit well inside this.
-        const body = await readJsonBody(request, 128 * 1024);
-        if (!body || typeof body !== "object" || Array.isArray(body)) {
-          sendJson(response, 400, { error: "invalid_request", message: "发送请求无效，请重试。" });
-          return;
-        }
-        const queryAccount = url.searchParams.get("account")?.trim() || null;
-        const hasBodyAccount = body.accountId !== undefined && body.accountId !== null;
-        if (hasBodyAccount && (typeof body.accountId !== "string" || !body.accountId.trim())) {
-          sendJson(response, 400, { error: "invalid_request", message: "发送请求无效，请重试。" });
-          return;
-        }
-        const bodyAccount = hasBodyAccount ? body.accountId.trim() : null;
-        if (queryAccount && bodyAccount && queryAccount !== bodyAccount) {
-          sendJson(response, 400, { error: "invalid_request", message: "发送请求无效，请重试。" });
-          return;
-        }
-        const expectedAccount = bodyAccount ?? queryAccount;
-        if (rejectWhileSwitching(response)) return;
-        const target = collector;
-        const activeId = accounts.activeId;
-        const targetAccountId = target.getStatus?.().account?.id ?? activeId;
-        if ((expectedAccount && (expectedAccount !== activeId || expectedAccount !== targetAccountId))
-          || target !== initialTarget
-          || targetAccountId !== activeId) {
-          sendJson(response, 409, { error: "account_changed", message: "采集器已经换到另一个账号了，这条消息没有发出去。界面已换成那个账号，看一眼再决定要不要发。" });
-          return;
-        }
-        sendJson(response, 200, await target.sendChatMessage(body));
-      } catch (error) {
-        const known = error instanceof ChatSendError || error instanceof DirectHistoryError;
-        const malformed = error instanceof SyntaxError || error?.message === "body_too_large";
-        sendJson(response, known ? error.status || 409 : malformed ? 400 : 500, {
-          error: known ? error.code : malformed ? "invalid_request" : "chat_send_failed",
-          message: known ? error.message : malformed ? "发送请求无效，请重试。" : "消息没发出去，请稍后再试。",
-        });
-      }
+      sendJson(response, 403, { error: "chat_send_disabled", message: "私信发送功能已关闭。" });
     } else if (request.method === "POST" && (url.pathname === "/v1/chat/voice/transcribe" || url.pathname === "/v1/chat/voice/audio")) {
       if (rejectStaleAccount(response, url)) return;
       const audio = url.pathname.endsWith("/audio");

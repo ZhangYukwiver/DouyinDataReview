@@ -81,7 +81,7 @@ function callbackRecords(snapshot) {
   };
 }
 
-export function createBilibiliRoutes({ dataDirectory, accountRegistry = null, contentLibrary = null, enabled = false, openContext = undefined } = {}) {
+export function createBilibiliRoutes({ dataDirectory, accountRegistry = null, contentLibrary = null, enabled = false, openContext = undefined, openApi = undefined } = {}) {
   if (!dataDirectory) throw new TypeError("dataDirectory is required");
 
   const resolveDirectory = accountId => directoryOf(dataDirectory, accountRegistry, accountId);
@@ -142,6 +142,7 @@ export function createBilibiliRoutes({ dataDirectory, accountRegistry = null, co
     dataDirectory,
     resolveAccountDirectory: resolveDirectory,
     ...(openContext ? { openContext } : {}),
+    ...(openApi ? { openApi } : {}),
     onAccountIdentity: updateIdentity,
     onSnapshot: updateLibrary,
   };
@@ -296,7 +297,7 @@ export function createBilibiliRoutes({ dataDirectory, accountRegistry = null, co
         }
         return { status: 202, body: { job: service.startLogin(accountId, { expectedMid, interactive }) } };
       }
-      if (method === "POST" && route === "/sync") return { status: 202, body: { job: service.startSync(accountId, { lists: body?.lists, expectedMid }) } };
+      if (method === "POST" && route === "/sync") return { status: 202, body: { job: service.startSync(accountId, { lists: body?.lists, expectedMid, full: body?.full !== false }) } };
       if (method === "POST" && route === "/cancel") return { status: 200, body: { ok: service.cancel(body?.jobId, accountId) } };
       if (method === "POST" && route === "/logout") return { status: 200, body: await service.logout(accountId) };
       if (method === "GET" && route === "/folders") {

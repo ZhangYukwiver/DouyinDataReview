@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { fakeProfileBrowser } from "./fixtures/kuaishouProfileBrowser.mjs";
 import { startCollectorServer } from "./server.mjs";
 import { installedPlatformPacks } from "./fixtures/installedPlatformPacks.mjs";
 
@@ -51,10 +52,7 @@ describe("collector server Kuaishou multi-platform integration", () => {
             else if (operationName === "visionSearchPhoto") body = { data: { visionSearchPhoto: { pcursor: "no_more", searchSessionId: "s1", feeds: [sampleFeed] } } };
             else if (operationName === "visionVideoDetail") {
               body = { data: { visionVideoDetail: variables.photoId === "3xvid88" ? manualFeed : sampleFeed } };
-            } else if (operationName === "visionProfileLikePhotoList") body = { data: { visionProfileLikePhotoList: { pcursor: "no_more", feeds: [sampleFeed] } } };
-            else if (operationName === "visionProfileCollectPhotoList") body = { data: { visionProfileCollectPhotoList: { pcursor: "no_more", feeds: [sampleFeed] } } };
-            else if (operationName === "visionWatchHistory") body = { data: { visionWatchHistory: { pcursor: "no_more", feeds: [sampleFeed] } } };
-            else if (operationName === "visionProfilePhotoList") body = { data: { visionProfilePhotoList: { pcursor: "no_more", feeds: [sampleFeed] } } };
+            } else if (operationName === "visionProfilePhotoList") body = { data: { visionProfilePhotoList: { pcursor: "no_more", feeds: [sampleFeed] } } };
           } else if (url === "https://www.kuaishou.com/rest/v/photo/comment/list") {
             body = { result: 1, pcursorV2: "no_more", rootCommentsV2: [{ comment_id: 1, author_name: "粉丝", content: "赞" }] };
           } else if (url.startsWith("https://live.kuaishou.com/live_api/liveroom/livedetail")) {
@@ -79,6 +77,8 @@ describe("collector server Kuaishou multi-platform integration", () => {
       }),
     };
 
+    let profileBrowser = fakeProfileBrowser({ likes: [{ result: 1, pcursor: "no_more", feeds: [sampleFeed] }], favorites: [{ result: 1, pcursor: "no_more", feeds: [] }] });
+
     const server = await startCollectorServer({
       port: 0,
       dataDirectory,
@@ -89,6 +89,8 @@ describe("collector server Kuaishou multi-platform integration", () => {
         requestFactory: mockRequestFactory,
         fetchImpl: async () => new Response(Buffer.from("fake-mp4-bytes"), { status: 200, headers: { "content-type": "video/mp4", "content-length": "14" } }),
         saveDownloadCopy: null,
+        launchRecordsBrowser: () => profileBrowser.launchBrowser(),
+        recordsPace: 0.02,
         socketFactory: () => {
           const sock = new StubSocket();
           setTimeout(() => sock.emit("open"), 5);
@@ -147,6 +149,30 @@ describe("collector server Kuaishou multi-platform integration", () => {
     })).json();
     expect(syncRes.lists.likes.count).toBe(1);
     expect(syncRes.snapshot.items).toHaveLength(1);
+
+    // 后台增量采集：发起 → 看进度 → 说新增几条
+    const readJob = async () => (await (await fetch(`${server.baseUrl}/v1/kuaishou/sync?account=default`, { headers: auth })).json()).job;
+    const background = async (body) => {
+      const started = await fetch(`${server.baseUrl}/v1/kuaishou/sync`, { method: "POST", headers: auth, body: JSON.stringify({ accountId: "default", async: true, ...body }) });
+      expect(started.status).toBe(202);
+      expect((await started.json()).job).toMatchObject({ state: "syncing", full: body.full !== false });
+      let job = await readJob();
+      while (job.state === "syncing") { await new Promise((resolve) => setTimeout(resolve, 100)); job = await readJob(); }
+      return job;
+    };
+    const directoryNow = async () => (await (await fetch(`${server.baseUrl}/v1/platform-accounts/kuaishou`, { headers: auth })).json()).accounts[0];
+    profileBrowser = fakeProfileBrowser({ likes: [{ result: 1, pcursor: "no_more", feeds: [sampleFeed] }] });
+    expect(await background({ lists: ["likes"], full: false })).toMatchObject({ state: "done", message: "增量读完：喜欢新增 0 条" });
+    // 停下
+    profileBrowser = fakeProfileBrowser({ likes: [{ result: 1, pcursor: "p2", feeds: [sampleFeed] }] }, { onPage: () => { void fetch(`${server.baseUrl}/v1/kuaishou/sync/cancel`, { method: "POST", headers: auth, body: JSON.stringify({ accountId: "default" }) }); } });
+    expect(await background({ lists: ["likes"], full: true })).toMatchObject({ state: "cancelled" });
+    // 登录被快手作废：说清楚，账号状态跟着变成没登录；重新导入就恢复
+    profileBrowser = fakeProfileBrowser({}, { profile: { result: 109 } });
+    expect(await background({ lists: ["likes"] })).toMatchObject({ state: "failed", error: "kuaishou_login_required", message: "快手登录已失效，请重新登录后再采集。" });
+    expect((await directoryNow()).loggedIn).toBe(false);
+    expect((await (await fetch(`${server.baseUrl}/v1/kuaishou?account=default`, { headers: auth })).json()).loggedIn).toBe(false);
+    await fetch(`${server.baseUrl}/v1/kuaishou/session`, { method: "POST", headers: auth, body: JSON.stringify({ accountId: "default", cookie: "userId=3xself; kuaishou.server.web_st=st1; kuaishou.web.cp.api_ph=cp1" }) });
+    expect((await directoryNow()).loggedIn).toBe(true);
 
     const saveRes = await (await fetch(`${server.baseUrl}/v1/kuaishou/save`, {
       method: "POST", headers: auth, body: JSON.stringify({ accountId: "default", url: "3xvid88" }),

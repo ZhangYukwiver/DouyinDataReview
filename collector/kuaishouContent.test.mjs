@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { KuaishouError } from "./kuaishouApi.mjs";
+import { fakeProfileBrowser } from "./fixtures/kuaishouProfileBrowser.mjs";
 import {
   exportKuaishouRecords,
   extractKuaishouMedia,
@@ -164,41 +165,110 @@ describe("kuaishouContent", () => {
     const subComments = await readKuaishouComments(api, { url: "3xphoto001", rootCommentId: "100" });
     expect(subComments.comments[0]?.content).toBe("REST V2 回复");
   });
+});
 
-  it("exports likes, favorites, and history with cursor deduplication and partial fault tolerance", async () => {
+const feedOf = (id) => ({ ...SAMPLE_FEED, photo: { ...SAMPLE_FEED.photo, id, caption: id } });
+const pageOf = (ids, pcursor = "no_more") => ({ result: 1, pcursor, feeds: ids.map(feedOf) });
+const fakeApi = (likes) => {
+  const pages = likes ? [...likes] : null;
+  return {
+    session: { uid: "100", eid: "3xme", nickname: "小明", userAgent: "UA", cookies: [] }, cookie: () => "100",
+    graphql: async (operation) => {
+      if (operation !== "visionProfileLikePhotoList" || !pages) throw new KuaishouError("schema_changed", "列表不可用", 502);
+      const page = pages.shift();
+      if (page instanceof Error) throw page;
+      return { visionProfileLikePhotoList: page };
+    },
+  };
+};
+const idsOf = (snapshot, source) => snapshot.items.filter((item) => item.sources.includes(source)).map((item) => item.photo_id).sort();
+
+describe("exportKuaishouRecords", () => {
+  it("完整读取翻到底后整份替换，取消的会消失；老页面多带的观看历史跳过", async () => {
     const dir = await makeTempDir();
-    const api = {
-      session: { uid: "3xme", nickname: "小明" },
-      cookie: () => "3xme",
-      graphql: async (op, vars) => {
-        if (op === "visionProfileLikePhotoList") {
-          if (vars.pcursor === "") {
-            return { visionProfileLikePhotoList: { pcursor: "p2", feeds: [SAMPLE_FEED] } };
-          }
-          return {
-            visionProfileLikePhotoList: {
-              pcursor: "no_more",
-              feeds: [{ ...SAMPLE_FEED, photo: { ...SAMPLE_FEED.photo, id: "3xphoto002", caption: "第二条" } }],
-            },
-          };
-        }
-        if (op === "visionProfileCollectPhotoList") {
-          return { visionProfileCollectPhotoList: { pcursor: "no_more", feeds: [] } };
-        }
-        if (op === "visionWatchHistory") {
-          throw new KuaishouError("schema_changed", "历史接口暂不可用", 502);
-        }
-        throw new Error(`unexpected ${op}`);
-      },
-    };
+    const run = (replies) => exportKuaishouRecords(fakeApi(), { dataDirectory: dir, pace: 0.02, lists: ["likes", "favorites", "history"], ...fakeProfileBrowser(replies) });
+    const first = await run({ likes: [pageOf(["a", "b"], "p2"), pageOf(["c"])], favorites: [pageOf(["b"])] });
+    expect(first.warnings).toEqual([]);
+    expect(first.added).toEqual({ likes: 3, favorites: 1 });
+    expect(JSON.parse(await readFile(first.file, "utf8")).lists.likes.videos.map((video) => video.photo_id)).toEqual(["a", "b", "c"]);
+    const second = await run({ likes: [pageOf(["b", "d"])], favorites: [pageOf([])] });
+    expect(idsOf(second.snapshot, "likes")).toEqual(["b", "d"]);
+    expect(idsOf(second.snapshot, "favorites")).toEqual([]);
+    expect(second.snapshot.complete).toEqual({ likes: true, favorites: true });
+    await expect(exportKuaishouRecords(fakeApi(), { dataDirectory: dir, pace: 0.02, lists: ["history"] })).rejects.toMatchObject({ code: "invalid_request" });
+  });
 
-    const exported = await exportKuaishouRecords(api, { dataDirectory: dir, lists: ["likes", "favorites", "history"] });
-    expect(exported.lists.likes?.count).toBe(2);
-    expect(exported.lists.favorites?.count).toBe(0);
-    expect(exported.lists.history?.count).toBe(0);
-    expect(exported.warnings).toHaveLength(1);
+  it("增量碰到整页都见过就停，只并不删；没读到过底的要翻到底", async () => {
+    const dir = await makeTempDir();
+    const run = (replies, options) => exportKuaishouRecords(fakeApi(), { dataDirectory: dir, pace: 0.02, lists: ["likes"], writeExportFile: false, ...options, ...fakeProfileBrowser(replies) });
+    await run({ likes: [pageOf(["b", "a"])] });
+    const pages = [pageOf(["c", "b"], "p2"), pageOf(["b", "a"], "p3"), pageOf(["old"])];
+    const next = await run({ likes: pages }, { incremental: true });
+    expect(idsOf(next.snapshot, "likes")).toEqual(["a", "b", "c"]);
+    expect(next.added).toEqual({ likes: 1 });
+    // 没翻到底（后面没有回复了）：不替换，也不算读到过底，下次增量就不能提前停
+    const broken = await run({ likes: [pageOf(["z"], "p2")] });
+    expect(idsOf(broken.snapshot, "likes")).toEqual(["a", "b", "c", "z"]);
+    expect(broken.warnings[0]).toContain("没有读到底");
+    const again = await run({ likes: pages }, { incremental: true });
+    expect(idsOf(again.snapshot, "likes")).toContain("old");
+  });
 
-    const onDisk = JSON.parse(await readFile(exported.file, "utf8"));
-    expect(onDisk.lists.likes.videos.map((v) => v.photo_id)).toEqual(["3xphoto001", "3xphoto002"]);
+  it("登录失效说清楚要重新登录，不再报成采到 0 条", async () => {
+    const dir = await makeTempDir();
+    const expired = fakeProfileBrowser({ favorites: [] }, { profile: { result: 109 } });
+    await expect(exportKuaishouRecords(fakeApi(), { dataDirectory: dir, pace: 0.02, ...expired })).rejects.toMatchObject({ code: "kuaishou_login_required", sessionExpired: true });
+    expect(expired.state.closed).toBe(1);
+    await expect(exportKuaishouRecords(fakeApi(), { dataDirectory: dir, pace: 0.02, ...fakeProfileBrowser({}) })).rejects.toMatchObject({ code: "kuaishou_records_unavailable" });
+    await expect(exportKuaishouRecords(fakeApi(), { dataDirectory: dir, pace: 0.02, launchBrowser: async () => { throw new KuaishouError("kuaishou_browser_unavailable", "没有 Chrome", 503); } })).rejects.toMatchObject({ code: "kuaishou_browser_unavailable" });
+  });
+
+  it("中途停下：读到的并进快照，旧的不动", async () => {
+    const dir = await makeTempDir();
+    const controller = new AbortController();
+    await exportKuaishouRecords(fakeApi(), { dataDirectory: dir, pace: 0.02, lists: ["likes"], writeExportFile: false, ...fakeProfileBrowser({ likes: [pageOf(["a"])] }) });
+    const stopped = await exportKuaishouRecords(fakeApi(), { dataDirectory: dir, pace: 0.02, lists: ["likes"], signal: controller.signal,
+      ...fakeProfileBrowser({ likes: [pageOf(["new"], "p2"), pageOf(["later"])] }, { onPage: () => controller.abort() }) });
+    expect(stopped).toMatchObject({ aborted: true, file: null });
+    expect(idsOf(stopped.snapshot, "likes")).toEqual(["a", "new"]);
+    expect(stopped.snapshot.complete.likes).toBe(false);
+  });
+
+  it("喜欢直接请求接口：只要喜欢就不开浏览器，碰到见过的整页就停", async () => {
+    const dir = await makeTempDir();
+    const noBrowser = { launchBrowser: async () => { throw new Error("不该开浏览器"); } };
+    const run = (likes, options) => exportKuaishouRecords(fakeApi(likes), { dataDirectory: dir, pace: 0.02, lists: ["likes"], writeExportFile: false, ...noBrowser, ...options });
+    const full = await run([pageOf(["a", "b"], "p2"), pageOf(["c"])]);
+    expect(idsOf(full.snapshot, "likes")).toEqual(["a", "b", "c"]);
+    const next = await run([pageOf(["new", "a"], "p2"), pageOf(["b", "c"], "p3"), new Error("不该读到这页")], { incremental: true });
+    expect(next.added).toEqual({ likes: 1 });
+    expect(next.warnings).toEqual([]);
+    // 第二页断了：读到的并进去，不当成全部
+    const broken = await run([pageOf(["z"], "p2"), new KuaishouError("request_failed", "断了")]);
+    expect(idsOf(broken.snapshot, "likes")).toEqual(["a", "b", "c", "new", "z"]);
+    expect(broken.warnings[0]).toContain("没有读到底");
+  });
+
+  it("接口第一页读不到或是空的，喜欢退回页面去读", async () => {
+    for (const likes of [[{}], [pageOf([])]]) {
+      const dir = await makeTempDir();
+      const result = await exportKuaishouRecords(fakeApi(likes), { dataDirectory: dir, pace: 0.02, lists: ["likes"], writeExportFile: false, ...fakeProfileBrowser({ likes: [pageOf(["a"])] }) });
+      expect(idsOf(result.snapshot, "likes")).toEqual(["a"]);
+    }
+  });
+
+  it("遇到限流、验证或登录失效就停止，不启动页面采集", async () => {
+    const dir = await makeTempDir();
+    for (const [reply, code] of [[{ result: 2 }, "rate_limited"], [{ result: 109 }, "kuaishou_login_required"], [new KuaishouError("verification_required", "需要验证"), "verification_required"]]) {
+      await expect(exportKuaishouRecords(fakeApi([reply]), { dataDirectory: dir, launchBrowser: () => { throw new Error("意外的页面请求"); } })).rejects.toMatchObject({ code });
+    }
+  });
+
+  it("喜欢读到了、收藏开不了浏览器：喜欢照样存，收藏说明原因", async () => {
+    const dir = await makeTempDir();
+    const result = await exportKuaishouRecords(fakeApi([pageOf(["a"])]), { dataDirectory: dir, pace: 0.02, writeExportFile: false,
+      launchBrowser: async () => { throw new KuaishouError("kuaishou_browser_unavailable", "没有 Chrome。", 503); } });
+    expect(idsOf(result.snapshot, "likes")).toEqual(["a"]);
+    expect(result.warnings).toEqual(["收藏没有读到：没有 Chrome"]);
   });
 });
