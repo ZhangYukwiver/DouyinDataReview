@@ -1,5 +1,6 @@
 import { constants, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { copyFile, rm } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { copyFile, link, rename, rm } from "node:fs/promises";
 import path from "node:path";
 
 // 页面通过 <a download> 保存视频、音频和 ZIP，由外壳存进下载目录。
@@ -53,4 +54,28 @@ export async function saveVideoCopy(directory, source, fileName, saving = new Se
       saving.delete(target);
     }
   }
+}
+
+export async function saveClientBundle(directory, source, fileName, signal, saving = new Set()) {
+  mkdirSync(directory, { recursive: true });
+  const partial = path.join(directory, `.ddrpack-${randomUUID()}.tmp`);
+  try {
+    await copyFile(source, partial, constants.COPYFILE_EXCL);
+    for (;;) {
+      signal.throwIfAborted();
+      const target = uniqueSavePath(directory, fileName, saving);
+      saving.add(target);
+      try {
+        await link(partial, target);
+        return target;
+      } catch (error) {
+        if (error.code === "EEXIST") continue;
+        if (!["EPERM", "ENOTSUP", "ENOSYS", "EXDEV"].includes(error.code)) throw error;
+        signal.throwIfAborted();
+        if (lstatSync(target, { throwIfNoEntry: false })) continue;
+        await rename(partial, target);
+        return target;
+      } finally { saving.delete(target); }
+    }
+  } finally { await rm(partial, { force: true }); }
 }

@@ -96,7 +96,7 @@
       "desktop/**/*",
       "docs/downloadSources.mjs",
       "collector/**/*",
-      "!collector/{bilibili,kuaishou,xiaohongshu,heybox}*.mjs",
+      "!collector/{bilibili,kuaishou,heybox}*.mjs",
       "build/platform-packs.json",
       "dist/**/*",
       "build/icon.png",

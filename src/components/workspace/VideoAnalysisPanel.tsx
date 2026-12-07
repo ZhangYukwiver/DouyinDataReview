@@ -3,15 +3,18 @@ import { Modal } from "react-native";
 import { Clipboard, Download, Square, X } from "lucide-react-native";
 import { isLocalAiRuntime, loadAssistantConfig, loadVideoModelConfig, resolveVideoModel, type AssistantConfig, type VideoModelConfig } from "../../services/assistant";
 import { RUNTIME_LABELS } from "./AiRuntimeField";
+import { CollectionSummaryReader, type CollectionSummarySource } from "./CollectionSummaryReader";
 import { Markdown } from "./markdownView";
 import type { ExploreConnection } from "../../services/explorer";
 import {
-  cancelVideoAnalysis, getVideoAnalysis, startVideoAnalysis, videoAnalysisBatch,
+  cancelVideoAnalysis, downloadAnalysisFile, exportVideoAnalysisBatch, getVideoAnalysis, startVideoAnalysis, videoAnalysisBatch,
   type StartVideoAnalysisInput, type VideoAnalysisBatch, type VideoAnalysisBatchItem,
   type VideoAnalysisEngine, type VideoAnalysisJob, type VideoAnalysisKind, type VideoAnalysisResponse, type VideoAnalysisResult,
 } from "../../services/videoAnalysis";
 
+type RunnableKind = StartVideoAnalysisInput["kind"];
 const kinds = { script: "原片分镜脚本", notes: "学习笔记", transcript: "带时间戳的逐字稿" };
+const savedKindLabel = (kind: VideoAnalysisKind) => kind === "ocr" ? "图文 OCR" : kinds[kind];
 // 排在前面的是首选：Qwen3-ASR 用不了时采集器自己改用必剪
 const engines = { qwen: "Qwen3-ASR", bcut: "必剪" };
 const modelName = (config: AssistantConfig) => config.model || (isLocalAiRuntime(config.runtime) ? RUNTIME_LABELS[config.runtime] : "尚未设置");
@@ -20,7 +23,7 @@ const needs = (kind: VideoAnalysisKind, withFrames: boolean, model: string, vide
   kind === "script" ? `优先把整段视频交给 ${videoModel ?? model} 拆镜头；它收不了视频时，改${videoModel ? `由 ${model} ` : "为"}逐张识别关键帧。台词取自语音转文字。`
     : kind === "notes" ? `语音转文字后，${withFrames ? "连同关键帧一起" : ""}交给 ${model} 整理；讲到要看画面的地方会配上原片截图。` : "只用语音转文字，不需要 AI 模型。";
 /** 发给采集器的一次解析：逐字稿不带模型，本机 AI 只带运行时和模型名，分镜另带视频模型 */
-const analysisRequest = (kind: VideoAnalysisKind, engine: VideoAnalysisEngine, includeFrames: boolean, config: AssistantConfig, videoModel?: VideoModelConfig): StartVideoAnalysisInput => ({
+const analysisRequest = (kind: RunnableKind, engine: VideoAnalysisEngine, includeFrames: boolean, config: AssistantConfig, videoModel?: VideoModelConfig): StartVideoAnalysisInput => ({
   kind, engine, withFrames: kind === "script" || (kind === "notes" && includeFrames),
   config: kind === "transcript" ? undefined : isLocalAiRuntime(config.runtime) ? { runtime: config.runtime, model: config.model } : config,
   videoConfig: kind === "script" ? videoModel : undefined,
@@ -28,8 +31,9 @@ const analysisRequest = (kind: VideoAnalysisKind, engine: VideoAnalysisEngine, i
 const timestamp = (ms: number) => `${Math.floor(ms / 60_000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}.${Math.floor(ms / 100) % 10}`;
 type Props = {
   connection: ExploreConnection; accountId?: string | null; videoId: string; title: string;
+  mediaType?: "video" | "image";
   onSeek?: (ms: number) => void; onClose: () => void; notify: (message: string) => void;
-  initialNotes?: { key?: string };
+  initialNotes?: { key?: string }; initialResultKey?: string;
   prepareSource?: (signal: AbortSignal) => Promise<void>;
   /** 页面里单独弹出来的窗口（不是叠在播放器画面上）：跟着工作台风格走，带上各风格给弹窗的那套样式 */
   dialog?: boolean;
@@ -75,7 +79,7 @@ export function VideoAnalysisBatchDialog({ connection, accountId, items, onClose
   connection: ExploreConnection; accountId?: string | null; items: Pick<VideoAnalysisBatchItem, "videoId" | "title">[];
   onClose: () => void; onRunning: (running: boolean) => void; onStarted: () => void;
 }) {
-  const [kind, setKind] = useState<VideoAnalysisKind>("notes");
+  const [kind, setKind] = useState<RunnableKind>("notes");
   const [engine, setEngine] = useState<VideoAnalysisEngine>("qwen");
   const [includeFrames, setIncludeFrames] = useState(false);
   const [config] = useState(() => loadAssistantConfig());
@@ -87,9 +91,11 @@ export function VideoAnalysisBatchDialog({ connection, accountId, items, onClose
   const [error, setError] = useState("");
   const [revision, refresh] = useState(0);
   const [viewing, view] = useState<VideoAnalysisBatchItem | null>(null);
+  const [summaryOpen, openSummary] = useState(false);
+  const [citation, setCitation] = useState<CollectionSummarySource | null>(null);
   const running = batch?.status === "running";
   // 有一批在跑就先看它；没在跑、手里又有刚勾选的，才是开新的一批
-  const setup = batch !== undefined && !running && !started && items.length > 0;
+  const setup = batch !== undefined && (!batch || batch.status === "done") && !started && items.length > 0;
   const rows = batch?.items ?? [];
   const count = (status: VideoAnalysisBatchItem["status"]) => rows.filter(item => item.status === status).length;
   const unfinished = count("failed") + count("cancelled");
@@ -101,7 +107,7 @@ export function VideoAnalysisBatchDialog({ connection, accountId, items, onClose
       try {
         const next = await videoAnalysisBatch(connection, null, controller.signal, accountId);
         if (controller.signal.aborted) return;
-        setBatch(next); onRunning(next?.status === "running");
+        setBatch(next); onRunning(Boolean(next && next.status !== "done"));
         if (next?.status === "running") timer = setTimeout(poll, 1000);
       } catch (cause) {
         if (controller.signal.aborted) return;
@@ -116,7 +122,7 @@ export function VideoAnalysisBatchDialog({ connection, accountId, items, onClose
   async function act(action: Parameters<typeof videoAnalysisBatch>[1]) {
     setBusy(true); setError("");
     try {
-      setBatch(await videoAnalysisBatch(connection, action, undefined, accountId));
+      setBatch(await videoAnalysisBatch(connection, action, undefined, accountId, batch?.credentialsRequired));
       if (!started) onStarted();
       setStarted(true);
       refresh(v => v + 1);
@@ -125,7 +131,17 @@ export function VideoAnalysisBatchDialog({ connection, accountId, items, onClose
     } finally { setBusy(false); }
   }
 
-  if (viewing) return <VideoAnalysisDialog connection={connection} accountId={accountId} videoId={viewing.videoId} title={viewing.title || `视频 ${viewing.videoId}`} onClose={() => view(null)} />;
+  async function exportZip() {
+    setBusy(true); setError("");
+    try { downloadAnalysisFile(await exportVideoAnalysisBatch(connection, undefined, accountId), "收藏夹解析结果.zip"); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : "无法导出收藏夹解析结果。"); }
+    finally { setBusy(false); }
+  }
+
+  if (citation) return <VideoAnalysisDialog connection={connection} accountId={accountId} videoId={citation.recordId}
+    title={citation.title} mediaType={citation.mediaType} initialResultKey={citation.resultKey} onClose={() => setCitation(null)} />;
+  if (viewing) return <VideoAnalysisDialog connection={connection} accountId={accountId} videoId={viewing.videoId}
+    title={viewing.title || `视频 ${viewing.videoId}`} mediaType={viewing.mediaType} initialResultKey={viewing.resultKey} onClose={() => view(null)} />;
   return <Modal transparent animationType="fade" visible onRequestClose={onClose}>
     <div className="rv-backdrop rv-library-analysis" role="dialog" aria-modal="true" aria-label="批量解析"
       onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
@@ -133,11 +149,14 @@ export function VideoAnalysisBatchDialog({ connection, accountId, items, onClose
         event.stopPropagation(); if (event.key === "Escape") onClose();
       }}>
         <header className="rv-analysis-header"><div><strong>批量解析</strong>
-          <small>{setup ? `已选 ${items.length} 条视频` : rows.length ? `${kinds[batch!.kind]} · 已完成 ${count("completed")} / ${rows.length}${count("failed") ? `，${count("failed")} 条没成功` : ""}` : ""}</small></div>
+          <small>{setup ? `已选 ${items.length} 条视频` : rows.length ? `${savedKindLabel(batch!.kind)} · 已完成 ${count("completed")} / ${rows.length}${count("failed") ? `，${count("failed")} 条没成功` : ""}` : ""}</small></div>
           <button className="rv-icon-button" aria-label="关闭批量解析" onClick={onClose}><X size={18} /></button>
         </header>
-        {setup ? <div className="rv-analysis-options">
-          <label><span>输出</span><select value={kind} disabled={busy} onChange={e => setKind(e.target.value as VideoAnalysisKind)}>
+        {summaryOpen && batch ? <div className="rv-analysis-result">
+          <button className="rv-text-button" onClick={() => openSummary(false)}>返回队列</button>
+          <CollectionSummaryReader connection={connection} accountId={accountId} batchId={batch.id} onOpenSource={setCitation} inset />
+        </div> : setup ? <div className="rv-analysis-options">
+          <label><span>输出</span><select value={kind} disabled={busy} onChange={e => setKind(e.target.value as RunnableKind)}>
             {Object.entries(kinds).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>
           <label><span>转写</span><select value={engine} disabled={busy} onChange={e => setEngine(e.target.value as VideoAnalysisEngine)}>
             {Object.entries(engines).map(([id, label]) => <option key={id} value={id}>{label}在线（免登录）</option>)}</select></label>
@@ -152,17 +171,23 @@ export function VideoAnalysisBatchDialog({ connection, accountId, items, onClose
           : !rows.length ? <p className="rv-analysis-status" role="status">现在没有在跑的批量解析。在内容库点「批量解析」勾选视频就能开一批。</p>
           : <>
             <div className="rv-analysis-options">
-              <p className="rv-analysis-disclosure rv-analysis-batch-note">{running ? `正在一条一条做，关掉这个窗口也会接着跑。${items.length && !started ? "上一批还没做完，等它做完或停掉再开新的一批。" : ""}` : "这一批做完了，结果存在各条视频自己名下。"}</p>
+              <p className="rv-analysis-disclosure rv-analysis-batch-note">{running ? "队列正在解析，关掉窗口后继续。" : batch?.status === "paused"
+                ? "批量解析已暂停。" : "已完成的结果存在各条视频自己名下。"}</p>
               <div className="rv-analysis-actions">
-                {running ? <button className="rv-button rv-analysis-stop" disabled={busy} onClick={() => void act("stop")}><Square size={13} />停止这一批</button>
-                  : unfinished > 0 && <button className="rv-button rv-analysis-start" disabled={busy} onClick={() => void act({ retry: true })}>重试没成的（{unfinished} 条）</button>}
+                {running ? <button className="rv-button rv-analysis-stop" disabled={busy} onClick={() => void act("pause")}><Square size={13} />暂停队列</button>
+                  : batch?.status === "paused" ? <button className="rv-button rv-analysis-start" disabled={busy} onClick={() => void act("resume")}>继续解析</button>
+                    : unfinished > 0 && !batch?.archived && <button className="rv-button rv-analysis-start" disabled={busy} onClick={() => void act({ retry: true })}>重试未完成项</button>}
+                {(running || batch?.status === "paused") && <button className="rv-text-button" disabled={busy} onClick={() => void act("stop")}>取消整批</button>}
+                {batch?.summary?.key && <button className="rv-text-button" onClick={() => openSummary(true)}>查看主题综述</button>}
+                {batch?.status === "done" && count("completed") > 0 && <button className="rv-text-button" disabled={busy} onClick={() => void exportZip()}><Download size={13} />导出 Markdown ZIP</button>}
               </div>
             </div>
             <div className="rv-analysis-result"><ol className="rv-analysis-entries rv-analysis-batch">{rows.map(item =>
               <li key={item.videoId} data-status={item.status}><span>{batchStatus[item.status]}</span>
                 <div><strong>{item.title || `视频 ${item.videoId}`}</strong>{item.message && <p>{item.message}</p>}</div>
                 {item.status === "completed" ? <button className="rv-text-button" onClick={() => view(item)}>查看</button>
-                  : (item.status === "failed" || item.status === "cancelled") && <button className="rv-text-button" disabled={busy} onClick={() => void act({ retry: item.videoId })}>重试</button>}
+                  : !batch?.archived && item.mediaType !== "image" && (item.status === "failed" || item.status === "cancelled") &&
+                    <button className="rv-text-button" disabled={busy} onClick={() => void act({ retry: item.videoId })}>重试</button>}
               </li>)}</ol></div>
           </>}
         {error && <p className="rv-analysis-error" role="alert">{error}</p>}
@@ -181,15 +206,15 @@ export function jobForOptions(job: VideoAnalysisJob | null, kind: VideoAnalysisK
   return job?.kind === kind && job.engine === engine && job.withFrames === withFrames ? job : null;
 }
 
-export function VideoAnalysisPanel({ connection, accountId, videoId, title, onSeek, onClose, notify, initialNotes, dialog, prepareSource }: Props) {
+export function VideoAnalysisPanel({ connection, accountId, videoId, title, mediaType, onSeek, onClose, notify, initialNotes, initialResultKey, dialog, prepareSource }: Props) {
   const assistantNotes = Boolean(initialNotes);
-  const [kind, setKind] = useState<VideoAnalysisKind>(assistantNotes ? "notes" : "script");
+  const [kind, setKind] = useState<RunnableKind>(assistantNotes ? "notes" : "script");
   const [engine, setEngine] = useState<VideoAnalysisEngine>("qwen");
   const [includeFrames, setIncludeFrames] = useState(false);
   const [config] = useState(() => loadAssistantConfig());
   const [videoModel] = useState(() => resolveVideoModel(loadVideoModelConfig(), config));
   const [state, setState] = useState<VideoAnalysisResponse>({ job: null, results: [] });
-  const [selectedKey, selectKey] = useState(initialNotes?.key ?? "");
+  const [selectedKey, selectKey] = useState(initialResultKey ?? initialNotes?.key ?? "");
   const [pending, setPending] = useState(true);
   const [error, setError] = useState("");
   const [revision, refresh] = useState(0);
@@ -200,7 +225,9 @@ export function VideoAnalysisPanel({ connection, accountId, videoId, title, onSe
   const job = state.job;
   const withFrames = kind === "script" || (kind === "notes" && includeFrames);
   const running = job?.status === "running";
-  const matches = state.results.filter(r => r.kind === kind && r.engine === engine && r.withFrames === withFrames);
+  const historical = state.results.find(r => r.key === selectedKey && (r.engine === "cloud" || r.kind === "ocr"));
+  const matches = historical || mediaType === "image" ? state.results.filter(r => r.kind === (historical?.kind ?? "ocr"))
+    : state.results.filter(r => r.kind === kind && r.engine === engine && r.withFrames === withFrames);
   const result = selectedKey
     ? matches.find(r => r.key === selectedKey) ?? (assistantNotes ? undefined : matches[0])
     : matches[0];
@@ -220,12 +247,16 @@ export function VideoAnalysisPanel({ connection, accountId, videoId, title, onSe
         if (controller.signal.aborted) return;
         if (firstRead.current) {
           let last: typeof next.job | VideoAnalysisResult | undefined = next.job ?? next.results[0];
-          if (initialNotes?.key) last = next.results.find(r => r.kind === "notes" && r.key === initialNotes.key);
+          if (initialResultKey) last = next.results.find(r => r.key === initialResultKey);
+          else if (initialNotes?.key) last = next.results.find(r => r.kind === "notes" && r.key === initialNotes.key);
+          else if (mediaType === "image") last = next.results.find(r => r.kind === "ocr");
           else if (assistantNotes) {
             last = next.job?.kind === "notes" && next.job.status === "running" ? next.job : next.results.find(r => r.kind === "notes");
           }
           if (last) {
-            setKind(last.kind); setEngine(last.engine); setIncludeFrames(last.kind === "notes" && last.withFrames);
+            if (last.kind !== "ocr") setKind(last.kind);
+            if (last.engine !== "cloud") setEngine(last.engine);
+            setIncludeFrames(last.kind === "notes" && last.withFrames);
             selectKey("key" in last ? last.key : last.resultKey ?? "");
           }
           firstRead.current = false;
@@ -241,7 +272,7 @@ export function VideoAnalysisPanel({ connection, accountId, videoId, title, onSe
     }
     void poll();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [connection.baseUrl, connection.token, accountId, videoId, revision, assistantNotes, initialNotes?.key]);
+  }, [connection.baseUrl, connection.token, accountId, videoId, revision, assistantNotes, initialNotes?.key, initialResultKey, mediaType]);
   useEffect(() => {
     const fallbackKey = bcutFallbackKey(previousJob.current, job);
     previousJob.current = job;
@@ -287,7 +318,7 @@ export function VideoAnalysisPanel({ connection, accountId, videoId, title, onSe
     const url = URL.createObjectURL(new Blob([result.markdown], { type: "text/markdown;charset=utf-8" }));
     const anchor = document.createElement("a");
     anchor.href = url;
-    anchor.download = `${(result.article?.title || title || videoId).replace(/[\\/:*?"<>|]/gu, "_").slice(0, 80)}-${kinds[kind]}.md`;
+    anchor.download = `${(result.article?.title || title || videoId).replace(/[\\/:*?"<>|]/gu, "_").slice(0, 80)}-${savedKindLabel(result.kind)}.md`;
     anchor.click();
     setTimeout(() => URL.revokeObjectURL(url), 30_000);
   }
@@ -297,21 +328,21 @@ export function VideoAnalysisPanel({ connection, accountId, videoId, title, onSe
     <header className="rv-analysis-header"><div><strong>解析视频</strong><small>{title}</small></div>
       <button className="rv-icon-button" aria-label="关闭视频解析" onClick={onClose}><X size={18} /></button>
     </header>
-    <div className="rv-analysis-options">
-      <label><span>输出</span><select value={kind} disabled={pending || running} onChange={e => { setKind(e.target.value as VideoAnalysisKind); if (assistantNotes) selectKey(""); setError(""); }}>
+    {mediaType !== "image" && historical?.kind !== "ocr" && <div className="rv-analysis-options">
+      <label><span>输出</span><select value={kind} disabled={pending || running} onChange={e => { setKind(e.target.value as RunnableKind); selectKey(""); setError(""); }}>
         {Object.entries(kinds).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>
-      <label><span>转写</span><select value={engine} disabled={pending || running} onChange={e => { setEngine(e.target.value as VideoAnalysisEngine); if (assistantNotes) selectKey(""); setError(""); }}>
+      <label><span>转写</span><select value={engine} disabled={pending || running} onChange={e => { setEngine(e.target.value as VideoAnalysisEngine); selectKey(""); setError(""); }}>
         {Object.entries(engines).map(([id, label]) => <option key={id} value={id}>{label}在线（免登录）</option>)}</select></label>
       {kind === "notes" && <label className="rv-analysis-check"><input type="checkbox" checked={includeFrames} disabled={pending || running}
         onChange={e => { setIncludeFrames(e.target.checked); if (assistantNotes) selectKey(""); }} /><span>结合画面</span></label>}
       <p className="rv-analysis-disclosure">{needs(kind, withFrames, model, videoModel?.model)}{audioNotice}</p>
       <div className="rv-analysis-actions">{running ?
         <button className="rv-button rv-analysis-stop" disabled={pending} onClick={() => void submit("cancel")}><Square size={13} />取消解析</button> :
-        <button className="rv-button rv-analysis-start" disabled={pending || (kind === "transcript" && Boolean(result))}
-          onClick={() => void submit("start")}>{failed ? "重试" : result?.kind === "notes" && !result.article ? "生成成篇笔记" : result ? kind === "transcript" ? "已保存逐字稿" : "按当前模型解析" : "开始解析"}</button>}
+        <button className="rv-button rv-analysis-start" disabled={pending || (kind === "transcript" && Boolean(result) && !historical)}
+          onClick={() => void submit("start")}>{failed ? "重试" : historical ? "按当前设置解析" : result?.kind === "notes" && !result.article ? "生成成篇笔记" : result ? kind === "transcript" ? "已保存逐字稿" : "按当前模型解析" : "开始解析"}</button>}
         {error && <button className="rv-text-button" onClick={() => refresh(v => v + 1)}>刷新状态</button>}
       </div>
-    </div>
+    </div>}
     {(running || job?.status === "cancelled") && <p className="rv-analysis-status" role="status">{running && <span className="rv-spinner-small" />}{job?.message}</p>}
     {selectedJob?.note && <p className="rv-analysis-status" role="status">{selectedJob.note}</p>}
     {(error || failed) && <p className="rv-analysis-error" role="alert">{error || job?.message}
@@ -321,10 +352,10 @@ export function VideoAnalysisPanel({ connection, accountId, videoId, title, onSe
     {result && <div className="rv-analysis-result">
       {matches.length > 1 && <select aria-label="已保存的版本" value={result.key} onChange={e => selectKey(e.target.value)}>
         {matches.map(r => <option key={r.key} value={r.key}>{r.model} · {new Date(r.createdAt).toLocaleString("zh-CN")}</option>)}</select>}
-      <div className="rv-analysis-result-head"><span>{kinds[kind]} · {result.model || engines[engine]}{kind === "script" && (result.source === "video" ? " · 看整段视频" : " · 看关键帧")}</span>
+      <div className="rv-analysis-result-head"><span>{savedKindLabel(result.kind)} · {result.model || (result.engine === "cloud" ? "已保存" : engines[result.engine])}{result.kind === "script" && (result.source === "video" ? " · 看整段视频" : " · 看关键帧")}</span>
         <div><button className="rv-text-button" onClick={() => void copy()}><Clipboard size={13} />复制</button><button className="rv-text-button" onClick={download}><Download size={13} />导出 Markdown</button></div></div>
       {result.article ? <StudyArticle result={result} onSeek={onSeek} /> : result.entries.length ? <ol className="rv-analysis-entries">{result.entries.map((entry, i) =>
-        <li key={i}><button className="rv-analysis-time" disabled={!onSeek} onClick={() => onSeek?.(entry.startMs)}>{timestamp(entry.startMs)}</button>
+        <li key={i}>{result.kind !== "ocr" && <button className="rv-analysis-time" disabled={!onSeek} onClick={() => onSeek?.(entry.startMs)}>{timestamp(entry.startMs)}</button>}
           <div>{entry.title && <strong>{entry.title}</strong>}<p>{entry.text}</p></div></li>)}</ol> : <p>未识别到人声。</p>}
     </div>}
   </section>;

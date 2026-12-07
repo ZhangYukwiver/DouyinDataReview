@@ -9,9 +9,11 @@ import type { VideoAnalysisKind } from "./videoAnalysis";
 export const KNOWLEDGE_MODEL = "bge-small-zh-v1.5@75c43b069aac4d136ba6bc1122f995fedcfd2781:cls-window-mean-v1:fp32";
 const MODEL_FILES = ["config.json", "special_tokens_map.json", "tokenizer.json", "tokenizer_config.json", "onnx/model.onnx"];
 
-export interface KnowledgeDocument { id: string; videoId: string; kind: VideoAnalysisKind; title: string; model: string; createdAt: string; chars: number; chunks: number }
+export type KnowledgeDocumentKind = VideoAnalysisKind | "collection-summary";
+export interface KnowledgeDocument { id: string; videoId: string; kind: KnowledgeDocumentKind; title: string; sourceUrl?: string; model: string; createdAt: string; chars: number; chunks: number;
+  itemCount?: number; overview?: string }
 export interface KnowledgeView { documents: KnowledgeDocument[]; chunks: number; embedded: number; unique: number }
-export interface KnowledgeHit { id: string; documentId: string; videoId: string; kind: VideoAnalysisKind; title: string; label: string; quote: string; citation?: string }
+export interface KnowledgeHit { id: string; documentId: string; videoId: string; kind: KnowledgeDocumentKind; title: string; sourceUrl?: string; label: string; quote: string; citation?: string }
 export interface KnowledgeAnswer {
   answer: string;
   sources: KnowledgeHit[];

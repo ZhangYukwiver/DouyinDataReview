@@ -179,7 +179,7 @@ describe("buildPlatformTotals", () => {
   const story = storyOf(douyin);
 
   it("only takes platforms that are registered and were handed data", () => {
-    const totals = buildPlatformTotals({ story, feeds: { douyin, bilibili: bili, kuaishou, xiaohongshu: { lists: {} } } });
+    const totals = buildPlatformTotals({ story, feeds: { douyin, bilibili: bili, kuaishou, unregistered: { lists: {} } } });
     expect(Object.keys(totals.platforms)).toEqual(["douyin", "bilibili", "kuaishou"]);
     expect(PLATFORM_ADAPTERS.map((adapter) => adapter.key)).toEqual(["douyin", "bilibili", "kuaishou"]);
     expect(totals.platforms.kuaishou).toMatchObject({ ready: true, events: 3, unique: 2, lists: { watch: null, liked: 1, favorite: 2, chat: null } });

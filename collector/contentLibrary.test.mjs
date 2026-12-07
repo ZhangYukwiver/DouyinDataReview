@@ -16,15 +16,17 @@ const douyin = {
 };
 
 describe("contentKey and snapshot normalization", () => {
-  it("uses platform plus native ID and drops unsafe or unknown records", () => {
+  it("keeps safe historical storage keys and rejects malformed or mismatched entries", () => {
     expect(contentKey("douyin", "100")).toBe("douyin:100");
     expect(contentKey("other", "100")).toBeNull();
     const snapshot = normalizeContentLibrarySnapshot({ entries: {
       "douyin:100": douyin,
-      "xiaohongshu:101": { platform: "xiaohongshu", contentId: "101", title: "笔记" },
+      "archived-source:101": { platform: "archived-source", contentId: "101", title: "笔记" },
+      "../../bad:101": { platform: "../../bad", contentId: "101", title: "坏" },
+      "another-source:101": { platform: "archived-source", contentId: "101", title: "编号不符" },
       "bad": { platform: "douyin", contentId: "../bad", title: "坏" },
     } });
-    expect(Object.keys(snapshot.entries)).toEqual(["douyin:100", "xiaohongshu:101"]);
+    expect(Object.keys(snapshot.entries)).toEqual(["douyin:100", "archived-source:101"]);
     expect(snapshot.entries["douyin:100"].sourceAccounts[0].signals).toEqual(["watched", "favorited"]);
   });
 });
@@ -128,18 +130,18 @@ describe("ContentLibraryStore", () => {
     try {
       const store = new ContentLibraryStore(root);
       await store.upsertMany([douyin, {
-        platform: "xiaohongshu", contentId: "note-1", contentType: "note", title: "布光笔记", body: "柔光和侧光", url: "https://www.xiaohongshu.com/explore/note-1", accountId: "xhs-main", signals: ["saved"],
+        platform: "kuaishou", contentId: "note-1", contentType: "note", title: "布光笔记", body: "柔光和侧光", url: "https://example.test/note-1", accountId: "ks-main", signals: ["saved"],
       }]);
       const topic = await store.createTopic({ name: "拍摄参考" });
       await store.addToTopic(topic.id, "douyin:100");
-      await store.addToTopic(topic.id, "xiaohongshu:note-1");
-      expect(new Set((await store.read({ topicId: topic.id })).items.map((item) => item.platform))).toEqual(new Set(["xiaohongshu", "douyin"]));
+      await store.addToTopic(topic.id, "kuaishou:note-1");
+      expect(new Set((await store.read({ topicId: topic.id })).items.map((item) => item.platform))).toEqual(new Set(["kuaishou", "douyin"]));
       expect((await store.accountImpact("dy-main")).topicCount).toBe(1);
       const result = await store.detachAccount("dy-main");
       expect(result.removed).toEqual([]);
       expect((await store.get("douyin:100")).sourceAccounts).toEqual([]);
-      expect((await store.get("xiaohongshu:note-1")).sourceAccounts[0].accountId).toBe("xhs-main");
-      expect((await store.listTopics())[0].items).toEqual(["douyin:100", "xiaohongshu:note-1"]);
+      expect((await store.get("kuaishou:note-1")).sourceAccounts[0].accountId).toBe("ks-main");
+      expect((await store.listTopics())[0].items).toEqual(["douyin:100", "kuaishou:note-1"]);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -200,12 +202,13 @@ describe("ContentLibraryStore", () => {
       expect(await store.get("bilibili:manual-1")).not.toBeNull();
       expect((await store.listTopics())[0].items).toEqual(["bilibili:manual-1"]);
 
-      await store.rebuildFromSnapshots([{ platform: "xiaohongshu", accountId: "xhs-main", records: { lists: {
-        favorites: { notes: [{ note_id: "note-1", display_title: "布光笔记", url: "https://www.xiaohongshu.com/explore/note-1" }] },
-        likes: { notes: [{ note_id: "note-1", display_title: "布光笔记", url: "https://www.xiaohongshu.com/explore/note-1" }] },
+      const image = { photoId: "note-1", title: "布光笔记", mediaType: "image", url: "https://example.test/note-1" };
+      await store.rebuildFromSnapshots([{ platform: "kuaishou", accountId: "ks-main", records: { lists: {
+        favorites: { items: [image] },
+        likes: { records: [image] },
       } } }]);
-      expect(new Set((await store.get("xiaohongshu:note-1")).sourceAccounts[0].signals)).toEqual(new Set(["liked", "favorited"]));
-      expect((await store.get("xiaohongshu:note-1")).mediaType).toBe("image");
+      expect(new Set((await store.get("kuaishou:note-1")).sourceAccounts[0].signals)).toEqual(new Set(["liked", "favorited"]));
+      expect((await store.get("kuaishou:note-1")).mediaType).toBe("image");
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -324,9 +327,9 @@ describe("ContentLibraryStore", () => {
       const first = (await store.read({ limit: 10 })).items.map(item => item.key);
       await store.rebuildFromSnapshots([{ platform: "douyin", accountId: "dy-main", records: snapshot }]);
       expect((await store.read({ limit: 10 })).items.map(item => item.key)).toEqual(first);
-      await store.manualSave({ platform: "xiaohongshu", accountId: "xhs-main", contentId: "note-saved", title: "保存", url: "https://www.xiaohongshu.com/explore/note-saved" });
-      expect((await store.read({ signal: "saved" })).items.map(item => item.key)).toContain("xiaohongshu:note-saved");
-      expect((await store.read({ signal: "manual" })).items.map(item => item.key)).toContain("xiaohongshu:note-saved");
+      await store.manualSave({ platform: "kuaishou", accountId: "ks-main", contentId: "note-saved", title: "保存", url: "https://example.test/note-saved" });
+      expect((await store.read({ signal: "saved" })).items.map(item => item.key)).toContain("kuaishou:note-saved");
+      expect((await store.read({ signal: "manual" })).items.map(item => item.key)).toContain("kuaishou:note-saved");
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -348,15 +351,30 @@ describe("ContentLibraryStore", () => {
     const root = await directory();
     try {
       const store = new ContentLibraryStore(root);
-      await store.manualSave({ platform: "xiaohongshu", accountId: "xhs-main", contentId: "note-1", title: "本地保存", url: "https://www.xiaohongshu.com/explore/note-1" });
-      const topic = await store.createTopic({ name: "可恢复专题" });
-      await store.addToTopic(topic.id, "xiaohongshu:note-1");
+      const historical = { platform: "archived-source", contentId: "note-1", contentType: "note", title: "本地保存", body: "历史正文",
+        url: "https://example.test/note-1", savedAt: "2026-10-01", sourceAccounts: [{ accountId: "old", accountName: "原账号", signals: ["saved", "manual"] }] };
+      const key = "archived-source:note-1";
+      const indexedOnlyKey = "archived-source:note-2";
+      await writeFile(store.filePath, JSON.stringify({ entries: { [indexedOnlyKey]: {
+        platform: historical.platform, contentId: "note-2", title: "已在索引中的资料",
+      } } }));
+      const metadata = { revision: 1, manualEntries: { [key]: historical },
+        topics: [{ id: "recovered", name: "可恢复专题", items: [{ platform: historical.platform, contentId: historical.contentId }] }] };
+      await writeFile(store.metaFilePath, JSON.stringify(metadata));
+
+      await expect(store.manualSave({ ...historical, contentId: "new" })).rejects.toMatchObject({ code: "invalid_content" });
+      await store.rebuildFromSnapshots([{ platform: "douyin", accountId: "dy-main", records: {} },
+        { platform: historical.platform, accountId: "old", records: { saved: [{ contentId: "new" }] } }]);
+      expect(await store.get("archived-source:new")).toBeNull();
+      expect(await store.get(indexedOnlyKey)).toMatchObject({ title: "已在索引中的资料" });
       await rm(path.join(root, "content-library.json"));
 
       const recovered = new ContentLibraryStore(root);
-      expect((await recovered.get("xiaohongshu:note-1")).title).toBe("本地保存");
-      expect((await recovered.listTopics())[0].items).toEqual(["xiaohongshu:note-1"]);
-      await recovered.deleteTopic(topic.id);
+      expect(await recovered.get(key)).toMatchObject({ platform: historical.platform, key, title: "本地保存", body: "历史正文",
+        url: historical.url, sourceAccounts: [{ accountId: "old", accountName: "原账号" }] });
+      expect((await recovered.listTopics())[0].items).toEqual([key]);
+      expect((await recovered.search("历史正文")).items.map(item => item.key)).toContain(key);
+      await recovered.deleteTopic("recovered");
       await rm(path.join(root, "content-library.json"));
       expect(await new ContentLibraryStore(root).listTopics()).toEqual([]);
     } finally {
@@ -386,9 +404,9 @@ describe("ContentLibraryStore", () => {
     const root = await directory();
     try {
       const store = new ContentLibraryStore(root);
-      await store.manualSave({ platform: "xiaohongshu", accountId: "xhs-only", contentId: "note-1", title: "私密保存", url: "https://www.xiaohongshu.com/explore/note-1" });
+      await store.manualSave({ platform: "kuaishou", accountId: "ks-only", contentId: "note-1", title: "私密保存", url: "https://example.test/note-1" });
       const topic = await store.createTopic({ name: "临时专题" });
-      await store.addToTopic(topic.id, "xiaohongshu:note-1");
+      await store.addToTopic(topic.id, "kuaishou:note-1");
 
       const originalCommit = store.commitFile.bind(store);
       let metaFailed = false;
@@ -400,19 +418,19 @@ describe("ContentLibraryStore", () => {
         return originalCommit(temporaryPath, targetPath);
       });
 
-      await expect(store.detachAccount("xhs-only", { platform: "xiaohongshu", deleteOrphans: true }))
+      await expect(store.detachAccount("ks-only", { platform: "kuaishou", deleteOrphans: true }))
         .rejects.toThrow("simulated_meta_write_failure");
 
       const mainOnDisk = JSON.parse(await readFile(store.filePath, "utf8"));
       const metaOnDisk = JSON.parse(await readFile(store.metaFilePath, "utf8"));
-      expect(mainOnDisk.entries["xiaohongshu:note-1"]).toBeUndefined();
-      expect(metaOnDisk.recoveryEntries["xiaohongshu:note-1"]).toBeDefined();
+      expect(mainOnDisk.entries["kuaishou:note-1"]).toBeUndefined();
+      expect(metaOnDisk.recoveryEntries["kuaishou:note-1"]).toBeDefined();
       expect(mainOnDisk.revision).toBeGreaterThan(metaOnDisk.revision);
 
       // A fresh instance after restart must trust the newer primary commit and
       // never restore the deleted item or topic membership from the stale meta file.
       const restarted = new ContentLibraryStore(root);
-      expect(await restarted.get("xiaohongshu:note-1")).toBeNull();
+      expect(await restarted.get("kuaishou:note-1")).toBeNull();
       expect((await restarted.listTopics())[0].items).toEqual([]);
 
       // Topic deletion interrupted before meta replacement must also stay deleted on restart.
