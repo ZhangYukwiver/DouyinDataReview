@@ -53,7 +53,7 @@
       },
       "description": "按步骤导出抖音观看历史与聊天记录、导入官方档案、生成多平台总览看板与年度报告、关键词屏蔽推荐流、使用视频解析与知识库、扩展B站/快手/小黑盒及接入WorkBuddy。",
       "inLanguage": "zh-CN",
-      "dateModified": "2026-12-07",
+      "dateModified": "2026-12-09",
       "isPartOf": {
         "@id": "https://zhangyukwiver.github.io/DouyinDataReview/#website"
       },
@@ -122,7 +122,7 @@ html{scroll-padding-top:24px}
 <nav class="crumb" aria-label="面包屑"><a href="./">DouyinDataReview 下载</a><span aria-hidden="true">/</span><span aria-current="page">使用指南</span></nav>
 <h1>DouyinDataReview 使用指南：数据导出、多平台年度报告、知识库与推荐流控制</h1>
 <p>DouyinDataReview 是以抖音为主、支持多平台扩展与知识库的免费、MIT 许可非官方开源桌面工作台，支持 Windows x64、macOS Apple Silicon 与 Linux x64。它可以保存并导出本人中国版抖音账号的观看历史、喜欢、收藏与好友聊天记录，生成抖音单平台年度报告及聚合抖音、B 站、快手的「多平台总览看板」与「多平台年度报告（画布）」，按关键词控制推荐流，把视频解析为逐字稿和学习笔记并沉淀到知识库，还可按需扩展 B 站、快手与小黑盒（不支持国际版 TikTok）。</p>
-<p class="sub">由项目维护者 ZhangYukwiver 维护。内容核对：<time datetime="2026-12-07">2026 年 12 月 7 日</time>。安装包与实际发布版本以 <a href="https://github.com/ZhangYukwiver/DouyinDataReview/releases/latest">GitHub Releases</a> 为准。</p>
+<p class="sub">由项目维护者 ZhangYukwiver 维护。内容核对：<time datetime="2026-12-09">2026 年 12 月 9 日</time>。安装包与实际发布版本以 <a href="https://github.com/ZhangYukwiver/DouyinDataReview/releases/latest">GitHub Releases</a> 为准。专题详解见<a href="video-notes.html">视频解析与本机知识库</a>、<a href="export-backup.html">数据导出与聊天记录备份</a>。</p>
 </header>
 <nav aria-label="使用指南目录"><a href="#export">导出个人记录</a><a href="#official-archive">导入官方档案</a><a href="#annual-report">生成年度报告</a><a href="#feed-control">控制推荐流</a><a href="#video-knowledge">视频解析与知识库</a><a href="#multi-platform">多平台扩展</a><a href="#ai-workbuddy">AI 助手与 WorkBuddy</a><a href="#coverage">数据范围</a><a href="#privacy">数据去向</a><a href="#sources">源码依据</a></nav>
 
@@ -138,7 +138,7 @@ html{scroll-padding-top:24px}
   <li>换电脑时，在新电脑的「账号与采集」页选择这份备份，再点「并入本机记录」。登录凭据不在备份内；需要继续在线采集时，重新登录并导入。</li>
 </ol>
 <p class="note">常规记录备份包含已保存的好友消息及会话信息（含群聊统计），不包含群聊正文；若需导出群聊，可在群聊页点「导出记录」按时间范围和成员从抖音现读导出 TXT、JSON 或 HTML。接口不再返回的历史数据无法由本工具恢复。</p>
-<p>桌面版自带采集器、扫码入口与本机客户端登录态读取。从源码运行 Web 工作台时，需启动本地采集器，并通过扫码、本机抖音电脑客户端或浏览器远程调试导入凭据；浏览器导入完成后可关闭浏览器。详见 <a href="https://github.com/ZhangYukwiver/DouyinDataReview#快速开始">README 快速开始</a>。</p>
+<p>桌面版自带采集器、扫码入口与本机客户端登录态读取。从源码运行 Web 工作台时，需启动本地采集器，并通过扫码、本机抖音电脑客户端或浏览器远程调试导入凭据；浏览器导入完成后可关闭浏览器。详见 <a href="export-backup.html">数据导出与聊天记录备份专题页</a>（含抖音官方个人信息下载对比、单聊 HTML 导出预览与信息演绎台）及 <a href="https://github.com/ZhangYukwiver/DouyinDataReview#快速开始">README 快速开始</a>。</p>
 
 </section>
 
@@ -186,7 +186,7 @@ html{scroll-padding-top:24px}
   <li>如需按意思查找（语义检索），首次启用时会从 Hugging Face（或镜像）下载约 91 MB 的本机语义模型，下载完成后索引与检索全部在本机进行。</li>
   <li>在知识库里向 AI 提问时，系统仅把检索命中的相关解析片段交给所配置的模型，并在回答中标出原文引用与材料是否充足；一段都没检索到时不会调用 AI，追问会自动带上上一问上下文。</li>
 </ol>
-<p class="note">解析只针对你主动选择的作品按需运行。语音转写会把音轨发给语音识别服务，文字与关键帧交给所配模型，做分镜脚本时可能发送整段视频（超大视频会无损分段直传）；本机知识库索引保存在当前设备。</p>
+<p class="note">解析只针对你主动选择的作品按需运行。语音转写会把音轨发给语音识别服务，文字与关键帧交给所配模型，做分镜脚本时可能发送整段视频（超大视频会无损分段直传）；本机知识库索引保存在当前设备。更多图文演示、4 种 AI 接入方式对比与数据去向表见<a href="video-notes.html">视频解析与本机知识库专题页</a>。</p>
 
 </section>
 
@@ -276,7 +276,7 @@ html{scroll-padding-top:24px}
 </ul>
 </section>
 <footer>
-  <a href="./">下载与常见问题</a> · <a href="changelog.html">更新日志</a> · <a href="https://github.com/ZhangYukwiver/DouyinDataReview">GitHub 源码</a> · <a href="https://github.com/ZhangYukwiver/DouyinDataReview/issues">反馈问题</a> · <a href="llms.txt">项目事实索引</a> · <a href="llms-full.txt">完整手册 (llms-full.txt)</a> · <a href="sitemap.xml">网站地图</a>
+  <a href="./">下载与常见问题</a> · <a href="video-notes.html">视频解析与知识库</a> · <a href="export-backup.html">数据导出与聊天备份</a> · <a href="changelog.html">更新日志</a> · <a href="https://github.com/ZhangYukwiver/DouyinDataReview">GitHub 源码</a> · <a href="https://github.com/ZhangYukwiver/DouyinDataReview/issues">反馈问题</a> · <a href="llms.txt">项目事实索引</a> · <a href="llms-full.txt">完整手册 (llms-full.txt)</a> · <a href="sitemap.xml">网站地图</a>
 </footer>
 </main>
 </body>

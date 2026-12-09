@@ -12,7 +12,7 @@ DouyinDataReview 是我正在维护的一个开源桌面工作台：它以中国
 
 比如，之前收藏过一段剪辑教程，现在想重新看里面的转场做法，却不记得完整标题。
 
-把记录读入本地后，可以在内容库里按标题、作者、话题或音乐查找。观看历史、喜欢和收藏分开展示，找的范围可以小一些；搜到作品后，能在应用里播放、看评论，也能转发给好友。
+把记录读入本地后，可以在内容库里按标题、作者、话题或音乐查找。观看历史、喜欢和收藏分开展示，找的范围可以小一些；搜到作品后，能在应用里播放、看评论，也可以把视频或图文下载到本机，或直接发起视频解析。
 
 ![内容库的喜欢列表，使用合成示例数据](https://raw.githubusercontent.com/ZhangYukwiver/DouyinDataReview/main/docs/screenshots/records-trace.jpg)
 
@@ -58,15 +58,41 @@ DouyinDataReview 是我正在维护的一个开源桌面工作台：它以中国
 
 目前，好友聊天记录可以保存到本地，并支持单聊导出 TXT / JSON / HTML；群聊支持在群聊页按时间范围和发言人从平台现读导出文本、JSON 或 HTML，群聊正文不写入常规记录备份也不常驻本机。因此，能在界面里读到的内容，并不都包含在常规备份文件里。
 
+![单聊离线 HTML 导出预览，使用合成示例数据](https://raw.githubusercontent.com/ZhangYukwiver/DouyinDataReview/main/docs/screenshots/chat-export-html-trace.jpg)
+
+*单聊离线 HTML 导出示例，保留时间分割线、语音转文字与视频分享卡，内容均为合成示例数据。*
+
+在 `v1.53.0` 中，聊天页还新增了「信息演绎台」：可以把本机已保存的好友会话或现读出来的群聊直接带入三栏视图，在左栏按日期分组并沿时间轴跳到指定时刻定位消息，在中栏编辑和预览仿抖音的私信画面，并在右栏把对话里的视频或图文分享卡关联到本机内容库作品，点一下就能直接打开播放原片或查看解析笔记。
+
+![信息演绎台三栏界面与消息时间轴，使用合成示例数据](https://raw.githubusercontent.com/ZhangYukwiver/DouyinDataReview/main/docs/screenshots/chat-studio-trace.jpg)
+
+*信息演绎台示例，展示消息时间轴跳转与分享卡关联本地内容库，会话与作品均为合成示例数据。*
+
 火花看板会显示抖音返回的官方火花天数。工作台已关闭抖音私信发送与分享，回复好友请打开抖音。
 
 ## 推荐流控制、多平台扩展与知识库
 
 除了备份和回看，工作台也支持在电脑上直接刷推荐，并在「设置 → 推荐流」按关键词、作者、话题、音乐或正则屏蔽不想看的视频，或把想看的词条按设定频率混进推荐（也可只看词条）；软件内直接生效，安装一次自带扩展后也能在 Chrome / Edge 浏览抖音与 B 站网页时生效。
 
+![推荐流关键词屏蔽与处置记录，使用合成示例数据](https://raw.githubusercontent.com/ZhangYukwiver/DouyinDataReview/main/docs/screenshots/feed-filter-trace.jpg)
+
+*推荐流过滤与想看词条插入示例，规则与处置记录均为合成示例数据。*
+
 对于跨平台收集资料的场景，桌面版默认只带抖音，打开「设置 → 平台」即可从 GitHub 或镜像站按需下载并校验添加 **B 站、快手与小黑盒**。三个扩展平台均支持按列表勾选、增量/全量同步与随时停止（B 站按账号持久化登录会话），各平台分别保存账号与快照，作品统一汇入跨平台内容库和专题；其中抖音、B 站、快手记录还可汇入「多平台总览看板」与「多平台年度报告（画布）」。移除平台扩展在下次启动生效，不会删除本机已存资料。
 
+![跨平台内容库与按需平台扩展设置，使用合成示例数据](https://raw.githubusercontent.com/ZhangYukwiver/DouyinDataReview/main/docs/screenshots/multi-platform-trace.jpg)
+
+*跨平台内容库与「设置 → 平台」示例，平台列表与作品记录均为合成示例数据。*
+
 视频解析与知识库则是按需启用的能力：在播放器或内容库点击「解析视频」（支持批量），可以把视频转成带原片时间戳的逐字稿、带配图的学习笔记或分镜脚本；针对长视频和外部模型接口，支持超大视频按关键帧无损分段直传、画面识别批处理与限流自动重试、DeepSeek JSON 模式与更明确的失败诊断提示。解析结果会自动收录到本机「知识库」，支持按平台、账号、关键词以及本机语义模型（首次使用从 Hugging Face 或镜像下载约 91 MB，之后在本机检索）查找，并可带原文引用向 AI 提问。
+
+![视频解析与带关键帧配图学习笔记，使用合成示例数据](https://raw.githubusercontent.com/ZhangYukwiver/DouyinDataReview/main/docs/screenshots/video-notes-trace.jpg)
+
+*视频解析学习笔记示例，画面与解析文本均为合成示例数据。*
+
+![本机知识库语义检索与带引用问答，使用合成示例数据](https://raw.githubusercontent.com/ZhangYukwiver/DouyinDataReview/main/docs/screenshots/knowledge-qa-trace.jpg)
+
+*本机知识库示例，展示关键词 + 语义混合检索与带原文引用的 AI 回答，内容均为合成示例数据。*
 
 可选的 AI 助手支持自定义 OpenAI 兼容接口，也支持直接接入本机的 Codex、Claude Code 或 **WorkBuddy**（安装并登录 WorkBuddy 桌面端后通过本机通道使用、免填 API Key，支持 AI 对话、应用工具操作和口播学习笔记；关键帧识别请用 Codex 或支持图片的接口模型），应用运行时还会提供本机 MCP 接口。
 

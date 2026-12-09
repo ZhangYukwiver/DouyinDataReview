@@ -1,0 +1,413 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- geo:meta:start -->
+<title>抖音与多平台视频解析、带图学习笔记与本机知识库 · DouyinDataReview</title>
+<meta name="description" content="免费开源抖音与多平台视频解析工具：生成带图学习笔记、逐字稿与分镜脚本，沉淀本机语义知识库，支持 WorkBuddy、Codex 与 MCP。">
+<meta name="robots" content="index, follow, max-image-preview:large">
+<link rel="canonical" href="https://zhangyukwiver.github.io/DouyinDataReview/video-notes.html">
+<link rel="alternate" type="text/plain" href="https://zhangyukwiver.github.io/DouyinDataReview/llms.txt" title="项目事实与文档索引">
+<link rel="alternate" type="text/plain" href="https://zhangyukwiver.github.io/DouyinDataReview/llms-full.txt" title="完整产品事实、使用指南与问答">
+<meta property="og:type" content="article">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:site_name" content="DouyinDataReview">
+<meta property="og:title" content="抖音与多平台视频解析、带图学习笔记与本机知识库 · DouyinDataReview">
+<meta property="og:description" content="免费开源抖音与多平台视频解析工具：生成带图学习笔记、逐字稿与分镜脚本，沉淀本机语义知识库，支持 WorkBuddy、Codex 与 MCP。">
+<meta property="og:url" content="https://zhangyukwiver.github.io/DouyinDataReview/video-notes.html">
+<meta property="og:image" content="https://zhangyukwiver.github.io/DouyinDataReview/screenshots/knowledge-qa-trace.jpg">
+<meta property="og:image:type" content="image/jpeg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="750">
+<meta property="og:image:alt" content="DouyinDataReview 本机知识库语义检索与带引用问答界面，使用合成示例数据">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="抖音与多平台视频解析、带图学习笔记与本机知识库 · DouyinDataReview">
+<meta name="twitter:description" content="免费开源抖音与多平台视频解析工具：生成带图学习笔记、逐字稿与分镜脚本，沉淀本机语义知识库，支持 WorkBuddy、Codex 与 MCP。">
+<meta name="twitter:image" content="https://zhangyukwiver.github.io/DouyinDataReview/screenshots/knowledge-qa-trace.jpg">
+<meta name="twitter:image:alt" content="DouyinDataReview 本机知识库语义检索与带引用问答界面，使用合成示例数据">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "TechArticle",
+      "@id": "https://zhangyukwiver.github.io/DouyinDataReview/video-notes.html#page",
+      "url": "https://zhangyukwiver.github.io/DouyinDataReview/video-notes.html",
+      "name": "抖音与多平台视频解析、带图学习笔记与本机知识库 · DouyinDataReview",
+      "headline": "抖音与多平台视频解析、带图学习笔记与本机知识库 · DouyinDataReview",
+      "author": {
+        "@type": "Person",
+        "name": "ZhangYukwiver",
+        "url": "https://github.com/ZhangYukwiver"
+      },
+      "publisher": {
+        "@type": "Person",
+        "name": "ZhangYukwiver",
+        "url": "https://github.com/ZhangYukwiver"
+      },
+      "image": "https://zhangyukwiver.github.io/DouyinDataReview/screenshots/knowledge-qa-trace.jpg",
+      "mainEntityOfPage": {
+        "@type": "WebPage",
+        "@id": "https://zhangyukwiver.github.io/DouyinDataReview/video-notes.html"
+      },
+      "description": "免费开源抖音与多平台视频解析工具：生成带图学习笔记、逐字稿与分镜脚本，沉淀本机语义知识库，支持 WorkBuddy、Codex 与 MCP。",
+      "inLanguage": "zh-CN",
+      "dateModified": "2026-12-09",
+      "isPartOf": {
+        "@id": "https://zhangyukwiver.github.io/DouyinDataReview/#website"
+      },
+      "about": {
+        "@id": "https://zhangyukwiver.github.io/DouyinDataReview/#software"
+      }
+    },
+    {
+      "@type": "FAQPage",
+      "@id": "https://zhangyukwiver.github.io/DouyinDataReview/video-notes.html#faq",
+      "url": "https://zhangyukwiver.github.io/DouyinDataReview/video-notes.html#faq",
+      "inLanguage": "zh-CN",
+      "isPartOf": {
+        "@id": "https://zhangyukwiver.github.io/DouyinDataReview/video-notes.html#page"
+      },
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "@id": "https://zhangyukwiver.github.io/DouyinDataReview/video-notes.html#video-notes-outputs",
+          "name": "DouyinDataReview 可以把视频解析成哪些格式？支持图文作品吗？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "支持把你主动选择的抖音、B 站、快手视频解析为带原片时间戳的逐字稿、带关键帧配图的学习笔记或分镜脚本，也支持多选批量解析与导出 Markdown；针对超大长视频，支持按原片关键帧无损分段直传。图文作品没有音视频轨，不支持视频解析，点击时会直接提示。"
+          }
+        },
+        {
+          "@type": "Question",
+          "@id": "https://zhangyukwiver.github.io/DouyinDataReview/video-notes.html#semantic-model-local",
+          "name": "本机知识库的语义检索需要联网上传数据吗？为什么首次会下载约 91 MB 模型？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "不需要上传个人知识库。知识库默认支持按平台、账号和关键词检索；当你主动启用语义检索时，应用仅在首次从 Hugging Face（或镜像）下载约 91 MB 的本机语义模型，下载时零数据上传，之后的向量化与语义检索完全在本机完成。"
+          }
+        },
+        {
+          "@type": "Question",
+          "@id": "https://zhangyukwiver.github.io/DouyinDataReview/video-notes.html#workbuddy-vs-api",
+          "name": "接入 WorkBuddy 需要填写 API Key 吗？能做带关键帧图片的学习笔记吗？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "不需要填 API Key。安装并打开 WorkBuddy 桌面端且保持账号登录后，在「设置 → AI」选择 WorkBuddy 即可通过本机通道使用，支持 AI 对话、应用工具操作、知识库问答和口播学习笔记；若需要「结合画面」的关键帧图片识别，请选用本机 Codex 或支持图片输入的 OpenAI 兼容模型接口。"
+          }
+        },
+        {
+          "@type": "Question",
+          "@id": "https://zhangyukwiver.github.io/DouyinDataReview/video-notes.html#knowledge-qa-privacy",
+          "name": "在知识库向 AI 提问时，会把我的抖音 Cookie 或整份记录都发出去吗？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "不会。向知识库提问时，应用先在本机完成检索，只把你的提问和命中的相关解析片段发送给所配模型或本机 AI，并在回答中标出原文引用与材料是否充足；如果一段相关材料都没检索到，则不会调用 AI。抖音登录凭据和未命中的个人记录不会一并发送。"
+          }
+        },
+        {
+          "@type": "Question",
+          "@id": "https://zhangyukwiver.github.io/DouyinDataReview/video-notes.html#multi-platform-removal",
+          "name": "在「设置 → 平台」按需安装或移除 B 站、快手、小黑盒扩展，会删掉已有记录吗？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "不会。桌面版默认只内置中国版抖音，打开「设置 → 平台」可从 GitHub 或国内镜像站按需下载并校验添加 B 站、快手与小黑盒，作品统一汇总到跨平台内容库、专题与本机知识库。移除平台扩展在下次启动生效，不会删除本机已保存的账号、内容记录和专题。"
+          }
+        }
+      ]
+    },
+    {
+      "@type": "BreadcrumbList",
+      "itemListElement": [
+        {
+          "@type": "ListItem",
+          "position": 1,
+          "name": "DouyinDataReview 下载",
+          "item": "https://zhangyukwiver.github.io/DouyinDataReview/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 2,
+          "name": "视频解析与本机知识库",
+          "item": "https://zhangyukwiver.github.io/DouyinDataReview/video-notes.html"
+        }
+      ]
+    }
+  ]
+}
+</script>
+<!-- geo:meta:end -->
+<link rel="icon" href="icon.png">
+<link rel="apple-touch-icon" href="icon.png">
+<meta name="theme-color" content="#f6f4ef" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#141412" media="(prefers-color-scheme: dark)">
+<style>
+:root{--bg:#f6f4ef;--card:#fff;--ink:#1c1b19;--sub:#6b675f;--line:#e4e0d6;--accent:#cc2b45;--code:#f0ede5}
+@media(prefers-color-scheme:dark){:root{--bg:#141412;--card:#1e1d1a;--ink:#eeebe3;--sub:#a29d92;--line:#33312c;--accent:#ff5570;--code:#2a2925}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.8 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
+main{max-width:880px;margin:auto;padding:32px 16px 64px}
+a{color:var(--accent);overflow-wrap:anywhere}
+nav{display:flex;gap:8px 20px;flex-wrap:wrap;margin:20px 0}
+nav a{padding:8px 0}
+nav.crumb{gap:6px;align-items:center;margin:0;font-size:14px;color:var(--sub)}
+nav.crumb a{padding:0}
+h1{font-size:30px;line-height:1.38;margin:20px 0 12px}
+h2{font-size:22px;line-height:1.5;margin:42px 0 12px}
+h3{font-size:18px;margin:24px 0 8px}
+p,ol,ul{margin:12px 0}
+li{margin:8px 0}
+code{background:var(--code);border-radius:4px;padding:1px 5px;font-size:.9em}
+.sub,footer{color:var(--sub);font-size:14px}
+.note{border-left:3px solid var(--accent);padding:12px 16px;background:var(--card);border-radius:0 10px 10px 0}
+.cta-row{display:flex;gap:12px;flex-wrap:wrap;margin:20px 0 8px}
+.btn{display:inline-block;text-align:center;background:var(--accent);color:#fff;text-decoration:none;font-weight:600;padding:10px 18px;border-radius:10px;font-size:15px}
+.btn.sec{background:var(--card);color:var(--ink);border:1px solid var(--line)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px;margin:18px 0}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 18px}
+.card h3{margin:0 0 6px;font-size:17px}
+.card p{margin:0;color:var(--sub);font-size:14px;line-height:1.65}
+.shot-card{margin:20px 0;padding:12px;background:var(--card);border:1px solid var(--line);border-radius:14px}
+.shot-card img{display:block;width:100%;height:auto;border-radius:10px;border:1px solid var(--line)}
+.shot-card.portrait img{max-width:560px;margin:0 auto}
+.shot-card figcaption{margin-top:10px;font-size:13.5px;color:var(--sub);line-height:1.6}
+.table-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:10px;margin:20px 0}
+table{width:100%;min-width:620px;border-collapse:collapse;text-align:left;background:var(--card)}
+caption{text-align:left;font-weight:600;padding:12px}
+th,td{padding:12px;vertical-align:top;border-top:1px solid var(--line)}
+thead th{border-top:0}
+tbody th{min-width:128px}
+.links-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin:18px 0}
+.link-card{display:block;padding:14px 16px;background:var(--card);border:1px solid var(--line);border-radius:12px;text-decoration:none;color:var(--ink)}
+.link-card strong{display:block;color:var(--accent);margin-bottom:4px;font-size:15px}
+.link-card span{display:block;color:var(--sub);font-size:13.5px;line-height:1.55}
+footer{margin-top:48px;border-top:1px solid var(--line);padding-top:20px}
+:focus-visible{outline:3px solid var(--accent);outline-offset:4px}
+html{scroll-padding-top:24px}
+@media(max-width:480px){h1{font-size:25px}h2{font-size:20px}.cta-row .btn{width:100%}.grid,.links-grid{grid-template-columns:minmax(0,1fr)}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<nav class="crumb" aria-label="面包屑"><a href="./">DouyinDataReview 下载</a><span aria-hidden="true">/</span><span aria-current="page">视频解析与本机知识库</span></nav>
+<h1>抖音与多平台视频解析、带图学习笔记与本机语义知识库</h1>
+<p>收藏夹里堆满教程与讲解视频，真要复盘却只记得一句口播？<strong>DouyinDataReview</strong> 是一款以中国版抖音为主的免费开源桌面工作台（MIT 许可，独立非官方工具）：把你主动选择的抖音、B 站、快手视频解析为带原片时间戳的逐字稿、带关键帧配图的学习笔记或分镜脚本，自动沉淀到本机可检索的知识库，并支持通过 <strong>WorkBuddy、Codex、Claude Code、OpenAI 兼容接口或本机 MCP</strong> 带原文引用提问。</p>
+<div class="cta-row">
+  <a class="btn" href="./#download">国内镜像下载桌面版</a>
+  <a class="btn sec" href="https://github.com/ZhangYukwiver/DouyinDataReview/releases/latest">GitHub Releases</a>
+  <a class="btn sec" href="app/">免安装在线体验版</a>
+</div>
+<p class="sub">由项目维护者 ZhangYukwiver 维护 · 内容核对：<time datetime="2026-12-09">2026 年 12 月 9 日</time>（对应 v1.53.0 口径）· 本页演示图全部使用合成示例数据，不含任何真实用户隐私。</p>
+</header>
+
+<nav aria-label="本页目录"><a href="#overview">三种视频解析输出</a><a href="#knowledge-base">本机语义知识库</a><a href="#multi-platform">多平台扩展汇入</a><a href="#ai-modes">4 种 AI 接入对比</a><a href="#data-flow">数据去向透明表</a><a href="#boundaries">诚实边界</a><a href="#faq">常见问题</a><a href="#cta">下载与延伸阅读</a></nav>
+
+<section aria-labelledby="overview">
+<h2 id="overview">把看过的视频沉淀为三种可复用文档</h2>
+<p>在播放器或内容库里选中单条或多条视频，点击「解析视频」即可按需生成结构化文档，不再需要手动截屏和逐字记笔记。解析结果保留原片时间戳，点击任意时间点即可跳转回原视频画面核对，也支持一键复制或导出 Markdown。</p>
+<div class="grid">
+  <div class="card">
+    <h3>1. 带时间戳逐字稿</h3>
+    <p>把视频音轨转写成带时间码的分段逐字稿，适合速览口播干货、定位关键原话，后续可复用已保存的逐字稿直接二次生成学习笔记。</p>
+  </div>
+  <div class="card">
+    <h3>2. 带关键帧配图的学习笔记</h3>
+    <p>勾选「结合画面」后，语音转文字会连同关键帧画面一起交给所配模型整理，讲到需要看画面的步骤时自动配上原片截图并带目录。</p>
+  </div>
+  <div class="card">
+    <h3>3. 分镜脚本拆解</h3>
+    <p>面向创作者与复盘场景输出分镜结构与画面节奏；针对超大长视频，v1.53.0 支持按原片关键帧无损分段直传，生成的分镜时间仍与原片严格对齐。</p>
+  </div>
+</div>
+<p>针对长视频与不稳定接口环境，解析管线内置了多项工程加固：关键帧画面识别按批处理并展示进度，遇接口限流自动等待重试，遇单批大小或图片数量限制自动拆小；使用 DeepSeek 官方接口时自动启用 JSON 模式结构化输出，遇到空正文、输出截断或模型不支持图片时会给出明确诊断提示。</p>
+<figure class="shot-card portrait">
+  <img src="screenshots/video-notes-trace.jpg" alt="DouyinDataReview 视频解析面板：将短视频解析为带原片时间跳转和关键帧配图的学习笔记，使用合成示例数据" width="1000" height="1494" loading="lazy">
+  <figcaption>视频解析示例（合成示例数据）：勾选「结合画面」后生成带目录、时间跳转按钮与原片关键帧配图的学习笔记，支持复制与导出 Markdown。</figcaption>
+</figure>
+</section>
+
+<section aria-labelledby="knowledge-base">
+<h2 id="knowledge-base">本机语义知识库：换个说法也能搜到，提问带原文引用</h2>
+<p>所有解析出来的逐字稿、学习笔记和分镜脚本都会自动收录进本机「知识库」（极简顶栏位于「内容 → 更多 → 视频解析笔记 / 问我的内容库」，经典侧栏位于「我的 → 知识库」），按平台、账号、专题与关键词统一管理。</p>
+<ol>
+  <li><strong>关键词 + 本机语义混合检索</strong>：默认即可按关键词检索；首次启用语义检索时，应用从 Hugging Face（或国内镜像）下载约 91 MB 的本机语义模型，之后向量计算与语义召回全部在本机完成，不把个人知识库上传到第三方向量库。</li>
+  <li><strong>带原文引用的 AI 问答</strong>：向知识库提问时，应用先在本机检索相关解析片段，只把命中的原文片段发给你配置的模型，在回答中标出 <code>[1]</code>、<code>[2]</code> 等出处引用与材料是否充足，点击引用可直接跳回完整解析；如果一段相关材料都没检索到，<strong>直接提示而不调用 AI</strong>，避免编造答案。</li>
+  <li><strong>连续追问上下文</strong>：在知识库继续追问时会自动带上上一问的检索对象，需要换话题时点击「新问题」即可清空上下文。</li>
+</ol>
+<figure class="shot-card">
+  <img src="screenshots/knowledge-qa-trace.jpg" alt="DouyinDataReview 本机知识库语义检索与带原文引用 AI 问答界面，使用合成示例数据" width="1200" height="750" loading="lazy">
+  <figcaption>本机知识库示例（合成示例数据）：48 段跨平台视频解析已在本机完成语义向量化，AI 回答严格依据命中的 3 条原文片段并附带来源跳转。</figcaption>
+</figure>
+</section>
+
+<section aria-labelledby="multi-platform">
+<h2 id="multi-platform">按需扩展 B 站、快手与小黑盒，跨平台资料统一入库</h2>
+<p>桌面版默认安装包只内置中国版抖音，保持轻量与独立。需要跨平台收集学习资料时，打开「设置 → 平台」（支持 GitHub 与国内镜像站）按需下载 <strong>B 站、快手或小黑盒</strong> 扩展包，下载后自动执行 SHA-256 完整性校验。</p>
+<ul>
+  <li><strong>可控同步</strong>：三个扩展平台均支持在「账号与采集」勾选同步列表、执行增量或全量同步并随时停止；B 站扫码后按账号持久化本地登录会话，下次同步直接沿用。</li>
+  <li><strong>统一内容库与知识库</strong>：跨平台作品汇总在内容库「全部」与跨平台专题中，原平台内容失效后本地仍保留标题与出处；解析出的视频笔记同样统一归入本机知识库参与语义检索。</li>
+  <li><strong>多平台看板与移除保护</strong>：已同步的抖音、B 站、快手记录可汇入「多平台总览看板」与可交互「多平台年度报告（画布）」（小黑盒进入内容库、专题与知识库，不计入多平台年度报告合计）。移除平台扩展在下次启动生效，<strong>不会删除本机已保存的账号、记录和专题</strong>。</li>
+</ul>
+<figure class="shot-card">
+  <img src="screenshots/multi-platform-trace.jpg" alt="DouyinDataReview 跨平台内容库与设置中的按需平台扩展界面，展示抖音默认内置及 B 站、快手、小黑盒按需安装，使用合成示例数据" width="1200" height="750" loading="lazy">
+  <figcaption>跨平台内容库与「设置 → 平台」示例（合成示例数据）：按需下载并校验 B 站、快手、小黑盒扩展包，不同平台的资料与解析笔记统一管理。</figcaption>
+</figure>
+</section>
+
+<section aria-labelledby="ai-modes">
+<h2 id="ai-modes">4 种 AI 接入方式对比 + 本机 MCP 接口</h2>
+<p>DouyinDataReview 默认不安装也不调用任何 AI 服务。需要视频学习笔记、知识库问答或 AI 助手时，在「设置 → AI」按需启用，支持以下 4 种接入方式：</p>
+<div class="table-wrap" role="region" aria-label="4 种 AI 接入方式对比表，可横向滚动" tabindex="0">
+<table>
+  <caption>DouyinDataReview 4 种 AI 接入方式能力与前提对比</caption>
+  <thead>
+    <tr>
+      <th scope="col">接入方式</th>
+      <th scope="col">是否需填 API Key</th>
+      <th scope="col">支持能力范围</th>
+      <th scope="col">关键帧图片识别</th>
+      <th scope="col">前置条件与适用场景</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <th scope="row">WorkBuddy（本机通道）</th>
+      <td>免填 API Key</td>
+      <td>AI 助手对话、应用工具操作、知识库问答、口播学习笔记</td>
+      <td>不支持图片识别（仅文本/口播）</td>
+      <td>需先安装并打开 WorkBuddy 桌面端且保持账号已登录；适合不想折腾 API Key 的中文桌面用户</td>
+    </tr>
+    <tr>
+      <th scope="row">本机 Codex</th>
+      <td>复用本机 Codex 登录态</td>
+      <td>AI 对话、应用工具操作、知识库问答、带关键帧配图学习笔记</td>
+      <td>支持关键帧图片识别</td>
+      <td>电脑已安装并登录 Codex CLI；适合开发者与需要「结合画面」配图笔记的用户</td>
+    </tr>
+    <tr>
+      <th scope="row">本机 Claude Code</th>
+      <td>复用本机 Claude Code 登录态</td>
+      <td>AI 对话、应用工具操作、知识库问答、口播学习笔记</td>
+      <td>按当前 CLI 能力配置</td>
+      <td>电脑已安装并登录 Claude Code；也适合通过本机 MCP 反向调用工作台工具</td>
+    </tr>
+    <tr>
+      <th scope="row">自定义 OpenAI 兼容接口</th>
+      <td>需要（本地配置，不写入数据目录）</td>
+      <td>完整支持对话、知识库问答、学习笔记与分镜脚本（DeepSeek 自动启用 JSON 模式）</td>
+      <td>选用支持多模态图片的模型即可</td>
+      <td>需自行准备 Base URL、模型名与 API Key；适合灵活控制成本、选用国产或自建推理接口的用户</td>
+    </tr>
+  </tbody>
+</table>
+</div>
+<p class="note"><strong>本机 MCP 接口</strong>：桌面版运行时会在本机暴露 MCP 接口（见源码 <code>collector/mcpStdio.mjs</code>），外部的 Claude Code、Codex 等支持 MCP 的客户端可直接连接同一套本地工具，查询本人观看记录、知识库或创作者数据。涉及点赞、评论等写入操作前，每次都必须在应用内由本人手动点击「允许」；抖音私信发送与分享已在应用内关闭。</p>
+</section>
+
+<section aria-labelledby="data-flow">
+<h2 id="data-flow">数据去向透明表：哪些留在本机，哪些按需发送</h2>
+<p>视频解析与 AI 助手完全按需触发。下面逐项列出每个环节的数据流向，方便你在启用前做清晰判断：</p>
+<div class="table-wrap" role="region" aria-label="视频解析与知识库数据去向透明表，可横向滚动" tabindex="0">
+<table>
+  <caption>使用视频解析、知识库与 AI 助手时的真实数据去向</caption>
+  <thead>
+    <tr>
+      <th scope="col">环节 / 功能</th>
+      <th scope="col">数据目的地与发送内容</th>
+      <th scope="col">不会发送的数据与本机边界</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <th scope="row">日常浏览与本地统计</th>
+      <td>不调用任何 AI 服务；在线采集仅向你登录的对应平台发请求</td>
+      <td>观看历史、收藏、专题、年度报告统计全部留在本机计算</td>
+    </tr>
+    <tr>
+      <th scope="row">语音转写（逐字稿）</th>
+      <td>仅在你主动点「解析视频」时，把该条视频的音轨交给所选语音识别服务</td>
+      <td>不发送抖音登录 Cookie、不发送未选中的其他视频与聊天记录</td>
+    </tr>
+    <tr>
+      <th scope="row">学习笔记 / 分镜脚本</th>
+      <td>把该条视频的逐字稿文字与关键帧交给你在「设置 → AI」配置的模型；做分镜脚本时可能发送整段视频（超大视频按关键帧无损分段直传）</td>
+      <td>仅处理当前选中的单条或批量作品；API Key 不写进个人数据目录</td>
+    </tr>
+    <tr>
+      <th scope="row">本机语义模型与索引</th>
+      <td>首次启用语义检索时，从 Hugging Face（或镜像）下载约 91 MB 模型文件</td>
+      <td>下载时零数据上传；向量化与语义检索完全在本机运行</td>
+    </tr>
+    <tr>
+      <th scope="row">知识库带引用提问</th>
+      <td>仅把你的提问和本机检索命中的相关原文片段发送给所配模型或本机 AI</td>
+      <td>未检索到任何材料时不调用 AI；不会把整份知识库或全部个人记录打包上传</td>
+    </tr>
+    <tr>
+      <th scope="row">平台扩展包下载</th>
+      <td>仅在你点击「下载并添加」时从 GitHub 或国内镜像下载对应扩展包</td>
+      <td>下载后自动校验 SHA-256，不上传账号信息；移除平台不删除本机已有资料</td>
+    </tr>
+  </tbody>
+</table>
+</div>
+</section>
+
+<section aria-labelledby="boundaries">
+<h2 id="boundaries">诚实边界与适用前提</h2>
+<ul>
+  <li><strong>非官方独立开源项目</strong>：DouyinDataReview 采用 MIT 许可，与抖音、字节跳动、B 站、快手、小黑盒及各 AI 服务商均无隶属、授权或合作关系。</li>
+  <li><strong>站点与内容类型边界</strong>：仅面向中国版抖音（不支持国际版 TikTok）及按需添加的 B 站、快手、小黑盒；图文作品没有音视频轨，不支持发起视频解析，会直接提示。</li>
+  <li><strong>模型结果与费用边界</strong>：DouyinDataReview 本身免费开源，但语音识别额度、自定义模型接口费用或限流规则由各服务提供方决定；AI 生成的笔记与分镜拆解应结合原片核实，不作为唯一结论。</li>
+  <li><strong>安全与合规边界</strong>：工具不提供绕过平台风控、破解加密或无授权访问他人私密内容的能力，请仅用于本人账号的个人资料整理与学习复盘。</li>
+</ul>
+</section>
+
+<section aria-labelledby="faq">
+<h2 id="faq">常见问题</h2>
+<!-- geo:faq:start -->
+<h3 id="video-notes-outputs">DouyinDataReview 可以把视频解析成哪些格式？支持图文作品吗？</h3>
+<p>支持把你主动选择的抖音、B 站、快手视频解析为带原片时间戳的逐字稿、带关键帧配图的学习笔记或分镜脚本，也支持多选批量解析与导出 Markdown；针对超大长视频，支持按原片关键帧无损分段直传。图文作品没有音视频轨，不支持视频解析，点击时会直接提示。</p>
+<h3 id="semantic-model-local">本机知识库的语义检索需要联网上传数据吗？为什么首次会下载约 91 MB 模型？</h3>
+<p>不需要上传个人知识库。知识库默认支持按平台、账号和关键词检索；当你主动启用语义检索时，应用仅在首次从 Hugging Face（或镜像）下载约 91 MB 的本机语义模型，下载时零数据上传，之后的向量化与语义检索完全在本机完成。</p>
+<h3 id="workbuddy-vs-api">接入 WorkBuddy 需要填写 API Key 吗？能做带关键帧图片的学习笔记吗？</h3>
+<p>不需要填 API Key。安装并打开 WorkBuddy 桌面端且保持账号登录后，在「设置 → AI」选择 WorkBuddy 即可通过本机通道使用，支持 AI 对话、应用工具操作、知识库问答和口播学习笔记；若需要「结合画面」的关键帧图片识别，请选用本机 Codex 或支持图片输入的 OpenAI 兼容模型接口。</p>
+<h3 id="knowledge-qa-privacy">在知识库向 AI 提问时，会把我的抖音 Cookie 或整份记录都发出去吗？</h3>
+<p>不会。向知识库提问时，应用先在本机完成检索，只把你的提问和命中的相关解析片段发送给所配模型或本机 AI，并在回答中标出原文引用与材料是否充足；如果一段相关材料都没检索到，则不会调用 AI。抖音登录凭据和未命中的个人记录不会一并发送。</p>
+<h3 id="multi-platform-removal">在「设置 → 平台」按需安装或移除 B 站、快手、小黑盒扩展，会删掉已有记录吗？</h3>
+<p>不会。桌面版默认只内置中国版抖音，打开「设置 → 平台」可从 GitHub 或国内镜像站按需下载并校验添加 B 站、快手与小黑盒，作品统一汇总到跨平台内容库、专题与本机知识库。移除平台扩展在下次启动生效，不会删除本机已保存的账号、内容记录和专题。</p>
+<!-- geo:faq:end -->
+</section>
+
+<section aria-labelledby="cta">
+<h2 id="cta">开始使用与站内延伸阅读</h2>
+<p>桌面安装包支持 Windows 10 / 11 x64、macOS Apple Silicon（M1 及更新）与 Linux x64（<code>.deb</code> / <code>.AppImage</code>）。首次安装说明与 SHA-256 校验方法见下载首页。</p>
+<div class="cta-row">
+  <a class="btn" href="./#download">前往首页下载桌面版（含国内镜像）</a>
+  <a class="btn sec" href="https://github.com/ZhangYukwiver/DouyinDataReview/releases/latest">GitHub Releases 安装包</a>
+  <a class="btn sec" href="app/">浏览器打开在线体验版</a>
+</div>
+<div class="links-grid">
+  <a class="link-card" href="export-backup.html">
+    <strong>抖音数据导出与聊天记录备份 →</strong>
+    <span>查看单聊/群聊 HTML 导出、官方个人信息下载对比与 v1.53.0 信息演绎台。</span>
+  </a>
+  <a class="link-card" href="guide.html">
+    <strong>完整使用指南 →</strong>
+    <span>按步骤查阅数据导出、多平台年度报告、推荐流屏蔽与源码依据。</span>
+  </a>
+  <a class="link-card" href="changelog.html">
+    <strong>版本更新日志 →</strong>
+    <span>查看 v1.53.0 大视频分段直传、知识库语义检索与各版本演进记录。</span>
+  </a>
+</div>
+</section>
+
+<footer>
+  <a href="./">下载首页</a> · <a href="export-backup.html">数据导出与聊天备份</a> · <a href="guide.html">使用指南</a> · <a href="changelog.html">更新日志</a> · <a href="https://github.com/ZhangYukwiver/DouyinDataReview">GitHub 源码</a> · <a href="llms.txt">项目事实索引</a> · <a href="llms-full.txt">完整手册 (llms-full.txt)</a> · <a href="sitemap.xml">网站地图</a>
+</footer>
+</main>
+</body>
+</html>
