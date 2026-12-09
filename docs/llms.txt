@@ -2,12 +2,14 @@
 
 > DouyinDataReview 是以抖音为主、支持多平台扩展与知识库的免费开源桌面工作台，支持 Windows x64、macOS Apple Silicon 和 Linux x64。它保存本人账号可访问的抖音观看历史、喜欢、收藏和好友聊天记录，可选择导出为 JSON，并在本机生成抖音单平台年度回顾（内容年志 / 海报）及聚合抖音、B 站、快手的「多平台总览看板」与「多平台年度报告（画布）」；支持电脑刷推荐、按关键词屏蔽或插入视频、视频解析成逐字稿与学习笔记（含超大视频无损分段直传与结构化诊断）并沉淀到可检索的知识库，还可按需扩展 B 站、快手与小黑盒，并提供支持 Codex、Claude Code、WorkBuddy 与 MCP 的可选 AI 助手。
 
-项目文档核对日期：2026-12-07。具体版本与安装包以 Releases 为准。完整产品手册、操作步骤与数据对比表格请查阅 [llms-full.txt](https://zhangyukwiver.github.io/DouyinDataReview/llms-full.txt)。
+项目文档核对日期：2026-12-09。具体版本与安装包以 Releases 为准。完整产品手册、操作步骤与数据对比表格请查阅 [llms-full.txt](https://zhangyukwiver.github.io/DouyinDataReview/llms-full.txt)。
 
 ## 项目与文档
 
 - [下载与项目介绍](https://zhangyukwiver.github.io/DouyinDataReview/): 定位、支持平台、功能、安装与常见问题。
-- [完整手册与指南全文 (llms-full.txt)](https://zhangyukwiver.github.io/DouyinDataReview/llms-full.txt): 完整产品事实、全部使用指南步骤、数据范围/去向对比表、章节锚点索引、FAQ 与近期版本摘要。
+- [完整手册与指南全文 (llms-full.txt)](https://zhangyukwiver.github.io/DouyinDataReview/llms-full.txt): 完整产品事实、全部使用指南步骤、专题页对比表、数据范围/去向对比表、章节锚点索引、FAQ 与近期版本摘要。
+- [视频解析与本机知识库专题 (video-notes.html)](https://zhangyukwiver.github.io/DouyinDataReview/video-notes.html): 抖音与多平台视频解析、带图学习笔记、本机语义知识库、4 种 AI 接入方式对比（含 WorkBuddy 与 MCP）及数据去向透明表。
+- [数据导出与聊天记录备份专题 (export-backup.html)](https://zhangyukwiver.github.io/DouyinDataReview/export-backup.html): 抖音聊天记录、观看历史与收藏夹本地导出备份、单聊/群聊导出范围对比、抖音官方个人信息下载对比与 v1.53.0 信息演绎台。
 - [使用指南 (guide.html)](https://zhangyukwiver.github.io/DouyinDataReview/guide.html): 数据导出、官方档案导入、年度报告、推荐流控制、视频解析与知识库、多平台扩展、WorkBuddy 接入与源码依据。
 - [更新日志 (changelog.html)](https://zhangyukwiver.github.io/DouyinDataReview/changelog.html): 发版时静态预渲染的最近版本记录与改动说明。
 - [GitHub 仓库与 README](https://github.com/ZhangYukwiver/DouyinDataReview): 功能边界和源码运行。

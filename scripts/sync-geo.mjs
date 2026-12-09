@@ -127,6 +127,33 @@ function sectionBodyToMarkdown(sectionInnerHtml, baseUrl) {
   return blocks.join("\n\n");
 }
 
+export function parseStructuredSections(html, pageUrl, fileLabel) {
+  const sections = [];
+  const seenIds = new Set();
+  for (const secMatch of html.matchAll(/<section\b[^>]*aria-labelledby="([a-z][a-z0-9-]*)"[^>]*>([\s\S]*?)<\/section>/giu)) {
+    const labelledBy = secMatch[1];
+    const inner = secMatch[2];
+    const h2Match = /<h2\b[^>]*id="([a-z][a-z0-9-]*)"[^>]*>([\s\S]*?)<\/h2>/iu.exec(inner);
+    if (!h2Match) throw new Error(`${fileLabel} section "${labelledBy}" is missing <h2 id="...">`);
+    const id = h2Match[1];
+    if (id !== labelledBy) {
+      throw new Error(`${fileLabel} section aria-labelledby="${labelledBy}" does not match h2 id="${id}"`);
+    }
+    if (seenIds.has(id)) throw new Error(`Duplicate section anchor id in ${fileLabel}: "${id}"`);
+    seenIds.add(id);
+
+    const heading = normalizeInlineHtml(h2Match[2], pageUrl);
+    sections.push({
+      id,
+      heading,
+      url: `${pageUrl}#${id}`,
+      markdown: sectionBodyToMarkdown(inner, pageUrl),
+    });
+  }
+  if (!sections.length) throw new Error(`${fileLabel} must contain at least one <section aria-labelledby="...">`);
+  return sections;
+}
+
 export function parseGuideDocument(guideHtml, guideUrl) {
   const navMatch = /<nav\b[^>]*aria-label="使用指南目录"[^>]*>([\s\S]*?)<\/nav>/iu.exec(guideHtml);
   if (!navMatch) throw new Error('docs/guide.html is missing <nav aria-label="使用指南目录">');
@@ -222,16 +249,17 @@ function buildMetadata(content, page) {
   const isHome = page.path === "index.html";
   const isGuide = page.path === "guide.html";
   const isChangelog = page.path === "changelog.html";
-  const ogImage = absolute("screenshots/dashboard-trace.jpg");
-  const ogImageAlt = "DouyinDataReview 持续报告界面，使用合成示例数据";
+  const pageType = page.type || (isHome ? "WebPage" : isGuide ? "TechArticle" : isChangelog ? "CollectionPage" : "WebPage");
+  const isArticle = pageType === "TechArticle";
+  const ogImage = absolute(page.ogImage || "screenshots/dashboard-trace.jpg");
+  const ogImageAlt = page.ogImageAlt || "DouyinDataReview 持续报告界面，使用合成示例数据";
 
-  const pageType = isHome ? "WebPage" : isGuide ? "TechArticle" : isChangelog ? "CollectionPage" : "WebPage";
   const webPage = {
     "@type": pageType,
     "@id": `${url}#page`,
     url,
     name: page.title,
-    ...(isGuide
+    ...(isArticle
       ? {
           headline: page.title,
           author: person,
@@ -247,7 +275,26 @@ function buildMetadata(content, page) {
     about: { "@id": softwareId },
   };
 
-  const breadcrumbName = isGuide ? "使用指南" : isChangelog ? "更新日志" : page.title;
+  const breadcrumbName = page.breadcrumb || (isGuide ? "使用指南" : isChangelog ? "更新日志" : page.title);
+  const pageFaqNode =
+    !isHome && Array.isArray(page.faq) && page.faq.length
+      ? [
+          {
+            "@type": "FAQPage",
+            "@id": `${url}#faq`,
+            url: `${url}#faq`,
+            inLanguage: "zh-CN",
+            isPartOf: { "@id": `${url}#page` },
+            mainEntity: page.faq.map(({ id, question, answer }) => ({
+              "@type": "Question",
+              "@id": `${url}#${id}`,
+              name: question,
+              acceptedAnswer: { "@type": "Answer", text: answer },
+            })),
+          },
+        ]
+      : [];
+
   const graph = isHome
     ? [
         { "@type": "WebSite", "@id": `${siteUrl}#website`, name, url: siteUrl, inLanguage: "zh-CN", publisher: person },
@@ -298,6 +345,7 @@ function buildMetadata(content, page) {
       ]
     : [
         webPage,
+        ...pageFaqNode,
         {
           "@type": "BreadcrumbList",
           itemListElement: [
@@ -314,7 +362,7 @@ function buildMetadata(content, page) {
     `<link rel="canonical" href="${escapeHtml(url)}">`,
     `<link rel="alternate" type="text/plain" href="${escapeHtml(absolute("llms.txt"))}" title="项目事实与文档索引">`,
     `<link rel="alternate" type="text/plain" href="${escapeHtml(absolute("llms-full.txt"))}" title="完整产品事实、使用指南与问答">`,
-    `<meta property="og:type" content="${isGuide ? "article" : "website"}">`,
+    `<meta property="og:type" content="${isArticle ? "article" : "website"}">`,
     `<meta property="og:locale" content="zh_CN">`,
     `<meta property="og:site_name" content="${escapeHtml(name)}">`,
     ...["title", "description", "url", "image"].map(
@@ -350,7 +398,9 @@ function buildLlmsSummary(content, guide) {
     "## 项目与文档",
     "",
     `- [下载与项目介绍](${siteUrl}): 定位、支持平台、功能、安装与常见问题。`,
-    `- [完整手册与指南全文 (llms-full.txt)](${absolute("llms-full.txt")}): 完整产品事实、全部使用指南步骤、数据范围/去向对比表、章节锚点索引、FAQ 与近期版本摘要。`,
+    `- [完整手册与指南全文 (llms-full.txt)](${absolute("llms-full.txt")}): 完整产品事实、全部使用指南步骤、专题页对比表、数据范围/去向对比表、章节锚点索引、FAQ 与近期版本摘要。`,
+    `- [视频解析与本机知识库专题 (video-notes.html)](${absolute("video-notes.html")}): 抖音与多平台视频解析、带图学习笔记、本机语义知识库、4 种 AI 接入方式对比（含 WorkBuddy 与 MCP）及数据去向透明表。`,
+    `- [数据导出与聊天记录备份专题 (export-backup.html)](${absolute("export-backup.html")}): 抖音聊天记录、观看历史与收藏夹本地导出备份、单聊/群聊导出范围对比、抖音官方个人信息下载对比与 v1.53.0 信息演绎台。`,
     `- [使用指南 (guide.html)](${absolute("guide.html")}): 数据导出、官方档案导入、年度报告、推荐流控制、视频解析与知识库、多平台扩展、WorkBuddy 接入与源码依据。`,
     `- [更新日志 (changelog.html)](${absolute("changelog.html")}): 发版时静态预渲染的最近版本记录与改动说明。`,
     `- [GitHub 仓库与 README](${repository}): 功能边界和源码运行。`,
@@ -377,7 +427,7 @@ function buildLlmsSummary(content, guide) {
   ].join("\n");
 }
 
-function buildLlmsFull(content, guide, releases) {
+function buildLlmsFull(content, guide, releases, topicPages = []) {
   const { name, siteUrl, repository, summary, pages, facts, features, faq } = content;
   const absolute = (url) => new URL(url, siteUrl).href;
   const releaseUrl = `${repository}/releases/latest`;
@@ -402,6 +452,29 @@ function buildLlmsFull(content, guide, releases) {
     .map((section) => `### ${section.heading} (\`#${section.id}\`)\n\n原文锚点：${section.url}\n\n${section.markdown}`)
     .join("\n\n");
 
+  const topicPagesMarkdown = topicPages
+    .map(({ page, sections }) => {
+      const pageUrl = absolute(page.url);
+      const secMd = sections
+        .filter((sec) => sec.id !== "faq" && sec.id !== "cta")
+        .map((sec) => `#### ${sec.heading} (\`#${sec.id}\`)\n\n${sec.markdown}`)
+        .join("\n\n");
+      const faqMd = Array.isArray(page.faq) && page.faq.length
+        ? `#### 专题常见问题\n\n${page.faq.map(({ question, answer }) => `- **${question}**：${answer}`).join("\n")}`
+        : "";
+      return [
+        `### ${page.breadcrumb || page.title} (${page.path})`,
+        "",
+        `专题页地址：${pageUrl}`,
+        "",
+        page.description,
+        "",
+        secMd,
+        ...(faqMd ? ["", faqMd] : []),
+      ].join("\n");
+    })
+    .join("\n\n");
+
   const recentReleasesMarkdown = releases
     .slice(0, 5)
     .map((release) => {
@@ -418,6 +491,8 @@ function buildLlmsFull(content, guide, releases) {
     "",
     `- 核对日期：${pages[0].modified}`,
     `- 官方网站与下载页：${siteUrl}`,
+    `- 视频解析与本机知识库专题：${absolute("video-notes.html")}`,
+    `- 数据导出与聊天记录备份专题：${absolute("export-backup.html")}`,
     `- 使用指南：${absolute("guide.html")}`,
     `- 更新日志：${absolute("changelog.html")}`,
     `- 精简索引（llms.txt）：${absolute("llms.txt")}`,
@@ -442,11 +517,15 @@ function buildLlmsFull(content, guide, releases) {
     "",
     guideFullMarkdown,
     "",
-    "## 5. 常见问题与明确边界",
+    "## 5. 场景专题页（含对比表与专属边界）",
+    "",
+    topicPagesMarkdown,
+    "",
+    "## 6. 常见问题与明确边界",
     "",
     faq.map(({ id, question, answer }) => `### ${question} (\`#${id}\`)\n\n原文锚点：${siteUrl}#${id}\n\n${answer}`).join("\n\n"),
     "",
-    "## 6. 近期版本更新摘要",
+    "## 7. 近期版本更新摘要",
     "",
     `完整最近版本见 [更新日志](${absolute("changelog.html")}) 与 [GitHub Releases](${repository}/releases)。`,
     "",
@@ -503,8 +582,18 @@ export async function syncGeo({ root = DEFAULT_ROOT, check = false } = {}) {
     if (!absolute(page.url).startsWith(siteUrl)) {
       throw new Error(`Page URL must stay within the project site: ${page.url}`);
     }
+    if (Array.isArray(page.faq)) {
+      if (new Set(page.faq.map(({ id }) => id)).size !== page.faq.length) {
+        throw new Error(`FAQ IDs must be unique in page ${page.path}`);
+      }
+      for (const item of page.faq) {
+        if (!/^[a-z][a-z0-9-]*$/u.test(item.id) || !item.question?.trim() || !item.answer?.trim()) {
+          throw new Error(`Invalid FAQ entry in page ${page.path}`);
+        }
+      }
+    }
   }
-  for (const requiredPage of ["index.html", "guide.html", "changelog.html"]) {
+  for (const requiredPage of ["index.html", "guide.html", "video-notes.html", "export-backup.html", "changelog.html"]) {
     if (!pages.some((page) => page.path === requiredPage)) {
       throw new Error(`docs/geo-content.json pages must include ${requiredPage}`);
     }
@@ -517,6 +606,7 @@ export async function syncGeo({ root = DEFAULT_ROOT, check = false } = {}) {
 
   const outputs = new Map();
   let guideParsed = null;
+  const topicPages = [];
 
   for (const page of pages) {
     const file = `docs/${page.path}`;
@@ -544,6 +634,16 @@ export async function syncGeo({ root = DEFAULT_ROOT, check = false } = {}) {
       guideParsed = parseGuideDocument(html, absolute(page.url));
     } else if (page.path === "changelog.html") {
       html = replaceBlock(html, "changelog", renderChangelogHtml(changelogData.releases));
+    } else {
+      if (Array.isArray(page.faq) && page.faq.length) {
+        html = replaceBlock(
+          html,
+          "faq",
+          page.faq.map(({ id, question, answer }) => `<h3 id="${id}">${escapeHtml(question)}</h3>\n<p>${escapeHtml(answer)}</p>`).join("\n"),
+        );
+      }
+      const sections = parseStructuredSections(html, absolute(page.url), file);
+      topicPages.push({ page, sections });
     }
     outputs.set(file, html);
   }
@@ -551,7 +651,7 @@ export async function syncGeo({ root = DEFAULT_ROOT, check = false } = {}) {
   if (!guideParsed) throw new Error("Failed to parse docs/guide.html");
 
   const llms = buildLlmsSummary(content, guideParsed);
-  const llmsFull = buildLlmsFull(content, guideParsed, changelogData.releases);
+  const llmsFull = buildLlmsFull(content, guideParsed, changelogData.releases, topicPages);
   const sitemap = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${pages
     .map((page) => `  <url><loc>${escapeHtml(absolute(page.url))}</loc><lastmod>${page.modified}</lastmod></url>`)
     .join("\n")}\n</urlset>\n`;

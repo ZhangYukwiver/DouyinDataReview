@@ -1,0 +1,415 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- geo:meta:start -->
+<title>抖音聊天记录、观看历史与收藏夹本地导出备份 · DouyinDataReview</title>
+<meta name="description" content="免费开源抖音数据导出与本地备份工具：保存观看历史、喜欢、收藏与好友聊天，支持单聊/群聊导出 HTML/TXT/JSON、官方档案与演绎台。">
+<meta name="robots" content="index, follow, max-image-preview:large">
+<link rel="canonical" href="https://zhangyukwiver.github.io/DouyinDataReview/export-backup.html">
+<link rel="alternate" type="text/plain" href="https://zhangyukwiver.github.io/DouyinDataReview/llms.txt" title="项目事实与文档索引">
+<link rel="alternate" type="text/plain" href="https://zhangyukwiver.github.io/DouyinDataReview/llms-full.txt" title="完整产品事实、使用指南与问答">
+<meta property="og:type" content="article">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:site_name" content="DouyinDataReview">
+<meta property="og:title" content="抖音聊天记录、观看历史与收藏夹本地导出备份 · DouyinDataReview">
+<meta property="og:description" content="免费开源抖音数据导出与本地备份工具：保存观看历史、喜欢、收藏与好友聊天，支持单聊/群聊导出 HTML/TXT/JSON、官方档案与演绎台。">
+<meta property="og:url" content="https://zhangyukwiver.github.io/DouyinDataReview/export-backup.html">
+<meta property="og:image" content="https://zhangyukwiver.github.io/DouyinDataReview/screenshots/chat-export-html-trace.jpg">
+<meta property="og:image:type" content="image/jpeg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="750">
+<meta property="og:image:alt" content="DouyinDataReview 抖音单聊离线 HTML 导出预览界面，使用合成示例数据">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="抖音聊天记录、观看历史与收藏夹本地导出备份 · DouyinDataReview">
+<meta name="twitter:description" content="免费开源抖音数据导出与本地备份工具：保存观看历史、喜欢、收藏与好友聊天，支持单聊/群聊导出 HTML/TXT/JSON、官方档案与演绎台。">
+<meta name="twitter:image" content="https://zhangyukwiver.github.io/DouyinDataReview/screenshots/chat-export-html-trace.jpg">
+<meta name="twitter:image:alt" content="DouyinDataReview 抖音单聊离线 HTML 导出预览界面，使用合成示例数据">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "TechArticle",
+      "@id": "https://zhangyukwiver.github.io/DouyinDataReview/export-backup.html#page",
+      "url": "https://zhangyukwiver.github.io/DouyinDataReview/export-backup.html",
+      "name": "抖音聊天记录、观看历史与收藏夹本地导出备份 · DouyinDataReview",
+      "headline": "抖音聊天记录、观看历史与收藏夹本地导出备份 · DouyinDataReview",
+      "author": {
+        "@type": "Person",
+        "name": "ZhangYukwiver",
+        "url": "https://github.com/ZhangYukwiver"
+      },
+      "publisher": {
+        "@type": "Person",
+        "name": "ZhangYukwiver",
+        "url": "https://github.com/ZhangYukwiver"
+      },
+      "image": "https://zhangyukwiver.github.io/DouyinDataReview/screenshots/chat-export-html-trace.jpg",
+      "mainEntityOfPage": {
+        "@type": "WebPage",
+        "@id": "https://zhangyukwiver.github.io/DouyinDataReview/export-backup.html"
+      },
+      "description": "免费开源抖音数据导出与本地备份工具：保存观看历史、喜欢、收藏与好友聊天，支持单聊/群聊导出 HTML/TXT/JSON、官方档案与演绎台。",
+      "inLanguage": "zh-CN",
+      "dateModified": "2026-12-09",
+      "isPartOf": {
+        "@id": "https://zhangyukwiver.github.io/DouyinDataReview/#website"
+      },
+      "about": {
+        "@id": "https://zhangyukwiver.github.io/DouyinDataReview/#software"
+      }
+    },
+    {
+      "@type": "FAQPage",
+      "@id": "https://zhangyukwiver.github.io/DouyinDataReview/export-backup.html#faq",
+      "url": "https://zhangyukwiver.github.io/DouyinDataReview/export-backup.html#faq",
+      "inLanguage": "zh-CN",
+      "isPartOf": {
+        "@id": "https://zhangyukwiver.github.io/DouyinDataReview/export-backup.html#page"
+      },
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "@id": "https://zhangyukwiver.github.io/DouyinDataReview/export-backup.html#chat-direct-vs-group",
+          "name": "抖音好友单聊和群聊的保存、导出方式有什么区别？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "好友单聊在勾选「读取聊天」后会保存在本机，支持单聊导出离线 HTML、TXT 或 JSON，常规 JSON 整包备份勾选聊天时也会包含已保存的好友消息并将语音经抖音转成文字。群聊正文不写入常规记录备份也不常驻本机；如需保存群聊，可在群聊页点击「导出记录」，按近 7 / 30 / 90 天或全部时间范围与发言人从抖音现读导出 HTML、TXT 或 JSON。"
+          }
+        },
+        {
+          "@type": "Question",
+          "@id": "https://zhangyukwiver.github.io/DouyinDataReview/export-backup.html#chat-send-disabled",
+          "name": "可以在 DouyinDataReview 里直接给好友发私信、转发视频或自动续火花吗？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "不可以。因平台风控与安全边界，工作台已关闭抖音私信发送与通过私信分享作品，也不提供自动续火花或绕过风控功能；工作台仅用于接收新消息、查看官方火花天数、导出本地归档以及在信息演绎台按时间轴回看会话，回复好友请直接使用抖音。"
+          }
+        },
+        {
+          "@type": "Question",
+          "@id": "https://zhangyukwiver.github.io/DouyinDataReview/export-backup.html#official-archive-compare",
+          "name": "已经下载了抖音官方「个人信息下载」的 JSON / ZIP，还要用这个工具吗？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "两者可以互补。你可以不登录抖音，直接在「账号与采集」的「或者导入个人档案」载入官方 JSON / ZIP 在本机生成统计与年度报告（该导入仅本次打开生效）；如果需要持续增量补读、按关键词搜索封面与批量 ZIP 下载视频，或把好友聊天导出为离线 HTML，则可以在桌面版登录本人账号长期留存。"
+          }
+        },
+        {
+          "@type": "Question",
+          "@id": "https://zhangyukwiver.github.io/DouyinDataReview/export-backup.html#chat-studio-usage",
+          "name": "v1.53.0 新增的「信息演绎台」有什么用？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "「信息演绎台」位于聊天页签内，可以把本机已保存的好友会话或现读出来的群聊带入三栏视图：左侧提供按日期分组的消息时间轴与精确时间跳转，中间还原仿抖音私信画面并支持导出离线 HTML，右侧可把聊天里的视频或图文分享卡关联到本机内容库作品，直接点击播放原片或查看解析笔记。"
+          }
+        },
+        {
+          "@type": "Question",
+          "@id": "https://zhangyukwiver.github.io/DouyinDataReview/export-backup.html#export-capacity-and-limit",
+          "name": "观看历史和收藏夹能备份多少条？能保证找回注册以来的全部记录吗？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "观看历史、喜欢、收藏每类不限条数，全部记录合计可存约 38 万条，快存满时会提前提示。但工具无法保证找回全部历史：只能读取抖音接口当前返回且本人账号有权访问的记录，也无法恢复平台已经不再返回的数据；导出 JSON 只保存记录数据，视频媒体文件需在内容库单独下载或批量打包 ZIP。"
+          }
+        }
+      ]
+    },
+    {
+      "@type": "BreadcrumbList",
+      "itemListElement": [
+        {
+          "@type": "ListItem",
+          "position": 1,
+          "name": "DouyinDataReview 下载",
+          "item": "https://zhangyukwiver.github.io/DouyinDataReview/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 2,
+          "name": "数据导出与聊天记录备份",
+          "item": "https://zhangyukwiver.github.io/DouyinDataReview/export-backup.html"
+        }
+      ]
+    }
+  ]
+}
+</script>
+<!-- geo:meta:end -->
+<link rel="icon" href="icon.png">
+<link rel="apple-touch-icon" href="icon.png">
+<meta name="theme-color" content="#f6f4ef" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#141412" media="(prefers-color-scheme: dark)">
+<style>
+:root{--bg:#f6f4ef;--card:#fff;--ink:#1c1b19;--sub:#6b675f;--line:#e4e0d6;--accent:#cc2b45;--code:#f0ede5}
+@media(prefers-color-scheme:dark){:root{--bg:#141412;--card:#1e1d1a;--ink:#eeebe3;--sub:#a29d92;--line:#33312c;--accent:#ff5570;--code:#2a2925}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.8 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
+main{max-width:880px;margin:auto;padding:32px 16px 64px}
+a{color:var(--accent);overflow-wrap:anywhere}
+nav{display:flex;gap:8px 20px;flex-wrap:wrap;margin:20px 0}
+nav a{padding:8px 0}
+nav.crumb{gap:6px;align-items:center;margin:0;font-size:14px;color:var(--sub)}
+nav.crumb a{padding:0}
+h1{font-size:30px;line-height:1.38;margin:20px 0 12px}
+h2{font-size:22px;line-height:1.5;margin:42px 0 12px}
+h3{font-size:18px;margin:24px 0 8px}
+p,ol,ul{margin:12px 0}
+li{margin:8px 0}
+code{background:var(--code);border-radius:4px;padding:1px 5px;font-size:.9em}
+.sub,footer{color:var(--sub);font-size:14px}
+.note{border-left:3px solid var(--accent);padding:12px 16px;background:var(--card);border-radius:0 10px 10px 0}
+.cta-row{display:flex;gap:12px;flex-wrap:wrap;margin:20px 0 8px}
+.btn{display:inline-block;text-align:center;background:var(--accent);color:#fff;text-decoration:none;font-weight:600;padding:10px 18px;border-radius:10px;font-size:15px}
+.btn.sec{background:var(--card);color:var(--ink);border:1px solid var(--line)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px;margin:18px 0}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 18px}
+.card h3{margin:0 0 6px;font-size:17px}
+.card p{margin:0;color:var(--sub);font-size:14px;line-height:1.65}
+.shot-card{margin:20px 0;padding:12px;background:var(--card);border:1px solid var(--line);border-radius:14px}
+.shot-card img{display:block;width:100%;height:auto;border-radius:10px;border:1px solid var(--line)}
+.shot-card figcaption{margin-top:10px;font-size:13.5px;color:var(--sub);line-height:1.6}
+.shot-pair{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:20px 0}
+.shot-pair .shot-card{margin:0}
+.table-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:10px;margin:20px 0}
+table{width:100%;min-width:620px;border-collapse:collapse;text-align:left;background:var(--card)}
+caption{text-align:left;font-weight:600;padding:12px}
+th,td{padding:12px;vertical-align:top;border-top:1px solid var(--line)}
+thead th{border-top:0}
+tbody th{min-width:132px}
+.links-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin:18px 0}
+.link-card{display:block;padding:14px 16px;background:var(--card);border:1px solid var(--line);border-radius:12px;text-decoration:none;color:var(--ink)}
+.link-card strong{display:block;color:var(--accent);margin-bottom:4px;font-size:15px}
+.link-card span{display:block;color:var(--sub);font-size:13.5px;line-height:1.55}
+footer{margin-top:48px;border-top:1px solid var(--line);padding-top:20px}
+:focus-visible{outline:3px solid var(--accent);outline-offset:4px}
+html{scroll-padding-top:24px}
+@media(max-width:640px){.shot-pair{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:480px){h1{font-size:25px}h2{font-size:20px}.cta-row .btn{width:100%}.grid,.links-grid{grid-template-columns:minmax(0,1fr)}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<nav class="crumb" aria-label="面包屑"><a href="./">DouyinDataReview 下载</a><span aria-hidden="true">/</span><span aria-current="page">数据导出与聊天记录备份</span></nav>
+<h1>抖音聊天记录、观看历史与收藏夹本地导出备份</h1>
+<p>想把本人中国版抖音账号的观看历史、喜欢、收藏和好友聊天留在自己电脑里，随时按关键词找回、离线翻看或换机迁移？<strong>DouyinDataReview</strong> 是一款免费、MIT 许可的非官方开源桌面工作台：支持按需选择读取与导出范围，单聊支持离线 <strong>HTML / TXT / JSON</strong> 归档，群聊支持按时间与成员现读导出，并兼容免登录导入抖音官方「个人信息下载」档案与 v1.53.0 新增的「信息演绎台」。</p>
+<div class="cta-row">
+  <a class="btn" href="./#download">国内镜像下载桌面版</a>
+  <a class="btn sec" href="https://github.com/ZhangYukwiver/DouyinDataReview/releases/latest">GitHub Releases</a>
+  <a class="btn sec" href="app/">免安装在线体验版</a>
+</div>
+<p class="sub">由项目维护者 ZhangYukwiver 维护 · 内容核对：<time datetime="2026-12-09">2026 年 12 月 9 日</time>（对应 v1.53.0 口径）· 本页演示图全部使用合成示例数据，不含任何真实账号或聊天隐私。</p>
+</header>
+
+<nav aria-label="本页目录"><a href="#workflow">三步建立本地副本</a><a href="#comparison">对比官方个人信息下载</a><a href="#chat-export">单聊与群聊导出范围</a><a href="#chat-studio">信息演绎台时间轴</a><a href="#backup-restore">勾选导出与批量下载</a><a href="#boundaries">诚实边界</a><a href="#faq">常见问题</a><a href="#cta">下载与延伸阅读</a></nav>
+
+<section aria-labelledby="workflow">
+<h2 id="workflow">三步给本人抖音记录留一份本地副本</h2>
+<p>无需一直开着网页滚动翻页，也不要求安装浏览器插件即可完成数据同步与本地归档（仅在 Chrome / Edge 网页过滤推荐流时才需要安装一次扩展）。</p>
+<ol>
+  <li><strong>连接本人账号（三种登录方式任选）</strong>：在桌面版「账号与采集」首屏用抖音 App 扫码；或直接读取本机已登录的抖音电脑客户端登录态（只读本地凭据，不驱动客户端、不开调试端口；macOS 首次读取钥匙串需点允许）；或从 Chrome 144+、带远程调试开关的 Edge、macOS Comet 导入凭据。导入成功后自动断开调试连接，凭据有效期内可关闭浏览器。</li>
+  <li><strong>自选读取范围</strong>：核对账号后可分别勾选「读取视频」和／或「读取聊天」（首次默认只勾选视频），不同账号独立保存会话与记录。观看历史、喜欢、收藏每类不限条数，全部记录合计可存约 38 万条，快存满时会提前提示。</li>
+  <li><strong>持续增量补读与本地检索</strong>：桌面版关闭窗口后留在托盘或菜单栏，默认每 3 小时自动增量补读一次（可在设置中关闭）；已入库的作品可在内容库按标题、作者、话题或音乐秒搜，所有本地统计与年度报告均在本机计算、不接外部 AI。</li>
+</ol>
+<div class="shot-pair">
+  <figure class="shot-card">
+    <img src="screenshots/setup-trace.jpg" alt="DouyinDataReview 账号与采集界面：连接本地采集器并读取观看历史、喜欢、收藏与聊天，使用合成示例数据" width="1200" height="750" loading="lazy">
+    <figcaption>账号与采集界面（合成示例数据）：支持本地采集、增量补读，也支持免登录导入个人档案。</figcaption>
+  </figure>
+  <figure class="shot-card">
+    <img src="screenshots/records-trace.jpg" alt="DouyinDataReview 内容库界面：按观看历史、喜欢、收藏分栏管理与搜索作品，使用合成示例数据" width="1200" height="750" loading="lazy">
+    <figcaption>内容库界面（合成示例数据）：按类型分栏检索已保存作品，支持单条或批量 ZIP 下载。</figcaption>
+  </figure>
+</div>
+</section>
+
+<section aria-labelledby="comparison">
+<h2 id="comparison">抖音官方「个人信息下载」 vs DouyinDataReview 对比</h2>
+<p>如果你只需要偶尔向平台申请一份官方数据副本，或者已经从抖音 App 拿到了官方「个人信息下载」压缩包，下面的对比能帮你看清两者各自的定位与互补方式：</p>
+<div class="table-wrap" role="region" aria-label="抖音官方个人信息下载与 DouyinDataReview 对比表，可横向滚动" tabindex="0">
+<table>
+  <caption>抖音官方「个人信息下载」与 DouyinDataReview 本地备份对比</caption>
+  <thead>
+    <tr>
+      <th scope="col">对比维度</th>
+      <th scope="col">抖音官方「个人信息下载」</th>
+      <th scope="col">DouyinDataReview（本地开源工作台）</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <th scope="row">获取方式与节奏</th>
+      <td>在官方渠道提交申请、等待打包后下载 JSON / ZIP，属于一次性快照</td>
+      <td>本机分页读取本人当前可访问的接口，桌面版支持每 3 小时增量补读，越早开始攒得越全</td>
+    </tr>
+    <tr>
+      <th scope="row">是否需要登录</th>
+      <td>需在抖音官方账号内申请下载</td>
+      <td>在线采集需本人登录；如果已有官方 JSON / ZIP 档案，可<strong>免登录</strong>直接导入本工具生成报告</td>
+    </tr>
+    <tr>
+      <th scope="row">单聊与群聊导出</th>
+      <td>按官方档案实际包含字段提供，通常难以直接按聊天气泡排版阅读</td>
+      <td>好友单聊保存本机，支持导出仿抖音原生排版的离线 <strong>HTML / TXT / JSON</strong>；群聊可在群聊页按时间范围与成员现读导出 HTML / TXT / JSON</td>
+    </tr>
+    <tr>
+      <th scope="row">语音消息处理</th>
+      <td>通常仅含原始记录字段，不便直接阅读语音文字</td>
+      <td>聊天页支持播放语音与右键转文字；常规 JSON 导出勾选聊天时，语音会经抖音转成文字写入备份（需联网并登录原账号）</td>
+    </tr>
+    <tr>
+      <th scope="row">作品查找与视频下载</th>
+      <td>原始 JSON 文本不便浏览封面，也不直接打包视频文件</td>
+      <td>内容库支持按标题、作者、话题、音乐检索，支持单条下载、多选批量 ZIP 下载与图文全图保存</td>
+    </tr>
+    <tr>
+      <th scope="row">本地统计与年度报告</th>
+      <td>仅提供原始文件，无可视化报告</td>
+      <td>纯本地计算持续报告（30 天 / 90 天）、抖音单平台「内容年志」「海报」年度报告（可导出 HTML 与 1080 × 1440 PNG），以及聚合抖音 / B 站 / 快手的多平台看板</td>
+    </tr>
+    <tr>
+      <th scope="row">数据完整度边界</th>
+      <td>以平台官方提供的档案字段与时间范围为准</td>
+      <td>仅能读取接口当前返回且账号有权访问的记录，不保证取回全部历史；两者可配合互补</td>
+    </tr>
+  </tbody>
+</table>
+</div>
+<p class="note"><strong>免登录导入官方档案提示</strong>：在「账号与采集」页点击「或者导入个人档案 → 选择文件」，即可直接载入抖音官方导出的 JSON 或 ZIP 生成本地报告。该导入仅在本次打开期间生效，关闭应用后需重新选择文件；而本应用导出的 JSON 备份则可通过「并入本机记录」长期留存。</p>
+</section>
+
+<section aria-labelledby="chat-export">
+<h2 id="chat-export">单聊与群聊导出范围：离线 HTML 预览与隐私边界</h2>
+<p>工作台把好友单聊和群聊做了清晰区分，方便你清楚知道「界面里看到的」和「常规备份文件里保存的」分别包含什么：</p>
+<div class="table-wrap" role="region" aria-label="单聊与群聊导出范围对比表，可横向滚动" tabindex="0">
+<table>
+  <caption>好友单聊与群聊的本地存储与导出范围说明</caption>
+  <thead>
+    <tr>
+      <th scope="col">会话类型</th>
+      <th scope="col">本地保存策略</th>
+      <th scope="col">单会话导出格式</th>
+      <th scope="col">筛选与语音说明</th>
+      <th scope="col">常规 JSON 整包备份是否包含</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <th scope="row">好友单聊</th>
+      <td>自动保存在本机（需在导入凭据时勾选「读取聊天」），持续接收新消息并显示官方火花天数</td>
+      <td>支持导出 <strong>HTML / TXT / JSON</strong>（HTML 离线单文件断网可打开、可 Ctrl+F 搜索与打印 PDF）</td>
+      <td>支持单聊离线 HTML 还原文字、引用回复、已转文字语音条、视频/图文分享卡与时间分割线</td>
+      <td>包含（在「设置 → 数据」导出时默认不勾选聊天，需手动勾选；勾选后语音经抖音转文字写进 JSON）</td>
+    </tr>
+    <tr>
+      <th scope="row">群聊</th>
+      <td>群聊正文<strong>不常驻本机</strong>；仅保留会话摘要与统计</td>
+      <td>在群聊页点「导出记录」，按范围从抖音现读后导出 <strong>HTML / TXT / JSON</strong></td>
+      <td>可选近 7 天、近 30 天、近 90 天或全部（受平台最多返回约一年限制），并支持按发言人勾选（全选 / 只选我）；媒体保留链接、语音未转写</td>
+      <td>不包含群聊正文（常规备份仅含会话信息与统计）</td>
+    </tr>
+  </tbody>
+</table>
+</div>
+<p class="note"><strong>重要功能口径说明</strong>：因平台风控与合规考量，工作台<strong>已关闭抖音私信发送与通过私信分享作品</strong>，仅保留接收消息、查看火花天数、导出归档与演绎台回看能力；需要回复好友请直接使用抖音 App 或官方客户端。</p>
+<figure class="shot-card">
+  <img src="screenshots/chat-export-html-trace.jpg" alt="DouyinDataReview 真实单聊离线 HTML 导出预览：仿抖音气泡、语音转文字、引用回复、视频分享卡与底部范围说明，使用合成示例数据" width="1200" height="750" loading="lazy">
+  <figcaption>单聊离线 HTML 导出预览（由仓库真实导出器 <code>conversationHtml.ts</code> 配合纯合成示例数据渲染）：单个 HTML 文件无需联网即可用浏览器打开搜索或打印存 PDF，底部自动附带导出范围说明。</figcaption>
+</figure>
+<figure class="shot-card">
+  <img src="screenshots/chat-trace.jpg" alt="DouyinDataReview 聊天工作台界面：会话列表、好友消息与本地保存状态，使用合成示例数据" width="1200" height="750" loading="lazy">
+  <figcaption>工作台聊天页（合成示例数据）：左侧按好友与群聊分类筛选，右侧查看本机已保存的对话记录与分享卡片。</figcaption>
+</figure>
+</section>
+
+<section aria-labelledby="chat-studio">
+<h2 id="chat-studio">v1.53.0 信息演绎台：沿时间轴回看会话并关联本地内容库</h2>
+<p>面对动辄上千条的长期好友对话，传统向上翻页很难快速定位到某一天聊过的那条视频。<code>v1.53.0</code> 在聊天页新增了<strong>「信息演绎台」</strong>，可以把本机好友会话或现读出来的群聊直接带入三栏视图：</p>
+<ul>
+  <li><strong>左栏消息时间轴</strong>：按日期自动分组，支持输入具体日期与时刻一键跳转、按发送人或关键词筛选定位单条消息。</li>
+  <li><strong>中栏仿抖音私信画面</strong>：贴合原生私信比例、时间分割线、火花图标、气泡渐变与卡片版式，并支持切换到纯净预览与导出离线 HTML。</li>
+  <li><strong>右栏属性与内容库关联</strong>：将对话里的视频或图文分享卡与本机内容库里的对应作品关联后，无需切出页面即可直接打开播放原片或查阅已生成的视频解析笔记。</li>
+</ul>
+<figure class="shot-card">
+  <img src="screenshots/chat-studio-trace.jpg" alt="DouyinDataReview v1.53.0 信息演绎台三栏界面：左侧消息时间轴、中间仿抖音私信画面、右侧消息属性与本地内容库关联，使用合成示例数据" width="1200" height="750" loading="lazy">
+  <figcaption>v1.53.0 信息演绎台示例（合成示例数据）：左侧按日期和时间点跳转，右侧直接将视频分享卡关联到本地内容库与知识库作品。</figcaption>
+</figure>
+</section>
+
+<section aria-labelledby="backup-restore">
+<h2 id="backup-restore">按需勾选导出 JSON、批量视频下载与换机迁移</h2>
+<div class="grid">
+  <div class="card">
+    <h3>按类与时间范围导出 JSON</h3>
+    <p>在「设置 → 数据」点「导出数据」，可自由勾选观看历史、喜欢的视频、收藏的视频与聊天数据，并按全部 / 近一年 / 近 30 天 / 近 7 天筛选观看历史与聊天（喜欢和收藏平台几乎不提供时间，全量导出）。导出仅读取本机已有记录。</p>
+  </div>
+  <div class="card">
+    <h3>视频与图文媒体下载</h3>
+    <p>JSON 备份只含元数据与记录，不包含大体积视频文件。需要长期离线留存媒体时，可在内容库单条下载、多选打包成 ZIP 批量下载，或下载图文作品的全部图片，默认存至系统「下载/抖音视频」（可更改目录）。</p>
+  </div>
+  <div class="card">
+    <h3>换电脑无痛迁移</h3>
+    <p>在新电脑打开「账号与采集」，选择之前导出的 JSON 备份文件并点击「并入本机记录」，即可恢复历史记录与文件夹归类。备份文件不包含登录凭据，继续在线补读时重新扫码或导入凭据即可。</p>
+  </div>
+</div>
+</section>
+
+<section aria-labelledby="boundaries">
+<h2 id="boundaries">诚实边界与数据安全提醒</h2>
+<ul>
+  <li><strong>不保证找回全部历史</strong>：DouyinDataReview 仅能读取平台接口当前返回且本人账号有权访问的数据，无法恢复平台已停止返回、已删除或无权限访问的历史记录。</li>
+  <li><strong>非官方开源工具与账号风险</strong>：项目采用 MIT 许可，与抖音、字节跳动无任何隶属或授权关系；采集依赖未公开承诺的私有接口，可能随平台调整失效或触发账号风控，不提供任何绕过风控、自动续火花或批量私信功能。</li>
+  <li><strong>个人凭据与备份安全</strong>：本地登录凭据、聊天记录与导出的 HTML / JSON 文件均保存在你自己的设备上，包含个人敏感信息，请妥善保管并在分享年度报告或截图前检查是否需要开启「隐私模式」。</li>
+</ul>
+</section>
+
+<section aria-labelledby="faq">
+<h2 id="faq">常见问题</h2>
+<!-- geo:faq:start -->
+<h3 id="chat-direct-vs-group">抖音好友单聊和群聊的保存、导出方式有什么区别？</h3>
+<p>好友单聊在勾选「读取聊天」后会保存在本机，支持单聊导出离线 HTML、TXT 或 JSON，常规 JSON 整包备份勾选聊天时也会包含已保存的好友消息并将语音经抖音转成文字。群聊正文不写入常规记录备份也不常驻本机；如需保存群聊，可在群聊页点击「导出记录」，按近 7 / 30 / 90 天或全部时间范围与发言人从抖音现读导出 HTML、TXT 或 JSON。</p>
+<h3 id="chat-send-disabled">可以在 DouyinDataReview 里直接给好友发私信、转发视频或自动续火花吗？</h3>
+<p>不可以。因平台风控与安全边界，工作台已关闭抖音私信发送与通过私信分享作品，也不提供自动续火花或绕过风控功能；工作台仅用于接收新消息、查看官方火花天数、导出本地归档以及在信息演绎台按时间轴回看会话，回复好友请直接使用抖音。</p>
+<h3 id="official-archive-compare">已经下载了抖音官方「个人信息下载」的 JSON / ZIP，还要用这个工具吗？</h3>
+<p>两者可以互补。你可以不登录抖音，直接在「账号与采集」的「或者导入个人档案」载入官方 JSON / ZIP 在本机生成统计与年度报告（该导入仅本次打开生效）；如果需要持续增量补读、按关键词搜索封面与批量 ZIP 下载视频，或把好友聊天导出为离线 HTML，则可以在桌面版登录本人账号长期留存。</p>
+<h3 id="chat-studio-usage">v1.53.0 新增的「信息演绎台」有什么用？</h3>
+<p>「信息演绎台」位于聊天页签内，可以把本机已保存的好友会话或现读出来的群聊带入三栏视图：左侧提供按日期分组的消息时间轴与精确时间跳转，中间还原仿抖音私信画面并支持导出离线 HTML，右侧可把聊天里的视频或图文分享卡关联到本机内容库作品，直接点击播放原片或查看解析笔记。</p>
+<h3 id="export-capacity-and-limit">观看历史和收藏夹能备份多少条？能保证找回注册以来的全部记录吗？</h3>
+<p>观看历史、喜欢、收藏每类不限条数，全部记录合计可存约 38 万条，快存满时会提前提示。但工具无法保证找回全部历史：只能读取抖音接口当前返回且本人账号有权访问的记录，也无法恢复平台已经不再返回的数据；导出 JSON 只保存记录数据，视频媒体文件需在内容库单独下载或批量打包 ZIP。</p>
+<!-- geo:faq:end -->
+</section>
+
+<section aria-labelledby="cta">
+<h2 id="cta">下载桌面版与站内延伸阅读</h2>
+<p>桌面版支持 Windows 10 / 11 x64、macOS Apple Silicon（M1 及更新）与 Linux x64（<code>.deb</code> / <code>.AppImage</code>），也可以先在浏览器里体验合成数据年度报告与在线工作台。</p>
+<div class="cta-row">
+  <a class="btn" href="./#download">前往首页下载桌面版（含国内镜像）</a>
+  <a class="btn sec" href="https://github.com/ZhangYukwiver/DouyinDataReview/releases/latest">GitHub Releases 安装包</a>
+  <a class="btn sec" href="app/">免安装在线体验版</a>
+  <a class="btn sec" href="demo/story-entry.html">预览抖音示例年度报告</a>
+</div>
+<div class="links-grid">
+  <a class="link-card" href="video-notes.html">
+    <strong>视频解析与本机语义知识库 →</strong>
+    <span>把收藏的抖音 / B 站 / 快手视频解析成带图学习笔记，支持 WorkBuddy 与本机 MCP。</span>
+  </a>
+  <a class="link-card" href="guide.html">
+    <strong>完整使用指南 →</strong>
+    <span>查看多平台年度报告、推荐流关键词屏蔽、数据去向与全部源码依据。</span>
+  </a>
+  <a class="link-card" href="changelog.html">
+    <strong>版本更新日志 →</strong>
+    <span>查看 v1.53.0 信息演绎台、单聊/群聊 HTML 导出与多平台扩展演进。</span>
+  </a>
+</div>
+</section>
+
+<footer>
+  <a href="./">下载首页</a> · <a href="video-notes.html">视频解析与知识库</a> · <a href="guide.html">使用指南</a> · <a href="changelog.html">更新日志</a> · <a href="https://github.com/ZhangYukwiver/DouyinDataReview">GitHub 源码</a> · <a href="llms.txt">项目事实索引</a> · <a href="llms-full.txt">完整手册 (llms-full.txt)</a> · <a href="sitemap.xml">网站地图</a>
+</footer>
+</main>
+</body>
+</html>

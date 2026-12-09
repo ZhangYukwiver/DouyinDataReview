@@ -239,20 +239,36 @@ describe("sync-geo & repository SEO/GEO invariants", () => {
   it("passes full repo syncGeo check and satisfies SEO/GEO static invariants", async () => {
     const result = await syncGeo({ root: REPO_ROOT, check: true });
     expect(result.stale).toEqual([]);
-    expect(result.count).toBe(8);
+    expect(result.count).toBe(10);
 
-    // Home meta description stays concise (<= 80 chars for Chinese SERP).
+    // Home and evergreen topic meta descriptions stay concise (<= 80 chars for Chinese SERP).
     const geo = JSON.parse(await readFile(path.join(REPO_ROOT, "docs/geo-content.json"), "utf8"));
-    const home = geo.pages.find((p) => p.path === "index.html");
-    expect(home.description.length).toBeLessThanOrEqual(80);
+    for (const concisePath of ["index.html", "video-notes.html", "export-backup.html"]) {
+      const page = geo.pages.find((p) => p.path === concisePath);
+      expect(page, `${concisePath} missing in geo-content.json`).toBeTruthy();
+      expect(page.description.length).toBeLessThanOrEqual(80);
+    }
 
-    // Mirrors match byte-for-byte.
-    expect(await readFile(path.join(REPO_ROOT, "llms.txt"), "utf8")).toBe(
-      await readFile(path.join(REPO_ROOT, "docs/llms.txt"), "utf8"),
-    );
-    expect(await readFile(path.join(REPO_ROOT, "llms-full.txt"), "utf8")).toBe(
-      await readFile(path.join(REPO_ROOT, "docs/llms-full.txt"), "utf8"),
-    );
+    // Sitemap contains all five public pages.
+    const sitemapXml = await readFile(path.join(REPO_ROOT, "docs/sitemap.xml"), "utf8");
+    const sitemapUrls = parseSitemapUrls(sitemapXml);
+    expect(sitemapUrls).toEqual([
+      "https://zhangyukwiver.github.io/DouyinDataReview/",
+      "https://zhangyukwiver.github.io/DouyinDataReview/guide.html",
+      "https://zhangyukwiver.github.io/DouyinDataReview/video-notes.html",
+      "https://zhangyukwiver.github.io/DouyinDataReview/export-backup.html",
+      "https://zhangyukwiver.github.io/DouyinDataReview/changelog.html",
+    ]);
+
+    // Mirrors match byte-for-byte and index both evergreen pages.
+    const llmsTxt = await readFile(path.join(REPO_ROOT, "llms.txt"), "utf8");
+    const llmsFullTxt = await readFile(path.join(REPO_ROOT, "llms-full.txt"), "utf8");
+    expect(llmsTxt).toBe(await readFile(path.join(REPO_ROOT, "docs/llms.txt"), "utf8"));
+    expect(llmsFullTxt).toBe(await readFile(path.join(REPO_ROOT, "docs/llms-full.txt"), "utf8"));
+    expect(llmsTxt).toContain("video-notes.html");
+    expect(llmsTxt).toContain("export-backup.html");
+    expect(llmsFullTxt).toContain("video-notes.html");
+    expect(llmsFullTxt).toContain("export-backup.html");
 
     // No invalid docs/robots.txt; root template exists and allows AI search bots.
     await expect(access(path.join(REPO_ROOT, "docs/robots.txt"))).rejects.toThrow();
@@ -262,14 +278,33 @@ describe("sync-geo & repository SEO/GEO invariants", () => {
     expect(robotsTemplate).toContain("User-agent: Claude-SearchBot");
     expect(robotsTemplate).toContain("Sitemap: https://zhangyukwiver.github.io/DouyinDataReview/sitemap.xml");
 
-    // All three public pages carry valid JSON-LD.
-    for (const file of ["docs/index.html", "docs/guide.html", "docs/changelog.html"]) {
+    // All five public pages carry valid JSON-LD, and evergreen pages include TechArticle + FAQPage + BreadcrumbList matching visible FAQ.
+    for (const file of [
+      "docs/index.html",
+      "docs/guide.html",
+      "docs/video-notes.html",
+      "docs/export-backup.html",
+      "docs/changelog.html",
+    ]) {
       const html = await readFile(path.join(REPO_ROOT, file), "utf8");
       const match = /<script type="application\/ld\+json">\s*([\s\S]*?)\s*<\/script>/u.exec(html);
       expect(match, `${file} missing JSON-LD`).toBeTruthy();
       const parsed = JSON.parse(match[1]);
       expect(parsed["@context"]).toBe("https://schema.org");
       expect(Array.isArray(parsed["@graph"])).toBe(true);
+
+      if (file === "docs/video-notes.html" || file === "docs/export-backup.html") {
+        const types = parsed["@graph"].map((node) => node["@type"]);
+        expect(types).toContain("TechArticle");
+        expect(types).toContain("FAQPage");
+        expect(types).toContain("BreadcrumbList");
+        const faqNode = parsed["@graph"].find((node) => node["@type"] === "FAQPage");
+        expect(faqNode.mainEntity.length).toBeGreaterThanOrEqual(4);
+        for (const q of faqNode.mainEntity) {
+          expect(html).toContain(q.name);
+          expect(html).toContain(q.acceptedAnswer.text);
+        }
+      }
     }
   });
 });
