@@ -10,6 +10,13 @@ export class WorkbuddyError extends Error {
 const offline = () => new WorkbuddyError("local_not_running", "请先打开 WorkBuddy 桌面版并登录，再点「重新检测」。");
 const disconnected = () => new WorkbuddyError("local_connection", "与 WorkBuddy 的连接已断开。请确认 WorkBuddy 正在运行，再试一次。");
 
+export function isValidWorkbuddyEndpoint(endpoint, platform = process.platform) {
+  if (typeof endpoint !== "string" || !endpoint) return false;
+  return platform === "win32"
+    ? /^\\\\\.\\pipe\\[^\\/]+$/iu.test(endpoint)
+    : path.isAbsolute(endpoint);
+}
+
 function sessionProof(ticket, role, endpoint, clientNonce, serverNonce) {
   const parts = [];
   for (const value of [role === "server" ? "wbipc-s" : "wbipc-c", "1", endpoint, clientNonce, serverNonce]) {
@@ -20,20 +27,20 @@ function sessionProof(ticket, role, endpoint, clientNonce, serverNonce) {
   return createHmac("sha256", Buffer.from(ticket, "utf8")).update(Buffer.concat(parts)).digest("base64url");
 }
 
-export async function connectWorkbuddy({ configDir, signal, timeoutMs = 8_000 }) {
+export async function connectWorkbuddy({ configDir, signal, timeoutMs = 8_000, platform = process.platform }) {
   signal?.throwIfAborted();
   const file = path.join(configDir, "wbipc", "endpoint.json");
   let discovery;
   try {
     const info = await lstat(file);
-    if (!info.isFile() || info.size > 4096 || process.platform !== "win32" &&
-        ((info.mode & 0o077) !== 0 || info.uid !== process.getuid())) throw offline();
-    discovery = JSON.parse(await readFile(file, "utf8"));
+    if (!info.isFile() || info.size > 16_384 || (platform !== "win32" &&
+        ((info.mode & 0o022) !== 0 || info.uid !== process.getuid()))) throw offline();
+    const raw = (await readFile(file, "utf8")).replace(/^\uFEFF/u, "");
+    discovery = JSON.parse(raw);
   } catch { throw offline(); }
   const { endpoint, ticket } = discovery ?? {};
-  if (typeof endpoint !== "string" || typeof ticket !== "string" || ticket.length < 32 || ticket.length > 256 ||
-      (process.platform === "win32" ? !endpoint.startsWith("\\\\.\\pipe\\wbipc-") : !path.isAbsolute(endpoint))) throw offline();
-  if (process.platform !== "win32") {
+  if (!isValidWorkbuddyEndpoint(endpoint, platform) || typeof ticket !== "string" || ticket.length < 16 || ticket.length > 1024) throw offline();
+  if (platform !== "win32") {
     try { const info = await lstat(endpoint); if (!info.isSocket() || info.uid !== process.getuid()) throw offline(); }
     catch { throw offline(); }
   }
@@ -150,8 +157,42 @@ export async function probeWorkbuddy(options) {
   client.close();
 }
 
-export async function converseWorkbuddy({ configDir, model, systemPrompt, prompt, mcp, signal, onText = () => {}, onDelta = () => {} }) {
-  const client = await connectWorkbuddy({ configDir, signal });
+export async function hasWorkbuddyEndpoint(configDir) {
+  if (typeof configDir !== "string" || !configDir) return false;
+  try {
+    const info = await lstat(path.join(configDir, "wbipc", "endpoint.json"));
+    return info.isFile();
+  } catch {
+    return false;
+  }
+}
+
+const errorPriority = (error) => {
+  const code = error?.code;
+  if (code === "local_login" || code === "local_unsupported") return 3;
+  if (code === "local_connection") return 2;
+  if (code === "local_not_running") return 1;
+  return 0;
+};
+
+export async function probeWorkbuddyDirs(configDirs, { signal, timeoutMs = 5_000, platform = process.platform } = {}) {
+  let hasEndpoint = false;
+  let bestError = null;
+  for (const configDir of new Set((configDirs ?? []).filter((item) => typeof item === "string" && item.trim()))) {
+    if (await hasWorkbuddyEndpoint(configDir)) hasEndpoint = true;
+    try {
+      await probeWorkbuddy({ configDir, signal, timeoutMs, platform });
+      return { ok: true, configDir, endpointFile: path.join(configDir, "wbipc", "endpoint.json"), hasEndpoint: true };
+    } catch (error) {
+      if (signal?.aborted || error?.name === "AbortError") throw error;
+      if (!bestError || errorPriority(error) > errorPriority(bestError)) bestError = error;
+    }
+  }
+  return { ok: false, error: bestError ?? offline(), hasEndpoint };
+}
+
+export async function converseWorkbuddy({ configDir, model, systemPrompt, prompt, mcp, signal, onText = () => {}, onDelta = () => {}, platform = process.platform }) {
+  const client = await connectWorkbuddy({ configDir, signal, platform });
   try {
     // 和接口模式共用工具循环；WorkBuddy 只收到应用明确提供的工具，没有桌面端的文件/命令权限。
     const { runConversation } = await import("./assistant/chat.mjs");

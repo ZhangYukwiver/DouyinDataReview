@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -7,7 +7,7 @@ import readline from "node:readline";
 import { afterEach, expect, it } from "vitest";
 import { createLocalAi, withoutHostVars } from "./localAi.mjs";
 import { openMcp } from "./assistant/mcp.mjs";
-import { connectWorkbuddy, probeWorkbuddy } from "./workbuddyIpc.mjs";
+import { connectWorkbuddy, isValidWorkbuddyEndpoint, probeWorkbuddy } from "./workbuddyIpc.mjs";
 
 const cleanups = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
@@ -20,7 +20,7 @@ function proof(ticket, side, endpoint, clientNonce, serverNonce) {
 }
 const sse = (delta, finish = "stop") => `data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason: finish }] })}\n\ndata: [DONE]\n\n`;
 
-async function desktop({ mode = "ready", respond } = {}) {
+async function desktop({ mode = "ready", respond, configSubdir = "", injectResolve = true, env = {}, bom = false, endpointMode = 0o600 } = {}) {
   const directory = await mkdtemp(path.join(tmpdir(), "dy-workbuddy-"));
   cleanups.push(() => rm(directory, { recursive: true, force: true }));
   const endpoint = process.platform === "win32" ? `\\\\.\\pipe\\wbipc-dy-test-${randomUUID()}` : path.join(directory, "desktop.sock");
@@ -65,15 +65,44 @@ async function desktop({ mode = "ready", respond } = {}) {
     });
   });
   await new Promise((resolve, reject) => { server.once("error", reject); server.listen(endpoint, resolve); });
-  cleanups.push(async () => { for (const socket of sockets) socket.destroy(); await new Promise(resolve => server.close(resolve)); });
-  await mkdir(path.join(directory, "wbipc"));
-  await writeFile(path.join(directory, "wbipc", "endpoint.json"), JSON.stringify({ endpoint, ticket }), { mode: 0o600 });
+  let serverClosed = false;
+  const closeServer = async () => {
+    if (serverClosed) return;
+    serverClosed = true;
+    for (const socket of sockets) socket.destroy();
+    await new Promise(resolve => server.close(resolve));
+  };
+  cleanups.push(closeServer);
+  const configDir = configSubdir ? path.join(directory, configSubdir) : directory;
+  await mkdir(path.join(configDir, "wbipc"), { recursive: true });
+  const endpointFile = path.join(configDir, "wbipc", "endpoint.json");
+  await writeFile(endpointFile, `${bom ? "\uFEFF" : ""}${JSON.stringify({ endpoint, ticket })}`, { mode: endpointMode });
+  if (process.platform !== "win32") await chmod(endpointFile, endpointMode);
   const version = path.join(directory, "version.cjs");
   await writeFile(version, "console.log('2.161.0');\n");
-  const ai = createLocalAi({ dataDirectory: directory, proxy: async () => null, shellEnv: async () => withoutHostVars(process.env),
-    resolve: async () => ({ command: process.execPath, prefix: [version], path: version, env: {}, workbuddy: { configDir: directory } }) });
+  const resolveOption = typeof injectResolve === "function"
+    ? { resolve: () => injectResolve(directory, version) }
+    : injectResolve
+      ? { resolve: async () => ({ command: process.execPath, prefix: [version], path: version, env: {}, workbuddy: { configDir } }) }
+      : {};
+  const ai = createLocalAi({
+    dataDirectory: path.join(directory, "data"),
+    home: directory,
+    proxy: async () => null,
+    shellEnv: async () => ({
+      ...withoutHostVars(process.env),
+      HOME: directory,
+      PATH: "",
+      XDG_CONFIG_HOME: path.join(directory, ".config"),
+      APPDATA: path.join(directory, "AppData", "Roaming"),
+      LOCALAPPDATA: path.join(directory, "AppData", "Local"),
+      ...env,
+    }),
+    run: injectResolve ? undefined : async () => ({ code: 1, stdout: "", stderr: "" }),
+    ...resolveOption,
+  });
   cleanups.push(() => ai.close());
-  return { directory, ai, requests, frames, cancelled, ticket };
+  return { directory, configDir, endpointFile, ai, requests, frames, cancelled, ticket, closeServer };
 }
 
 it("checks the running desktop without spending model requests and reports a signed-out desktop", async () => {
@@ -136,4 +165,99 @@ it("reports a closed desktop and refuses requests to any other URL", async () =>
 it("translates native quota failures into the existing local AI error", async () => {
   const host = await desktop({ respond: () => ({ status: 429, type: "application/json", body: JSON.stringify({ msg: "quota exceeded", displayMsg: { zh: "额度已用完" } }) }) });
   await expect(host.ai.converse("workbuddy", { systemPrompt: "s", prompt: "p" })).rejects.toMatchObject({ code: "local_rate_limit" });
+});
+
+it.each([
+  ".workbuddy",
+  process.platform === "darwin"
+    ? path.join("Library", "Application Support", "WorkBuddy")
+    : process.platform === "win32"
+      ? path.join("AppData", "Roaming", "WorkBuddy")
+      : path.join(".config", "WorkBuddy"),
+])("discovers and converses over live IPC in %s without any installation or resolve injection", async (subdir) => {
+  const host = await desktop({
+    configSubdir: subdir,
+    injectResolve: false,
+    respond: (_, call) => ({ body: call === 1
+      ? sse({ tool_calls: [{ index: 0, id: "echo-1", type: "function", function: { name: "mcp__dy2__echo", arguments: JSON.stringify({ text: "ipc-only" }) } }] }, "tool_calls")
+      : sse({ content: "纯IPC连通。" }) }),
+  });
+  expect(await host.ai.status("workbuddy")).toMatchObject({ state: "ready", message: expect.stringContaining("连上 WorkBuddy 桌面端") });
+  const calls = [];
+  const mcp = await openMcp({ tools: [{ type: "function", function: { name: "echo", description: "回声", parameters: { type: "object", properties: { text: { type: "string" } } } } }],
+    call: async (name, args) => { calls.push([name, args]); return { ok: true, text: args.text }; } });
+  cleanups.push(() => mcp.close());
+  const said = [];
+  await host.ai.converse("workbuddy", { systemPrompt: "只能用应用的工具。", prompt: "测纯IPC", mcp: { url: mcp.url, secret: mcp.secret }, onText: text => said.push(text) });
+  expect(said).toEqual(["纯IPC连通。"]);
+  expect(calls).toEqual([["echo", { text: "ipc-only" }]]);
+});
+
+it("does not block healthy IPC when bundled CLI --version fails", async () => {
+  const host = await desktop({
+    injectResolve: async (directory) => {
+      const broken = path.join(directory, "broken-version.cjs");
+      await writeFile(broken, "process.exit(1);\n");
+      return { command: process.execPath, prefix: [broken], path: broken, env: {}, workbuddy: { configDir: directory } };
+    },
+  });
+  expect(await host.ai.status("workbuddy")).toMatchObject({ state: "ready", version: null });
+});
+
+it("distinguishes missing vs not_running for stale endpoint.json and modern install without bundled CLI", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "dy-wb-state-"));
+  cleanups.push(() => rm(dir, { recursive: true, force: true }));
+  let extraEnv = {};
+  const ai = createLocalAi({
+    platform: "win32",
+    dataDirectory: path.join(dir, "data"),
+    home: dir,
+    proxy: async () => null,
+    shellEnv: async () => ({ HOME: dir, PATH: "", APPDATA: path.join(dir, "AppData", "Roaming"), LOCALAPPDATA: path.join(dir, "AppData", "Local"), ...extraEnv }),
+    run: async () => ({ code: 1, stdout: "", stderr: "" }),
+  });
+  cleanups.push(() => ai.close());
+
+  expect(await ai.status("workbuddy", { fresh: true })).toMatchObject({ state: "missing" });
+
+  await mkdir(path.join(dir, ".workbuddy", "wbipc"), { recursive: true });
+  await writeFile(path.join(dir, ".workbuddy", "wbipc", "endpoint.json"), JSON.stringify({ endpoint: "\\\\.\\pipe\\wbipc-offline", ticket: "t".repeat(32) }));
+  expect(await ai.status("workbuddy", { fresh: true })).toMatchObject({ state: "not_running" });
+
+  await rm(path.join(dir, ".workbuddy"), { recursive: true, force: true });
+  const installDir = path.join(dir, "CustomWB");
+  await mkdir(path.join(installDir, "resources"), { recursive: true });
+  await writeFile(path.join(installDir, "WorkBuddy.exe"), "binary");
+  await writeFile(path.join(installDir, "resources", "app.asar"), "asar");
+  await writeFile(path.join(installDir, "resources", "install-manifest.json"), JSON.stringify({ appVersion: "5.12.3" }));
+  extraEnv = { DY2_WORKBUDDY_PATH: installDir };
+  expect(await ai.status("workbuddy", { fresh: true })).toMatchObject({ state: "not_running", version: "5.12.3" });
+});
+
+it("handles UTF-8 BOM, 0644 permissions safely while enforcing endpoint security boundaries", async () => {
+  const bomHost = await desktop({ bom: true, endpointMode: process.platform === "win32" ? 0o600 : 0o644 });
+  await expect(probeWorkbuddy({ configDir: bomHost.configDir })).resolves.toBeUndefined();
+
+  if (process.platform !== "win32") {
+    const worldWritable = await desktop({ endpointMode: 0o666 });
+    await expect(probeWorkbuddy({ configDir: worldWritable.configDir })).rejects.toMatchObject({ code: "local_not_running" });
+  }
+
+  expect(isValidWorkbuddyEndpoint("\\\\.\\pipe\\workbuddy-custom", "win32")).toBe(true);
+  expect(isValidWorkbuddyEndpoint("\\\\.\\PIPE\\wbipc-1", "win32")).toBe(true);
+  expect(isValidWorkbuddyEndpoint("\\\\evil\\pipe\\wbipc-1", "win32")).toBe(false);
+
+  const uncDir = await mkdtemp(path.join(tmpdir(), "dy-wb-unc-"));
+  cleanups.push(() => rm(uncDir, { recursive: true, force: true }));
+  await mkdir(path.join(uncDir, "wbipc"), { recursive: true });
+  await writeFile(path.join(uncDir, "wbipc", "endpoint.json"), JSON.stringify({ endpoint: "\\\\evil\\pipe\\wbipc-1", ticket: "t".repeat(32) }));
+  await expect(connectWorkbuddy({ configDir: uncDir, platform: "win32" })).rejects.toMatchObject({ code: "local_not_running" });
+});
+
+it("clears the ready status cache when desktop disconnects during converse", async () => {
+  const host = await desktop();
+  expect(await host.ai.status("workbuddy")).toMatchObject({ state: "ready" });
+  await host.closeServer();
+  await expect(host.ai.converse("workbuddy", { systemPrompt: "s", prompt: "p" })).rejects.toMatchObject({ code: "local_not_running" });
+  expect(await host.ai.status("workbuddy")).toMatchObject({ state: "not_running" });
 });
