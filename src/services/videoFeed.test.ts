@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PersonalVideoRecord } from "../domain/personalRecords";
 import { closeExplore, interactExplore, reactExplore, readExplore, type ExplorePage } from "./explorer";
 import { LocalCollectorError } from "./localCollector";
-import { buildVideoFeed, createVideoCommentsSession, createVideoShareSession, createVideoWheelGesture, reactVideo, waitForCollector } from "./videoFeed";
+import { buildVideoFeed, clampPlayerVolume, commitPlayerVolume, createVideoCommentsSession, createVideoShareSession, createVideoWheelGesture, DEFAULT_PLAYER_VOLUME, effectivePlayerVolume, loadPlayerVolume, PLAYER_VOLUME_STEP, reactVideo, savePlayerVolume, setPlayerVolume, stepPlayerVolume, togglePlayerMute, waitForCollector } from "./videoFeed";
 
 vi.mock("./explorer", () => ({ readExplore: vi.fn(), interactExplore: vi.fn(), reactExplore: vi.fn(), closeExplore: vi.fn().mockResolvedValue(undefined) }));
 const connection = { baseUrl: "http://127.0.0.1:4765", token: "test-token" };
@@ -169,5 +169,83 @@ describe("posting from the player", () => {
     expect(vi.mocked(interactExplore).mock.calls[0]![1]).toMatchObject({ sessionId: "owned-share", action: "share", targetId: "102530395613" });
     session.close();
     expect(closeExplore).toHaveBeenCalledWith(connection, ["owned-share"]);
+  });
+});
+
+describe("player volume", () => {
+  it("clamps volume to [0, 1] with two decimals and falls back on non-finite inputs", () => {
+    expect(clampPlayerVolume(-0.3)).toBe(0);
+    expect(clampPlayerVolume(1.4)).toBe(1);
+    expect(clampPlayerVolume(0.356)).toBe(0.36);
+    expect(clampPlayerVolume(Number.NaN, 0.5)).toBe(0.5);
+    expect(clampPlayerVolume(Number.POSITIVE_INFINITY, 0.8)).toBe(0.8);
+  });
+
+  it("preserves prior lastVolume while dragging across low levels to zero and commits final non-zero stops", () => {
+    const start = { volume: 0.7, muted: false, lastVolume: 0.7 };
+    const mutedStart = { volume: 0.7, muted: true, lastVolume: 0.7 };
+    expect(effectivePlayerVolume(mutedStart)).toBe(0);
+
+    const draggedNonZero = setPlayerVolume(mutedStart, 0.45, { keepLast: true });
+    expect(draggedNonZero).toEqual({ volume: 0.45, muted: false, lastVolume: 0.7 });
+
+    const draggedLow = setPlayerVolume(start, 0.02, { keepLast: true });
+    expect(draggedLow).toEqual({ volume: 0.02, muted: false, lastVolume: 0.7 });
+    const draggedZero = setPlayerVolume(draggedLow, 0, { keepLast: true });
+    expect(draggedZero).toEqual({ volume: 0, muted: true, lastVolume: 0.7 });
+    expect(commitPlayerVolume(draggedZero)).toEqual({ volume: 0, muted: true, lastVolume: 0.7 });
+
+    const committedLow = commitPlayerVolume(draggedLow);
+    expect(committedLow).toEqual({ volume: 0.02, muted: false, lastVolume: 0.02 });
+  });
+
+  it("toggles mute and restores the remembered non-zero volume", () => {
+    const atHalf = { volume: 0.55, muted: false, lastVolume: 0.55 };
+    const muted = togglePlayerMute(atHalf);
+    expect(muted).toEqual({ volume: 0.55, muted: true, lastVolume: 0.55 });
+    expect(effectivePlayerVolume(muted)).toBe(0);
+    expect(togglePlayerMute(muted)).toEqual(atHalf);
+
+    const draggedToZero = { volume: 0, muted: true, lastVolume: 0.68 };
+    expect(togglePlayerMute(draggedToZero)).toEqual({ volume: 0.68, muted: false, lastVolume: 0.68 });
+
+    const brokenLast = { volume: 0, muted: true, lastVolume: 0 };
+    expect(togglePlayerMute(brokenLast)).toEqual({ volume: 1, muted: false, lastVolume: 1 });
+  });
+
+  it("steps volume from effective level and clamps at bounds", () => {
+    const muted = { volume: 0.6, muted: true, lastVolume: 0.6 };
+    expect(stepPlayerVolume(muted, PLAYER_VOLUME_STEP)).toEqual({ volume: 0.05, muted: false, lastVolume: 0.05 });
+    expect(stepPlayerVolume(muted, -PLAYER_VOLUME_STEP)).toEqual({ volume: 0, muted: true, lastVolume: 0.6 });
+    expect(stepPlayerVolume({ volume: 0.98, muted: false, lastVolume: 0.98 }, PLAYER_VOLUME_STEP)).toEqual({ volume: 1, muted: false, lastVolume: 1 });
+    expect(stepPlayerVolume({ volume: 0.02, muted: false, lastVolume: 0.02 }, -PLAYER_VOLUME_STEP)).toEqual({ volume: 0, muted: true, lastVolume: 0.02 });
+  });
+
+  it("persists volume state and safely falls back when storage is missing, malformed or throws", () => {
+    const data = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => data.get(key) ?? null,
+      setItem: (key: string, value: string) => { data.set(key, value); },
+    };
+
+    expect(loadPlayerVolume(undefined)).toEqual(DEFAULT_PLAYER_VOLUME);
+    expect(loadPlayerVolume(storage)).toEqual(DEFAULT_PLAYER_VOLUME);
+
+    const savedState = { volume: 0.42, muted: true, lastVolume: 0.42 };
+    savePlayerVolume(savedState, storage);
+    expect(loadPlayerVolume(storage)).toEqual(savedState);
+
+    storage.setItem("content-insights.player-volume", "{bad json");
+    expect(loadPlayerVolume(storage)).toEqual(DEFAULT_PLAYER_VOLUME);
+
+    storage.setItem("content-insights.player-volume", JSON.stringify({ volume: -5, muted: false, lastVolume: "bad" }));
+    expect(loadPlayerVolume(storage)).toEqual({ volume: 0, muted: true, lastVolume: 1 });
+
+    const throwingStorage = {
+      getItem: () => { throw new Error("blocked"); },
+      setItem: () => { throw new Error("quota"); },
+    };
+    expect(loadPlayerVolume(throwingStorage)).toEqual(DEFAULT_PLAYER_VOLUME);
+    expect(() => savePlayerVolume(savedState, throwingStorage)).not.toThrow();
   });
 });

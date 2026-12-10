@@ -1,10 +1,10 @@
 import React, { memo, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Modal } from "react-native";
-import { ArrowUp, ArrowUpRight, Bookmark, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Download, Forward, Heart, Link, Maximize, MessageCircle, Music2, Pause, Play, Search, Smile, Sparkles, Volume2, VolumeX, X } from "lucide-react-native";
+import { ArrowUp, ArrowUpRight, Bookmark, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Download, Forward, Heart, Link, Maximize, MessageCircle, Music2, Pause, Play, Search, Smile, Sparkles, Volume1, Volume2, VolumeX, X } from "lucide-react-native";
 import { CHAT_EMOJI, splitChatEmoji } from "../../domain/chatEmoji";
 import type { PersonalVideoRecord } from "../../domain/personalRecords";
 import type { ExploreComment, ExploreConnection, ExploreOutcome, ExplorePage, ExploreSharee, WatchedItem } from "../../services/explorer";
-import { analysisVideoIdOf, buildVideoFeed, createVideoCommentsSession, createVideoShareSession, createVideoWheelGesture, reactVideo, videoIdOf, waitForCollector } from "../../services/videoFeed";
+import { analysisVideoIdOf, buildVideoFeed, commitPlayerVolume, createVideoCommentsSession, createVideoShareSession, createVideoWheelGesture, effectivePlayerVolume, loadPlayerVolume, PLAYER_VOLUME_STEP, reactVideo, savePlayerVolume, setPlayerVolume, stepPlayerVolume, togglePlayerMute, videoIdOf, waitForCollector, type PlayerVolumeState } from "../../services/videoFeed";
 import { SaveContentControl } from "./SaveContentControl";
 import { feedPlatformNames, isPlatformFeedRecord, type FeedComments, type FeedMarks, type PlatformFeed } from "../../services/platformFeed";
 import { LocalCollectorError, type PlaybackMedia } from "../../services/localCollector";
@@ -75,7 +75,13 @@ export function RecordVideoPlayer({ record, feedSources, initialTimeMs, records,
   const [index, setIndex] = useState(() => Math.max(0, feed.findIndex((item) => item.id === record.id)));
   const [commentsOpen, setCommentsOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
-  const [muted, setMuted] = useState(false);
+  const [volumeState, setVolumeState] = useState<PlayerVolumeState>(() => loadPlayerVolume());
+  useEffect(() => { savePlayerVolume(volumeState); }, [volumeState]);
+  const handleToggleMute = () => setVolumeState(togglePlayerMute);
+  const handleVolumeChange = (value: number, options?: { keepLast?: boolean }) =>
+    setVolumeState((current) => setPlayerVolume(current, value, options));
+  const handleVolumeCommit = () => setVolumeState(commitPlayerVolume);
+  const handleVolumeStep = (delta: number) => setVolumeState((current) => stepPlayerVolume(current, delta));
   // 控制栏里的连播 / 清屏 / 倍速，换到下一条也保留
   const [prefs, setPrefs] = useState<PlayerPrefs>({ autoNext: false, clean: false, rate: 1 });
   const active = feed[index]!;
@@ -146,7 +152,7 @@ export function RecordVideoPlayer({ record, feedSources, initialTimeMs, records,
       // 弹窗的 Esc 由 Modal 的 onRequestClose 接；嵌在页面里只能自己接，而且评论和分享面板会拦下冒泡，得在捕获阶段接
       onKeyDownCapture={inline ? (event) => { if (event.key === "Escape" && !(event.target as Element).closest("dialog[open]") && (shareOpen || commentsOpen)) { event.stopPropagation(); dismiss(); } } : undefined}
       onKeyDown={(event) => {
-        if ((event.target as Element).closest("input,a,[data-comments-panel],[data-share-panel],[data-analysis-panel]")) return;
+        if ((event.target as Element).closest('input,a,[role="slider"],[data-comments-panel],[data-share-panel],[data-analysis-panel]')) return;
         if (["ArrowDown", "PageDown", "ArrowUp", "PageUp"].includes(event.key)) {
           event.preventDefault(); move(["ArrowDown", "PageDown"].includes(event.key) ? 1 : -1);
         }
@@ -205,7 +211,9 @@ export function RecordVideoPlayer({ record, feedSources, initialTimeMs, records,
             const offset = Math.max(0, index - KEEP_BEHIND) + slot - index;
             const source = isPlatformFeedRecord(item) ? feedSources?.find(s => s.platform === item.platform) : undefined;
             return <Playback key={item.id} active={offset === 0} record={item} onLoadVideo={onLoadVideo}
-            muted={muted} onToggleMute={() => setMuted((value) => !value)} commentsOpen={commentsOpen} onToggleComments={toggleComments} onOpenRecord={onOpenRecord}
+            volumeState={volumeState} onToggleMute={handleToggleMute} onVolumeChange={handleVolumeChange}
+            onVolumeCommit={handleVolumeCommit} onVolumeStep={handleVolumeStep}
+            commentsOpen={commentsOpen} onToggleComments={toggleComments} onOpenRecord={onOpenRecord}
             shareOpen={shareOpen} onToggleShare={toggleShare} prefs={prefs} onPrefs={(patch) => setPrefs((value) => ({ ...value, ...patch }))} onEnded={() => move(1)} onSeen={onSeen ? reportSeen : undefined} onLeave={onSeen ? (watch) => { left.current = watch; } : undefined}
             source={source} commentsConnection={commentsConnection} accountId={source?.accountId ?? accountId}
             title={source && (feedSources?.length ?? 0) > 1 ? title + " · " + feedPlatformNames[source.platform] : title} onClose={onClose}
@@ -312,9 +320,12 @@ const Caption = ({ text }: { text: string }) => <>{text.split(/(#[^#\s,，。！
   ? <span className="rv-tag" key={i}>{part}</span> : <EmojiText key={i} text={part} />)}</>;
 
 
-function Playback({ active, record, source, onLoadVideo, muted, onToggleMute, commentsOpen, onToggleComments, shareOpen, onToggleShare, prefs, onPrefs, onEnded, onSeen, onLeave, commentsConnection, accountId, position, title, onClose, onOpenRecord, onDownload, downloadState, onLoadedMetadata }: {
+function Playback({ active, record, source, onLoadVideo, volumeState, onToggleMute, onVolumeChange, onVolumeCommit, onVolumeStep, commentsOpen, onToggleComments, shareOpen, onToggleShare, prefs, onPrefs, onEnded, onSeen, onLeave, commentsConnection, accountId, position, title, onClose, onOpenRecord, onDownload, downloadState, onLoadedMetadata }: {
   source?: PlatformFeed;
-  active: boolean; record: PersonalVideoRecord; onLoadVideo: RecordVideoLoader; muted: boolean; onToggleMute: () => void;
+  active: boolean; record: PersonalVideoRecord; onLoadVideo: RecordVideoLoader;
+  volumeState: PlayerVolumeState; onToggleMute: () => void;
+  onVolumeChange: (next: number, options?: { keepLast?: boolean }) => void;
+  onVolumeCommit: () => void; onVolumeStep: (delta: number) => void;
   commentsOpen: boolean; onToggleComments: () => void; shareOpen: boolean; onToggleShare: () => void; commentsConnection: ExploreConnection | null; accountId?: string | null;
   prefs: PlayerPrefs; onPrefs: (patch: Partial<PlayerPrefs>) => void; onEnded: () => void; onSeen?: (record: PersonalVideoRecord) => void; onLeave?: (watch: WatchedItem) => void;
   position: string; title: string; onClose?: () => void; onOpenRecord?: (url: string) => Promise<void>;
@@ -479,6 +490,17 @@ function Playback({ active, record, source, onLoadVideo, muted, onToggleMute, co
     if (active) void video.play().catch(() => {});
     else { video.pause(); video.currentTime = 0; }
   }, [src, active]);
+  const effectiveVolume = effectivePlayerVolume(volumeState);
+  const isMuted = effectiveVolume <= 0;
+  const applyVolume = (element: HTMLMediaElement | null) => {
+    if (!element) return;
+    element.volume = effectiveVolume;
+    element.muted = isMuted;
+  };
+  useEffect(() => {
+    applyVolume(videoRef.current);
+    applyVolume(audioRef.current);
+  }, [effectiveVolume, isMuted, src, music]);
   useEffect(() => { if (error) videoRef.current?.pause(); }, [error]);
   useEffect(() => { if (videoRef.current) videoRef.current.playbackRate = prefs.rate; }, [src, prefs.rate]);
   // 图文和文章：配乐跟着播放和暂停走；图文每 4 秒翻一张，最后一张之后回到第一张（和视频循环一样）；划走就回到开头
@@ -527,15 +549,15 @@ function Playback({ active, record, source, onLoadVideo, muted, onToggleMute, co
           ? <video key={`live${i}`} src={image.live} poster={image.url} autoPlay muted playsInline />
           : <img key={i} src={image.url} alt="" hidden={i !== slide} referrerPolicy="no-referrer" draggable={false} />)}
       </div> : <video ref={videoRef} aria-label={`${record.title}，视频播放`} src={src ?? undefined} poster={record.coverUrl ?? undefined}
-        loop={!prefs.autoNext || Boolean(previewImage)} playsInline muted={muted} preload="auto" onClick={toggle} tabIndex={0}
+        loop={!prefs.autoNext || Boolean(previewImage)} playsInline muted={isMuted} preload="auto" onClick={toggle} tabIndex={0}
         onEnded={() => { if (active && prefs.autoNext && !previewImage) onEnded(); }}
         onLoadedData={() => setReadyToPlay(true)}
-        onLoadedMetadata={event => onLoadedMetadata?.(event.currentTarget)}
+        onLoadedMetadata={event => { applyVolume(event.currentTarget); onLoadedMetadata?.(event.currentTarget); }}
         onPlay={() => setPaused(false)} onPause={() => setPaused(true)}
         onTimeUpdate={() => { const at = videoRef.current?.currentTime ?? 0; setElapsed(at); if (active) reached.current = Math.max(reached.current, at); }}
         onDurationChange={() => { const value = videoRef.current?.duration; setDuration(value && Number.isFinite(value) ? value : 0); }}
         onError={() => { if (src) setError("视频无法播放"); }} />}
-      {music ? <audio ref={audioRef} src={music} loop muted={muted} preload="auto" /> : null}
+      {music ? <audio ref={audioRef} src={music} loop muted={isMuted} onLoadedMetadata={event => applyVolume(event.currentTarget)} preload="auto" /> : null}
       {(!readyToPlay || error) && record.coverUrl ? <img className="rv-loading-cover" src={record.coverUrl} alt="" referrerPolicy="no-referrer" /> : null}
       {article ? null : <div className="rv-shade" aria-hidden="true" />}
       {!readyToPlay || error ? <div className="rv-message" role={error ? "alert" : "status"} aria-label={error ? undefined : "视频加载中"}>
@@ -612,7 +634,7 @@ function Playback({ active, record, source, onLoadVideo, muted, onToggleMute, co
           <button className="rv-toggle" aria-pressed={prefs.clean} onClick={() => onPrefs({ clean: !prefs.clean })}><i />清屏</button>
           {album || article ? null : <button className="rv-text-control" aria-label={`播放速度 ${prefs.rate} 倍，点一下换`} onClick={() => onPrefs({ rate: RATES[(RATES.indexOf(prefs.rate) + 1) % RATES.length]! })}>
             {prefs.rate === 1 ? "倍速" : `${prefs.rate}x`}</button>}
-          <button className="rv-icon-button" aria-label={muted ? "开启声音" : "静音"} onClick={onToggleMute}>{muted ? <VolumeX color="#fff" size={20} /> : <Volume2 color="#fff" size={20} />}</button>
+          <VolumeControl volumeState={volumeState} onToggleMute={onToggleMute} onVolumeChange={onVolumeChange} onVolumeCommit={onVolumeCommit} onVolumeStep={onVolumeStep} />
           <button className="rv-icon-button" aria-label="全屏" onClick={(event) => {
             const layout = event.currentTarget.closest<HTMLElement>(".rv-layout");
             void (document.fullscreenElement ? document.exitFullscreen() : layout?.requestFullscreen())?.catch(() => {});
@@ -629,6 +651,125 @@ function Playback({ active, record, source, onLoadVideo, muted, onToggleMute, co
     {active && commentsOpen ? <VideoComments record={record} commentCount={stats?.commentCount} source={source} connection={commentsConnection} ready={Boolean(media || error)} onClose={onToggleComments} onOpenRecord={onOpenRecord}
       previewImage={previewImage} onPreviewImage={setPreviewImage} /> : null}
   </>;
+}
+
+/** 底部控制栏音量按钮：悬停/聚焦/拖动时上方弹出竖向音量滑条，点击喇叭一键静音或恢复。 */
+function VolumeControl({ volumeState, onToggleMute, onVolumeChange, onVolumeCommit, onVolumeStep }: {
+  volumeState: PlayerVolumeState;
+  onToggleMute: () => void;
+  onVolumeChange: (next: number, options?: { keepLast?: boolean }) => void;
+  onVolumeCommit: () => void;
+  onVolumeStep: (delta: number) => void;
+}) {
+  const [dragging, setDragging] = useState(false);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const trackRef = useRef<HTMLDivElement | null>(null);
+  const dragPointer = useRef<number | null>(null);
+  const stepRef = useRef(onVolumeStep);
+  stepRef.current = onVolumeStep;
+  const level = effectivePlayerVolume(volumeState);
+  const isMuted = level <= 0;
+  const percent = Math.round(level * 100);
+  const icon = isMuted ? <VolumeX color="#fff" size={20} /> : level <= 0.5 ? <Volume1 color="#fff" size={20} /> : <Volume2 color="#fff" size={20} />;
+
+  useEffect(() => {
+    const node = rootRef.current;
+    if (!node) return;
+    const onWheel = (event: WheelEvent) => {
+      if (event.ctrlKey || event.deltaY === 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+      stepRef.current(event.deltaY < 0 ? PLAYER_VOLUME_STEP : -PLAYER_VOLUME_STEP);
+    };
+    node.addEventListener("wheel", onWheel, { passive: false });
+    return () => node.removeEventListener("wheel", onWheel);
+  }, []);
+
+  const updateFromClientY = (clientY: number) => {
+    const rect = trackRef.current?.getBoundingClientRect();
+    if (!rect || rect.height <= 0) return;
+    const ratio = (rect.bottom - clientY) / rect.height;
+    onVolumeChange(ratio, { keepLast: true });
+  };
+
+  const finishDrag = (event?: React.PointerEvent<HTMLDivElement>) => {
+    if (dragPointer.current === null) return;
+    const pointerId = dragPointer.current;
+    dragPointer.current = null;
+    if (event?.currentTarget.hasPointerCapture?.(pointerId)) {
+      event.currentTarget.releasePointerCapture(pointerId);
+    }
+    setDragging(false);
+    onVolumeCommit();
+  };
+
+  const onSliderKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "ArrowUp" || event.key === "ArrowRight") {
+      event.preventDefault(); event.stopPropagation();
+      onVolumeStep(PLAYER_VOLUME_STEP);
+    } else if (event.key === "ArrowDown" || event.key === "ArrowLeft") {
+      event.preventDefault(); event.stopPropagation();
+      onVolumeStep(-PLAYER_VOLUME_STEP);
+    } else if (event.key === "PageUp") {
+      event.preventDefault(); event.stopPropagation();
+      onVolumeStep(0.1);
+    } else if (event.key === "PageDown") {
+      event.preventDefault(); event.stopPropagation();
+      onVolumeStep(-0.1);
+    } else if (event.key === "Home") {
+      event.preventDefault(); event.stopPropagation();
+      onVolumeChange(0);
+    } else if (event.key === "End") {
+      event.preventDefault(); event.stopPropagation();
+      onVolumeChange(1);
+    }
+  };
+
+  return <div ref={rootRef} className="rv-volume" data-dragging={dragging ? "true" : undefined}>
+    <div className="rv-volume-popover">
+      <div className="rv-volume-card">
+        <span className="rv-volume-value" aria-hidden="true">{percent}</span>
+        <div
+          className="rv-volume-slider"
+          role="slider"
+          tabIndex={0}
+          aria-label="音量"
+          aria-orientation="vertical"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={percent}
+          aria-valuetext={isMuted ? "静音" : `${percent}%`}
+          onKeyDown={onSliderKeyDown}
+          onDragStart={(event) => event.preventDefault()}
+          onPointerDown={(event) => {
+            if (!event.isPrimary || event.button !== 0) return;
+            event.preventDefault();
+            event.stopPropagation();
+            dragPointer.current = event.pointerId;
+            setDragging(true);
+            event.currentTarget.setPointerCapture?.(event.pointerId);
+            updateFromClientY(event.clientY);
+          }}
+          onPointerMove={(event) => {
+            if (dragPointer.current !== event.pointerId) return;
+            if (event.buttons === 0) { finishDrag(event); return; }
+            event.preventDefault();
+            event.stopPropagation();
+            updateFromClientY(event.clientY);
+          }}
+          onPointerUp={finishDrag}
+          onPointerCancel={finishDrag}
+          onLostPointerCapture={() => finishDrag()}
+        >
+          <div ref={trackRef} className="rv-volume-track">
+            <div className="rv-volume-fill" style={{ height: `${percent}%` }} />
+            <span className="rv-volume-thumb" style={{ bottom: `${percent}%` }} />
+          </div>
+        </div>
+      </div>
+    </div>
+    <button className="rv-icon-button" aria-label={isMuted ? "开启声音" : "静音"} onClick={onToggleMute}>{icon}</button>
+  </div>;
 }
 
 /** 抖音文章：标题、作者和正文（Markdown 的标题、段落、引用、列表、**加粗**），在画面区里滚着读。 */
