@@ -139,3 +139,84 @@ export function createVideoShareSession(connection: ExploreConnection, record: P
     },
   };
 }
+
+export interface PlayerVolumeState {
+  volume: number;
+  muted: boolean;
+  lastVolume: number;
+}
+
+interface VolumeStorage {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+}
+
+const PLAYER_VOLUME_KEY = "content-insights.player-volume";
+export const DEFAULT_PLAYER_VOLUME: PlayerVolumeState = { volume: 1, muted: false, lastVolume: 1 };
+export const PLAYER_VOLUME_STEP = 0.05;
+
+export function clampPlayerVolume(value: number, fallback = 1): number {
+  if (!Number.isFinite(value)) return fallback;
+  return Math.round(Math.min(1, Math.max(0, value)) * 100) / 100;
+}
+
+export function effectivePlayerVolume(state: PlayerVolumeState): number {
+  return state.muted ? 0 : clampPlayerVolume(state.volume);
+}
+
+export function setPlayerVolume(state: PlayerVolumeState, next: number, options?: { keepLast?: boolean }): PlayerVolumeState {
+  const volume = clampPlayerVolume(next, state.volume);
+  const clampedLast = state.lastVolume > 0 ? clampPlayerVolume(state.lastVolume) : 0;
+  const previousLast = clampedLast > 0 ? clampedLast : 1;
+  if (volume <= 0) return { volume: 0, muted: true, lastVolume: previousLast };
+  return { volume, muted: false, lastVolume: options?.keepLast ? previousLast : volume };
+}
+
+export function commitPlayerVolume(state: PlayerVolumeState): PlayerVolumeState {
+  const volume = clampPlayerVolume(state.volume);
+  if (state.muted || volume <= 0) return state;
+  return { ...state, volume, lastVolume: volume };
+}
+
+export function togglePlayerMute(state: PlayerVolumeState): PlayerVolumeState {
+  if (effectivePlayerVolume(state) <= 0) {
+    const clampedLast = state.lastVolume > 0 ? clampPlayerVolume(state.lastVolume) : 0;
+    const restored = clampedLast > 0 ? clampedLast : 1;
+    return { volume: restored, muted: false, lastVolume: restored };
+  }
+  const current = clampPlayerVolume(state.volume);
+  return { volume: current, muted: true, lastVolume: current > 0 ? current : 1 };
+}
+
+export function stepPlayerVolume(state: PlayerVolumeState, delta: number): PlayerVolumeState {
+  return setPlayerVolume(state, effectivePlayerVolume(state) + delta);
+}
+
+export function loadPlayerVolume(storage: VolumeStorage | undefined = globalThis.localStorage): PlayerVolumeState {
+  try {
+    const raw = storage?.getItem(PLAYER_VOLUME_KEY);
+    if (!raw) return { ...DEFAULT_PLAYER_VOLUME };
+    const parsed = JSON.parse(raw) as Partial<PlayerVolumeState> | null;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return { ...DEFAULT_PLAYER_VOLUME };
+    const rawVolume = typeof parsed.volume === "number" ? clampPlayerVolume(parsed.volume, 1) : 1;
+    const candidateLast = typeof parsed.lastVolume === "number" && parsed.lastVolume > 0 ? clampPlayerVolume(parsed.lastVolume, 1) : 0;
+    const rawLast = candidateLast > 0 ? candidateLast : (rawVolume > 0 ? rawVolume : 1);
+    const muted = Boolean(parsed.muted) || rawVolume <= 0;
+    return { volume: muted && rawVolume <= 0 ? 0 : rawVolume, muted, lastVolume: rawLast };
+  } catch {
+    return { ...DEFAULT_PLAYER_VOLUME };
+  }
+}
+
+export function savePlayerVolume(state: PlayerVolumeState, storage: VolumeStorage | undefined = globalThis.localStorage): void {
+  try {
+    const clampedLast = state.lastVolume > 0 ? clampPlayerVolume(state.lastVolume) : 0;
+    storage?.setItem(PLAYER_VOLUME_KEY, JSON.stringify({
+      volume: clampPlayerVolume(state.volume),
+      muted: state.muted,
+      lastVolume: clampedLast > 0 ? clampedLast : 1,
+    }));
+  } catch {
+    // Nothing to persist to; the in-memory volume still applies for this session.
+  }
+}

@@ -78,11 +78,23 @@
 .rv-control-row .rv-icon-button, .rv-navigation .rv-icon-button { width: 32px; height: 32px; border-radius: 6px; background: transparent; }
 .rv-control-spacer { flex: 1; }
 /* 进度是控制栏顶上的一条细线，鼠标放上去变粗、出现圆点 */
-.rv-controls input[type="range"] { position: absolute; left: 0; right: 0; top: -6px; width: 100%; height: 12px; margin: 0; -webkit-appearance: none; appearance: none; background: transparent; cursor: pointer; }
-.rv-controls input[type="range"]::-webkit-slider-runnable-track { height: 2px; background: linear-gradient(90deg, #fe2c55 var(--rv-played, 0%), #ffffff38 var(--rv-played, 0%)); transition: height .12s; }
-.rv-controls input[type="range"]:hover::-webkit-slider-runnable-track { height: 4px; }
-.rv-controls input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; width: 10px; height: 10px; margin-top: -4px; border-radius: 50%; background: #fff; opacity: 0; transition: opacity .12s; }
-.rv-controls input[type="range"]:hover::-webkit-slider-thumb { opacity: 1; }
+.rv-controls > input[type="range"] { position: absolute; left: 0; right: 0; top: -6px; width: 100%; height: 12px; margin: 0; -webkit-appearance: none; appearance: none; background: transparent; cursor: pointer; }
+.rv-controls > input[type="range"]::-webkit-slider-runnable-track { height: 2px; background: linear-gradient(90deg, #fe2c55 var(--rv-played, 0%), #ffffff38 var(--rv-played, 0%)); transition: height .12s; }
+.rv-controls > input[type="range"]:hover::-webkit-slider-runnable-track { height: 4px; }
+.rv-controls > input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; width: 10px; height: 10px; margin-top: -4px; border-radius: 50%; background: #fff; opacity: 0; transition: opacity .12s; }
+.rv-controls > input[type="range"]:hover::-webkit-slider-thumb { opacity: 1; }
+/* 音量按钮及上方弹出的竖向音量调节条 */
+.rv-volume { position: relative; z-index: 2; display: inline-flex; align-items: center; justify-content: center; height: 100%; }
+.rv-volume-popover { position: absolute; left: 50%; bottom: calc(100% - 6px); z-index: 3; padding-bottom: 14px; opacity: 0; pointer-events: none; transform: translate(-50%, 6px); transition: opacity .15s, transform .15s; }
+.rv-volume:hover .rv-volume-popover, .rv-volume:has(:focus-visible) .rv-volume-popover, .rv-volume[data-dragging="true"] .rv-volume-popover { opacity: 1; pointer-events: auto; transform: translate(-50%, 0); }
+.rv-volume-card { display: flex; flex-direction: column; align-items: center; gap: 8px; width: 38px; padding: 10px 0 12px; border: 1px solid #ffffff18; border-radius: 10px; background: #1b1b20f5; box-shadow: 0 10px 32px #000c; }
+.rv-volume-value { color: #e4e4e6; font-size: 11px; line-height: 1; font-variant-numeric: tabular-nums; user-select: none; }
+.rv-volume-slider { position: relative; display: flex; align-items: center; justify-content: center; width: 28px; height: 96px; cursor: pointer; touch-action: none; outline: none; }
+.rv-volume-slider:focus-visible { outline: 2px solid #fff; outline-offset: 2px; border-radius: 6px; }
+.rv-volume-track { position: relative; width: 4px; height: 100%; border-radius: 999px; background: #ffffff38; }
+.rv-volume-fill { position: absolute; left: 0; right: 0; bottom: 0; border-radius: 999px; background: #fe2c55; }
+.rv-volume-thumb { position: absolute; left: 50%; width: 12px; height: 12px; border-radius: 50%; background: #fff; box-shadow: 0 1px 4px #000a; transform: translate(-50%, 50%); transition: transform .12s; }
+.rv-volume-slider:hover .rv-volume-thumb, .rv-volume[data-dragging="true"] .rv-volume-thumb { transform: translate(-50%, 50%) scale(1.15); }
 .rv-message { position: absolute; inset: 0 0 48px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; text-align: center; padding: 80px 64px; background: #0009; }
 .rv-message p { max-width: 280px; margin: 0; line-height: 1.7; }
 .rv-button { min-height: 38px; padding: 8px 20px; border-radius: 8px; background: #fe2c55; }
@@ -291,6 +303,7 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .rv-stage, .rv-spinner, .rv-loader path { animation: none; }
+  .rv-volume-popover, .rv-volume-thumb { transition: none; }
 }
 /* 直播间：左边画面，右边弹幕列表 */
 .lv-layout { display: grid; grid-template-columns: minmax(0,1fr) 300px; width: min(1320px,100%); height: min(860px,calc(100dvh - 48px)); overflow: hidden; border-radius: 18px; background: #101013; box-shadow: 0 24px 100px #000; animation: rv-enter .2s ease-out; }
