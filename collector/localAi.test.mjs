@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { openMcp } from "./assistant/mcp.mjs";
 import { claudeArgs, claudeUserSettings, cliEnv, cliFailure, codexArgs, codexAuthStore, createLocalAi, findCli, loginShellEnv, parseLocalConfig, runFile, withoutHostVars } from "./localAi.mjs";
+import { extractWindowsRegistryPaths } from "./workbuddy.mjs";
 
 const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures/local-ai/fake-cli.mjs");
 const ECHO = [{ type: "function", function: { name: "echo", description: "回声", parameters: { type: "object", properties: { text: { type: "string" } } } } }];
@@ -125,6 +126,172 @@ describe("finding the CLI", () => {
     expect(await findCli("workbuddy", options)).toBeNull();
   });
 
+  it("finds modern WorkBuddy desktop installations without bundled CLI and still rejects CodeBuddy", async () => {
+    const home = await temporaryDirectory("find-modern-wb-");
+    const root = path.join(home, "Custom", "WorkBuddy");
+    await mkdir(path.join(root, "resources"), { recursive: true });
+    const exe = path.join(root, "WorkBuddy.exe");
+    await writeFile(exe, "binary");
+    await writeFile(path.join(root, "resources", "app.asar"), "asar");
+    await writeFile(path.join(root, "resources", "install-manifest.json"), JSON.stringify({ appVersion: "5.12.3" }));
+    const found = await findCli("workbuddy", { platform: "win32", env: { DY2_WORKBUDDY_PATH: root }, home, run: null });
+    expect(found).toMatchObject({
+      command: null,
+      prefix: [],
+      path: await realpath(exe),
+      appVersion: "5.12.3",
+      workbuddy: { configDir: path.join(home, ".workbuddy") },
+      env: {},
+    });
+    await writeFile(path.join(root, "resources", "product.json"), JSON.stringify({ productName: "CodeBuddy" }));
+    expect(await findCli("workbuddy", { platform: "win32", env: { DY2_WORKBUDDY_PATH: root }, home, run: null })).toBeNull();
+  });
+
+  it("handles Windows Squirrel layout, mixed-case env vars, and Tencent sub-folders", async () => {
+    const home = await temporaryDirectory("find-squirrel-wb-");
+    const local = path.join(home, "LocalApp");
+    const squirrelRoot = path.join(local, "WorkBuddy");
+    for (const version of ["5.10.0", "5.12.3"]) {
+      const appDir = path.join(squirrelRoot, `app-${version}`);
+      await mkdir(path.join(appDir, "resources"), { recursive: true });
+      await writeFile(path.join(appDir, "WorkBuddy.exe"), "binary");
+      await writeFile(path.join(appDir, "resources", "app.asar"), "asar");
+    }
+    const foundSquirrel = await findCli("workbuddy", { platform: "win32", env: { LocalAppData: local }, home, run: null });
+    expect(foundSquirrel).toMatchObject({
+      path: await realpath(path.join(squirrelRoot, "app-5.12.3", "WorkBuddy.exe")),
+      appVersion: "5.12.3",
+    });
+
+    const progHome = await temporaryDirectory("find-tencent-wb-");
+    const progFiles = path.join(progHome, "ProgramFiles");
+    const tencentDir = path.join(progFiles, "Tencent", "WorkBuddy");
+    await mkdir(path.join(tencentDir, "resources", "app"), { recursive: true });
+    await writeFile(path.join(tencentDir, "WorkBuddy.exe"), "binary");
+    await writeFile(path.join(tencentDir, "resources", "app.asar"), "asar");
+    await writeFile(path.join(tencentDir, "resources", "app", "package.json"), JSON.stringify({ version: "5.12.4" }));
+    const foundTencent = await findCli("workbuddy", { platform: "win32", env: { PROGRAMFILES: progFiles }, home: progHome, run: null });
+    expect(foundTencent).toMatchObject({
+      path: await realpath(path.join(tencentDir, "WorkBuddy.exe")),
+      appVersion: "5.12.4",
+    });
+  });
+
+  it("extracts Windows Uninstall and MuiCache registry entries with case-insensitive env expansion", async () => {
+    const env = { LocalAppData: "C:\\Users\\Demo\\AppData\\Local" };
+    const sample = [
+      '    DisplayIcon    REG_SZ    "D:\\Apps\\WorkBuddy\\WorkBuddy.exe",0',
+      "    InstallLocation    REG_EXPAND_SZ    %LOCALAPPDATA%\\Programs\\WorkBuddy",
+      "    UninstallString    REG_SZ    D:\\Portable\\WorkBuddy\\Uninstall WorkBuddy.exe /S",
+      "    D:\\Green\\WorkBuddy\\WorkBuddy.exe.FriendlyAppName    REG_SZ    WorkBuddy",
+    ].join("\r\n");
+    expect(extractWindowsRegistryPaths(sample, env)).toEqual([
+      "D:\\Apps\\WorkBuddy\\WorkBuddy.exe",
+      "C:\\Users\\Demo\\AppData\\Local\\Programs\\WorkBuddy",
+      "D:\\Portable\\WorkBuddy\\Uninstall WorkBuddy.exe",
+      "D:\\Green\\WorkBuddy\\WorkBuddy.exe",
+    ]);
+
+    const home = await temporaryDirectory("find-reg-wb-");
+    const custom = path.join(home, "Portable", "WorkBuddy");
+    await mkdir(path.join(custom, "resources"), { recursive: true });
+    const exe = path.join(custom, "WorkBuddy.exe");
+    await writeFile(exe, "binary");
+    await writeFile(path.join(custom, "resources", "app.asar"), "asar");
+
+    const seenCommands = [];
+    const foundUninstall = await findCli("workbuddy", {
+      platform: "win32",
+      env: { SystemRoot: "C:\\Windows" },
+      home,
+      run: async (command, args) => {
+        seenCommands.push(command);
+        if (command.includes("\\System32\\reg.exe")) return { code: null, stdout: "", stderr: "", error: { code: "ENOENT" } };
+        if (args.includes("HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall")) {
+          return { code: 0, stdout: `    DisplayIcon    REG_SZ    "${exe}",0\r\n`, stderr: "" };
+        }
+        return { code: 1, stdout: "", stderr: "" };
+      },
+    });
+    expect(seenCommands).toContain("C:\\Windows\\System32\\reg.exe");
+    expect(seenCommands).toContain("reg.exe");
+    expect(foundUninstall?.path).toBe(await realpath(exe));
+
+    const seenQueries = [];
+    const foundMui = await findCli("workbuddy", {
+      platform: "win32",
+      env: {},
+      home,
+      run: async (_, args) => {
+        seenQueries.push(args);
+        if (args.at(-2) === "/f" && args[1].endsWith("MuiCache")) {
+          return { code: 0, stdout: `    ${exe}.FriendlyAppName    REG_SZ    WorkBuddy\r\n`, stderr: "" };
+        }
+        return { code: 1, stdout: "", stderr: "" };
+      },
+    });
+    expect(seenQueries.some((args) => args[1]?.endsWith("MuiCache") && args.includes("WorkBuddy"))).toBe(true);
+    if (process.platform === "win32") expect(foundMui?.path).toBe(await realpath(exe));
+
+    const slotDir = path.join(home, "CustomSlot");
+    await mkdir(path.join(slotDir, "resources"), { recursive: true });
+    const slotExe = path.join(slotDir, "WorkBuddy.exe");
+    await writeFile(slotExe, "binary");
+    await writeFile(path.join(slotDir, "resources", "app.asar"), "asar");
+    const subKey = "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{WorkBuddy-GUID}";
+    const foundBySubKey = await findCli("workbuddy", {
+      platform: "win32",
+      env: {},
+      home,
+      run: async (_, args) => {
+        if (args.includes("HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall") && args.includes("/f")) {
+          return { code: 0, stdout: `${subKey}\r\n    DisplayName    REG_SZ    WorkBuddy\r\n`, stderr: "" };
+        }
+        if (args[0] === "query" && args[1] === subKey && args.length === 2) {
+          return { code: 0, stdout: `${subKey}\r\n    DisplayIcon    REG_SZ    "${slotExe}",0\r\n`, stderr: "" };
+        }
+        return { code: 1, stdout: "", stderr: "" };
+      },
+    });
+    expect(foundBySubKey?.path).toBe(await realpath(slotExe));
+  });
+
+  it("finds WorkBuddy without bundled CLI on macOS (Info.plist + app.asar) via mdfind, and on Linux via .desktop", async () => {
+    const macHome = await temporaryDirectory("find-mac-modern-wb-");
+    const appDir = path.join(macHome, "Somewhere", "WorkBuddy.app");
+    await mkdir(path.join(appDir, "Contents", "MacOS"), { recursive: true });
+    await mkdir(path.join(appDir, "Contents", "Resources"), { recursive: true });
+    const macBin = path.join(appDir, "Contents", "MacOS", "WorkBuddy");
+    await writeFile(macBin, "binary");
+    await writeFile(path.join(appDir, "Contents", "Resources", "app.asar"), "asar");
+    await writeFile(
+      path.join(appDir, "Contents", "Info.plist"),
+      "<plist><dict><key>CFBundleName</key><string>WorkBuddy</string><key>CFBundleShortVersionString</key><string>5.12.3</string></dict></plist>",
+    );
+    const macFound = await findCli("workbuddy", {
+      platform: "darwin",
+      env: {},
+      home: macHome,
+      run: async (command) => (command === "/usr/bin/mdfind" ? { code: 0, stdout: `${appDir}\n`, stderr: "" } : { code: 1, stdout: "", stderr: "" }),
+    });
+    expect(macFound).toMatchObject({ command: null, path: await realpath(macBin), appVersion: "5.12.3" });
+
+    const linuxHome = await temporaryDirectory("find-linux-wb-");
+    const linuxApp = path.join(linuxHome, "CustomOpt", "WorkBuddy");
+    await mkdir(path.join(linuxApp, "resources", "app"), { recursive: true });
+    const linuxBin = path.join(linuxApp, "workbuddy");
+    await writeFile(linuxBin, "binary");
+    await writeFile(path.join(linuxApp, "resources", "app.asar"), "asar");
+    await writeFile(path.join(linuxApp, "resources", "app", "package.json"), JSON.stringify({ version: "5.12.3" }));
+    await mkdir(path.join(linuxHome, ".local", "share", "applications"), { recursive: true });
+    await writeFile(
+      path.join(linuxHome, ".local", "share", "applications", "WorkBuddy.desktop"),
+      `[Desktop Entry]\nName=WorkBuddy\nExec="${linuxBin}" %U\n`,
+    );
+    const linuxFound = await findCli("workbuddy", { platform: "linux", env: {}, home: linuxHome, run: null });
+    expect(linuxFound).toMatchObject({ command: null, path: await realpath(linuxBin), appVersion: "5.12.3" });
+  });
+
   it.skipIf(process.platform === "win32")("looks in the usual folders, newest nvm first, when PATH has nothing", async () => {
     const home = await temporaryDirectory("find-cli-");
     for (const version of ["v20.1.0", "v24.18.0", "v9.0.0"]) {
@@ -154,6 +321,8 @@ describe("what the CLI gets", () => {
     expect(env).toMatchObject({ PATH: "/bin", ANTHROPIC_BASE_URL: "https://relay", CLAUDE_CODE_OAUTH_TOKEN: "t", CLAUDE_CODE_USE_BEDROCK: "1", CODEX_CA_CERTIFICATE: "/ca.pem", HTTPS_PROXY: "http://127.0.0.1:7897", NO_PROXY: "corp,127.0.0.1,localhost,::1", no_proxy: "127.0.0.1,localhost,::1", CLAUDE_CODE_DISABLE_ATTACHMENTS: "1", DY2_MCP_TOKEN: "s" });
     expect(withoutHostVars({ PATH: "/bin", CODEX_HOME: "/c", CLAUDECODE: "1", CLAUDE_CODE_ENTRYPOINT: "claude-desktop", CODEX_THREAD_ID: "t", ELECTRON_RUN_AS_NODE: "1", CLAUDE_CODE_OAUTH_TOKEN: "t", CLAUDE_CODE_USE_BEDROCK: "1", CODEX_CA_CERTIFICATE: "/ca" }))
       .toEqual({ PATH: "/bin", CODEX_HOME: "/c", CLAUDE_CODE_OAUTH_TOKEN: "t", CLAUDE_CODE_USE_BEDROCK: "1", CODEX_CA_CERTIFICATE: "/ca" });
+    expect(withoutHostVars({ electron_run_as_node: "1", WorkBuddy_Host: "x", workbuddy_config_dir: "C:\\wb", CodeBuddy_Config_Dir: "C:\\cb" }))
+      .toEqual({ workbuddy_config_dir: "C:\\wb" });
     expect(cliEnv("codex", { https_proxy: "http://p:1" }, { proxy: "http://other:2" })).not.toHaveProperty("HTTPS_PROXY");
     expect(cliEnv("codex", {}, {})).not.toHaveProperty("CLAUDE_CODE_DISABLE_ATTACHMENTS");
   });

@@ -6,8 +6,8 @@ import path from "node:path";
 import readline from "node:readline";
 
 import { systemProxy } from "./systemProxy.mjs";
-import { findWorkbuddyCli, WORKBUDDY_REQUIRED_FLAGS, workbuddyEnv } from "./workbuddy.mjs";
-import { converseWorkbuddy, probeWorkbuddy, WorkbuddyError } from "./workbuddyIpc.mjs";
+import { envValue, findWorkbuddyCli, WORKBUDDY_REQUIRED_FLAGS, workbuddyConfigDirs, workbuddyEnv } from "./workbuddy.mjs";
+import { converseWorkbuddy, probeWorkbuddyDirs, WorkbuddyError } from "./workbuddyIpc.mjs";
 
 // 本机的 Codex CLI / Claude Code / WorkBuddy 当 AI 用：走用户自己登录的账号，不用填接口和 Key。
 // 每次调用起一个不落盘的 CLI 进程，自带的命令行、读写文件、网页、插件全关掉，也不加载用户的 CLAUDE.md、hooks、插件、MCP 和 config.toml；
@@ -62,8 +62,8 @@ const CODEX_AUTH_STORES = new Set(["file", "keyring", "auto", "ephemeral"]);
 // 跑在 Claude Code / Codex 会话里开发时继承下来的宿主变量：带过去会让被调起的 CLI 以为自己嵌在别人里面。
 // 只在读不到登录 shell、退回本进程环境时才去掉（Windows 一直是这样）；登录 shell 里的都是用户自己设的，原样留着。
 // 用户自己会设的几个同前缀变量（订阅令牌、走 Bedrock/Vertex、公司代理的根证书）回退时也留着
-const HOST_VARS = /^(CLAUDECODE|CLAUDE_CODE_.*|CLAUDE_AGENT_SDK_.*|CODEX_.*|CODEBUDDY_.*|WORKBUDDY_.*|ACC_PRODUCT_CONFIG.*|CLIENT_INFO_.*|ELECTRON_RUN_AS_NODE|NODE_OPTIONS|MCP_.*)$/u;
-const USER_VARS = /^(CLAUDE_CODE_OAUTH_TOKEN|CLAUDE_CODE_USE_(BEDROCK|VERTEX|FOUNDRY)|CLAUDE_CODE_SKIP_\w+_AUTH|CLAUDE_CODE_CLIENT_\w+|CLAUDE_CODE_GIT_BASH_PATH|CODEX_HOME|CODEX_CA_CERTIFICATE|CODEBUDDY_API_KEY|CODEBUDDY_CODE_GIT_BASH_PATH|WORKBUDDY_CONFIG_DIR)$/u;
+const HOST_VARS = /^(CLAUDECODE|CLAUDE_CODE_.*|CLAUDE_AGENT_SDK_.*|CODEX_.*|CODEBUDDY_.*|WORKBUDDY_.*|ACC_PRODUCT_CONFIG.*|CLIENT_INFO_.*|ELECTRON_RUN_AS_NODE|NODE_OPTIONS|MCP_.*)$/iu;
+const USER_VARS = /^(CLAUDE_CODE_OAUTH_TOKEN|CLAUDE_CODE_USE_(BEDROCK|VERTEX|FOUNDRY)|CLAUDE_CODE_SKIP_\w+_AUTH|CLAUDE_CODE_CLIENT_\w+|CLAUDE_CODE_GIT_BASH_PATH|CODEX_HOME|CODEX_CA_CERTIFICATE|CODEBUDDY_API_KEY|CODEBUDDY_CODE_GIT_BASH_PATH|WORKBUDDY_CONFIG_DIR)$/iu;
 
 const NATIVE_TRIPLES = {
   "darwin-arm64": "aarch64-apple-darwin", "darwin-x64": "x86_64-apple-darwin",
@@ -165,11 +165,11 @@ async function nvmBins(home) {
 }
 
 export async function searchDirs({ platform, env, home }) {
-  const pathVar = env.PATH ?? env.Path ?? "";
+  const pathVar = envValue(env, "PATH", platform) ?? "";
   const listed = pathVar.split(platform === "win32" ? ";" : ":").filter(Boolean);
   if (platform === "win32") {
-    const local = env.LOCALAPPDATA ?? path.join(home, "AppData", "Local");
-    const roaming = env.APPDATA ?? path.join(home, "AppData", "Roaming");
+    const local = envValue(env, "LOCALAPPDATA", platform) ?? path.join(home, "AppData", "Local");
+    const roaming = envValue(env, "APPDATA", platform) ?? path.join(home, "AppData", "Roaming");
     return [...listed, path.join(local, "Programs", "OpenAI", "Codex", "bin"), path.join(home, ".local", "bin"), path.join(roaming, "npm")];
   }
   return [...listed, path.join(home, ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin", path.join(home, ".volta", "bin"),
@@ -473,6 +473,7 @@ export function createLocalAi({
   let environment = null;
   let fallbackAt = 0;
   let prepared = null;
+  let activeWorkbuddy = null;
 
   // 固定一个空目录当工作目录：Claude Code 会按工作目录在用户的 ~/.claude/projects 下建目录，每次换一个会越堆越多
   const prepare = () => {
@@ -501,7 +502,7 @@ export function createLocalAi({
 
   const resolve = async (id, fresh) => {
     if (injectedResolve) return injectedResolve(id);
-    return findCli(id, { platform, arch, env: await baseEnv(fresh), home });
+    return findCli(id, { platform, arch, env: await baseEnv(fresh), home, run });
   };
 
   const envFor = async (id, spec, extra) => {
@@ -512,11 +513,111 @@ export function createLocalAi({
 
   const check = (spec, args, env) => run(spec.command, [...spec.prefix, ...args], { env, cwd: home });
 
+  const staticVersionOf = (spec) => versionNumber(spec?.appVersion)?.join(".") ?? null;
+
+  const workbuddyErrorStatus = (base, version, error) => {
+    const states = { local_not_running: "not_running", local_login: "logged_out", local_unsupported: "unsupported" };
+    return {
+      ...base,
+      version,
+      state: states[error?.code] || "broken",
+      message: error instanceof WorkbuddyError ? error.message : "WorkBuddy 暂时没连上，请打开 WorkBuddy 后再试。",
+    };
+  };
+
+  const detectWorkbuddy = async (fresh) => {
+    const { label } = LOCAL_RUNTIMES.workbuddy;
+    if (injectedResolve) {
+      const spec = await resolve("workbuddy", fresh);
+      const base = { id: "workbuddy", label, version: null, path: spec?.path ?? null };
+      if (!spec) {
+        activeWorkbuddy = null;
+        return { ...base, state: "missing", message: "这台电脑上没找到 WorkBuddy。请安装 WorkBuddy 桌面版并登录，再点「重新检测」。" };
+      }
+      if (!spec.workbuddy) {
+        const env = await envFor("workbuddy", spec, {});
+        const versionRun = await check(spec, ["--version"], env);
+        const version = versionNumber(versionRun.stdout);
+        if (!version) {
+          const reason = (versionRun.error?.code ?? versionRun.stderr.trim().split("\n").at(-1) ?? "").toString().slice(0, 120);
+          return { ...base, state: "broken", message: `找到了 ${label}，但它启动不了${reason ? `（${reason}）` : ""}。重新装一遍再试。` };
+        }
+        const shown = version.join(".");
+        const help = await check(spec, ["--help"], env);
+        if (help.code !== 0 || !WORKBUDDY_REQUIRED_FLAGS.every((flag) => help.stdout.includes(flag))) {
+          return { ...base, version: shown, state: "unsupported", message: "这台电脑上的 WorkBuddy 暂不支持应用调用。请更新 WorkBuddy 后再点「重新检测」。" };
+        }
+        // WorkBuddy 没有无请求的登录状态命令；安装检测不能声称已验证账号。
+        return { ...base, version: shown, state: "ready", message: "已经找到 WorkBuddy。请确认已在 WorkBuddy 登录；发送消息时会检查登录是否有效。" };
+      }
+      let version = staticVersionOf(spec);
+      if (!version && spec.command && spec.prefix?.length) {
+        const env = await envFor("workbuddy", spec, {});
+        const versionRun = await check(spec, ["--version"], env);
+        version = versionNumber(versionRun.stdout)?.join(".") ?? null;
+      }
+      const dirs = spec.workbuddy.configDirs?.length ? spec.workbuddy.configDirs : [spec.workbuddy.configDir];
+      const probe = await probeWorkbuddyDirs(dirs, { platform });
+      if (probe.ok) {
+        activeWorkbuddy = { configDir: probe.configDir };
+        return { ...base, version, state: "ready", message: "已经找到并连上 WorkBuddy 桌面端，可以直接使用。" };
+      }
+      activeWorkbuddy = null;
+      return workbuddyErrorStatus(base, version, probe.error);
+    }
+
+    const env = await baseEnv(fresh);
+    const configDirs = workbuddyConfigDirs({ platform, env, home });
+    const probe = await probeWorkbuddyDirs(configDirs, { platform });
+    if (probe.ok) {
+      const spec = await findCli("workbuddy", { platform, arch, env, home, run: null });
+      activeWorkbuddy = { configDir: probe.configDir };
+      return {
+        id: "workbuddy",
+        label,
+        version: staticVersionOf(spec),
+        path: spec?.path ?? probe.endpointFile,
+        state: "ready",
+        message: "已经找到并连上 WorkBuddy 桌面端，可以直接使用。",
+      };
+    }
+    if (probe.error?.code !== "local_not_running") {
+      activeWorkbuddy = null;
+      const spec = await findCli("workbuddy", { platform, arch, env, home, run: null });
+      return workbuddyErrorStatus(
+        { id: "workbuddy", label, version: null, path: spec?.path ?? null },
+        staticVersionOf(spec),
+        probe.error,
+      );
+    }
+    activeWorkbuddy = null;
+    const spec = await findCli("workbuddy", { platform, arch, env, home, run });
+    if (spec || probe.hasEndpoint) {
+      return {
+        id: "workbuddy",
+        label,
+        version: staticVersionOf(spec),
+        path: spec?.path ?? null,
+        state: "not_running",
+        message: "请先打开 WorkBuddy 桌面版并登录，再点「重新检测」。",
+      };
+    }
+    return {
+      id: "workbuddy",
+      label,
+      version: null,
+      path: null,
+      state: "missing",
+      message: "这台电脑上没找到 WorkBuddy。请安装 WorkBuddy 桌面版并登录，再点「重新检测」。",
+    };
+  };
+
   const detect = async (id, fresh) => {
+    if (id === "workbuddy") return detectWorkbuddy(fresh);
     const { label, minVersion } = LOCAL_RUNTIMES[id];
     const spec = await resolve(id, fresh);
     const base = { id, label, version: null, path: spec?.path ?? null };
-    if (!spec) return { ...base, state: "missing", message: id === "workbuddy" ? "这台电脑上没找到 WorkBuddy。请安装 WorkBuddy 桌面版并登录，再点「重新检测」。" : `这台电脑上没找到 ${label}。装好并在终端里登录一次后，点「重新检测」。` };
+    if (!spec) return { ...base, state: "missing", message: `这台电脑上没找到 ${label}。装好并在终端里登录一次后，点「重新检测」。` };
     const env = await envFor(id, spec, {});
     const versionRun = await check(spec, ["--version"], env);
     const version = versionNumber(versionRun.stdout);
@@ -525,22 +626,6 @@ export function createLocalAi({
       return { ...base, state: "broken", message: `找到了 ${label}，但它启动不了${reason ? `（${reason}）` : ""}。重新装一遍再试。` };
     }
     const shown = version.join(".");
-    if (id === "workbuddy") {
-      if (spec.workbuddy) {
-        try {
-          await probeWorkbuddy(spec.workbuddy);
-          return { ...base, version: shown, state: "ready", message: "已经找到并连上 WorkBuddy 桌面端，可以直接使用。" };
-        } catch (error) {
-          const states = { local_not_running: "not_running", local_login: "logged_out", local_unsupported: "unsupported" };
-          return { ...base, version: shown, state: states[error.code] || "broken", message: error instanceof WorkbuddyError ? error.message : "WorkBuddy 暂时没连上，请打开 WorkBuddy 后再试。" };
-        }
-      }
-      const help = await check(spec, ["--help"], env);
-      if (help.code !== 0 || !WORKBUDDY_REQUIRED_FLAGS.every((flag) => help.stdout.includes(flag)))
-        return { ...base, version: shown, state: "unsupported", message: "这台电脑上的 WorkBuddy 暂不支持应用调用。请更新 WorkBuddy 后再点「重新检测」。" };
-      // WorkBuddy 没有无请求的登录状态命令；安装检测不能声称已验证账号。
-      return { ...base, version: shown, state: "ready", message: "已经找到 WorkBuddy。请确认已在 WorkBuddy 登录；发送消息时会检查登录是否有效。" };
-    }
     if (older(version, versionNumber(minVersion))) {
       return { ...base, version: shown, state: "unsupported", message: `这台电脑上的 ${label} 是 ${shown}，太旧了，先更新到 ${minVersion} 以上。` };
     }
@@ -658,6 +743,9 @@ export function createLocalAi({
   /** 起进程前确认运行时可用，并读取它需要的登录设置。 */
   const setup = (id, signal) => abortable((async () => {
     const found = await ready(id);
+    if (id === "workbuddy" && activeWorkbuddy) {
+      return { found, spec: { workbuddy: activeWorkbuddy }, authStore: "", apiKeyHelper: "" };
+    }
     const spec = await resolve(id, false);
     if (!spec) throw new LocalAiError("local_missing", found.message, 503);
     const authStore = id === "codex" ? await codexAuthStore(await baseEnv(false), home) : "";
@@ -675,12 +763,26 @@ export function createLocalAi({
    */
   const converse = async (id, { model = "", systemPrompt, prompt, imagePaths = [], outputSchema, mcp, signal, onText = () => undefined, onDelta = () => undefined }) => {
     const { found, spec, authStore, apiKeyHelper } = await setup(id, signal);
-    if (id === "workbuddy" && spec.workbuddy) {
+    const workbuddyTarget = id === "workbuddy" ? (activeWorkbuddy ?? spec?.workbuddy ?? null) : null;
+    if (id === "workbuddy" && workbuddyTarget) {
       try {
-        return await converseWorkbuddy({ ...spec.workbuddy, model, systemPrompt, prompt, mcp,
-          signal: AbortSignal.any([signal, closed.signal].filter(Boolean)), onText, onDelta });
+        return await converseWorkbuddy({
+          configDir: workbuddyTarget.configDir,
+          platform,
+          model,
+          systemPrompt,
+          prompt,
+          mcp,
+          signal: AbortSignal.any([signal, closed.signal].filter(Boolean)),
+          onText,
+          onDelta,
+        });
       } catch (error) {
-        if (error instanceof WorkbuddyError) throw new LocalAiError(error.code, error.message, error.status);
+        if (error instanceof WorkbuddyError) {
+          statuses.delete("workbuddy");
+          activeWorkbuddy = null;
+          throw new LocalAiError(error.code, error.message, error.status);
+        }
         if (error.code === "provider_error") throw cliFailure(id, { failure: { kind: "api", status: error.httpStatus, text: error.message }, model });
         throw error;
       }
