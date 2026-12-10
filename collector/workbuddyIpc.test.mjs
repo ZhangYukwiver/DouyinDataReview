@@ -19,6 +19,7 @@ function proof(ticket, side, endpoint, clientNonce, serverNonce) {
   return createHmac("sha256", ticket).update(Buffer.concat(chunks)).digest("base64url");
 }
 const sse = (delta, finish = "stop") => `data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason: finish }] })}\n\ndata: [DONE]\n\n`;
+const jsonCompletion = (message, finish = "stop") => JSON.stringify({ choices: [{ index: 0, message, finish_reason: finish }] });
 
 async function desktop({ mode = "ready", respond, configSubdir = "", injectResolve = true, env = {}, bom = false, endpointMode = 0o600 } = {}) {
   const directory = await mkdtemp(path.join(tmpdir(), "dy-workbuddy-"));
@@ -53,13 +54,18 @@ async function desktop({ mode = "ready", respond, configSubdir = "", injectResol
         expect(message.method).toBe("c:wb.request/http.fetch"); expect(message.mode).toBe("call");
         const params = message.params;
         expect(params.path).toBe("/v2/chat/completions");
-        expect(params.headers).toEqual({ "content-type": "application/json", accept: "text/event-stream" });
         const body = JSON.parse(Buffer.from(params.body_b64, "base64").toString()); requests.push(body); modelPending = true;
+        expect(params.headers).toEqual({ "content-type": "application/json", accept: body.stream ? "text/event-stream" : "application/json" });
         Promise.resolve(respond?.(body, requests.length)).then(reply => {
           if (!reply) return;
           modelPending = false;
+          if (reply.rpcError) {
+            send({ jsonrpc: "2.0", id: message.id, error: reply.rpcError });
+            return;
+          }
           send({ jsonrpc: "2.0", id: message.id, result: { status: reply.status ?? 200,
-            headers: { "content-type": reply.type ?? "text/event-stream" }, body_b64: Buffer.from(reply.body).toString("base64") } });
+            headers: reply.headers ?? { "content-type": reply.type ?? (body.stream ? "text/event-stream" : "application/json") },
+            body_b64: Buffer.from(reply.body).toString("base64") } });
         }).catch(() => socket.destroy());
       }
     });
@@ -116,8 +122,8 @@ it("checks the running desktop without spending model requests and reports a sig
 
 it("uses the desktop session for the complete MCP tool loop without forwarding any API key or ticket", async () => {
   const host = await desktop({ respond: (_, call) => ({ body: call === 1
-    ? sse({ tool_calls: [{ index: 0, id: "echo-1", type: "function", function: { name: "mcp__dy2__echo", arguments: JSON.stringify({ text: "连接成功" }) } }] }, "tool_calls")
-    : sse({ content: "连接成功。" }) }) });
+    ? jsonCompletion({ role: "assistant", content: "", tool_calls: [{ id: "echo-1", type: "function", function: { name: "mcp__dy2__echo", arguments: JSON.stringify({ text: "连接成功" }) } }] }, "tool_calls")
+    : jsonCompletion({ role: "assistant", content: "连接成功。" }) }) });
   const calls = [];
   const mcp = await openMcp({ tools: [{ type: "function", function: { name: "echo", description: "回声", parameters: { type: "object", properties: { text: { type: "string" } } } } }],
     call: async (name, args) => { calls.push([name, args]); return { ok: true, text: args.text }; } });
@@ -127,6 +133,8 @@ it("uses the desktop session for the complete MCP tool loop without forwarding a
   expect(said).toEqual(["连接成功。"]);
   expect(calls).toEqual([["echo", { text: "连接成功" }]]);
   expect(host.requests).toHaveLength(2);
+  expect(host.requests[0].stream).toBe(false);
+  expect(host.requests[1].stream).toBe(false);
   expect(host.requests[0].model).toBe("auto");
   expect(host.requests[0].tools.map(tool => tool.function.name)).toEqual(["mcp__dy2__echo"]);
   expect(host.requests[1].messages.at(-1)).toMatchObject({ role: "tool", tool_call_id: "echo-1" });
@@ -260,4 +268,36 @@ it("clears the ready status cache when desktop disconnects during converse", asy
   await host.closeServer();
   await expect(host.ai.converse("workbuddy", { systemPrompt: "s", prompt: "p" })).rejects.toMatchObject({ code: "local_not_running" });
   expect(await host.ai.status("workbuddy")).toMatchObject({ state: "not_running" });
+});
+
+it("detects SSE content when upstream ignores stream: false and omits event-stream header", async () => {
+  const host = await desktop({ respond: () => ({ headers: { "content-type": "application/json" }, body: sse({ content: "忽略流参数也正常" }) }) });
+  const said = [];
+  await host.ai.converse("workbuddy", { systemPrompt: "s", prompt: "p", onText: text => said.push(text) });
+  expect(said).toEqual(["忽略流参数也正常"]);
+  expect(host.requests.map(req => req.stream)).toEqual([false]);
+});
+
+it("falls back to stream: true when upstream rejects non-streaming with 400", async () => {
+  const host = await desktop({
+    respond: (body) => (!body.stream
+      ? { status: 400, type: "application/json", body: JSON.stringify({ error: { message: "stream must be true" } }) }
+      : { body: sse({ content: "回退流式成功" }) }),
+  });
+  const said = [];
+  await host.ai.converse("workbuddy", { systemPrompt: "s", prompt: "p", onText: text => said.push(text) });
+  expect(said).toEqual(["回退流式成功"]);
+  expect(host.requests.map(req => req.stream)).toEqual([false, true]);
+});
+
+it("reports exceeds inline limit clearly while keeping the desktop ready cache", async () => {
+  const host = await desktop({
+    respond: () => ({ rpcError: { code: -32000, message: "response exceeds inline limit of 655360 bytes" } }),
+  });
+  expect(await host.ai.status("workbuddy")).toMatchObject({ state: "ready" });
+  await expect(host.ai.converse("workbuddy", { systemPrompt: "s", prompt: "p" }))
+    .rejects.toMatchObject({ code: "local_response_too_large", message: expect.stringContaining("单次传输上限") });
+  await host.closeServer();
+  // 未因超限清空 ready 缓存，仍直接命中已缓存状态
+  expect(await host.ai.status("workbuddy")).toMatchObject({ state: "ready" });
 });

@@ -9,6 +9,23 @@ export class WorkbuddyError extends Error {
 }
 const offline = () => new WorkbuddyError("local_not_running", "请先打开 WorkBuddy 桌面版并登录，再点「重新检测」。");
 const disconnected = () => new WorkbuddyError("local_connection", "与 WorkBuddy 的连接已断开。请确认 WorkBuddy 正在运行，再试一次。");
+const STREAM_REQUIRED = /must be (?:set to )?true|stream.*(?:required|only|must be true)|only supports? stream|non-?stream(?:ing)?.*(?:not supported|unsupported|disabled)|必须.*流式|仅支持流式|不支持非流式/iu;
+
+function prepareWorkbuddyPayload(rawBody, stream) {
+  let parsed;
+  try { parsed = JSON.parse(rawBody); } catch { parsed = null; }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new WorkbuddyError("local_failed", "WorkBuddy 模型请求格式不正确。", 400);
+  }
+  return {
+    body: JSON.stringify({ ...parsed, stream }),
+    accept: stream ? "text/event-stream" : "application/json",
+  };
+}
+
+function rejectsNonStreaming(status, text) {
+  return (status === 400 || status === 422) && STREAM_REQUIRED.test(String(text ?? ""));
+}
 
 export function isValidWorkbuddyEndpoint(endpoint, platform = process.platform) {
   if (typeof endpoint !== "string" || !endpoint) return false;
@@ -93,7 +110,7 @@ export async function connectWorkbuddy({ configDir, signal, timeoutMs = 8_000, p
   socket.on("data", (chunk) => {
     if (closed) return;
     buffer += chunk;
-    if (buffer.length > 2_000_000) { close(disconnected()); return; }
+    if (buffer.length > 8_000_000) { close(disconnected()); return; }
     for (let newline; !closed && (newline = buffer.indexOf("\n")) >= 0;) {
       const line = buffer.slice(0, newline); buffer = buffer.slice(newline + 1);
       if (!line.trim()) continue;
@@ -115,7 +132,13 @@ export async function connectWorkbuddy({ configDir, signal, timeoutMs = 8_000, p
         handshakeResolve();
       } else if (message.type === "session_hello_error") { close(disconnected()); return; }
       else if (message.id !== undefined) {
-        const error = message.error ? new WorkbuddyError("local_connection", `WorkBuddy 请求失败：${String(message.error.message || "连接暂时不可用").slice(0, 200)}`) : null;
+        let error = null;
+        if (message.error) {
+          const rawMessage = String(message.error.message || "连接暂时不可用");
+          error = /exceeds inline limit/iu.test(rawMessage)
+            ? new WorkbuddyError("local_response_too_large", "WorkBuddy 本次返回内容过大，超出了本机通道单次传输上限。可缩短输入或换用接口模型重试。", 502)
+            : new WorkbuddyError("local_connection", `WorkBuddy 请求失败：${rawMessage.slice(0, 200)}`);
+        }
         pending.get(message.id)?.finish(error, message.result);
       }
     }
@@ -134,19 +157,51 @@ export async function connectWorkbuddy({ configDir, signal, timeoutMs = 8_000, p
         // 这个通道只服务应用的模型请求，不转发任意网址或调用方的 Authorization。
         if (url !== "http://workbuddy.local/v2/chat/completions" || init?.method !== "POST" || typeof init.body !== "string")
           throw new WorkbuddyError("local_failed", "WorkBuddy 模型请求格式不正确。", 400);
-        const reply = await request(`${pipe.channel}/http.fetch`, {
-          method: "POST", path: "/v2/chat/completions", headers: { "content-type": "application/json", accept: "text/event-stream" },
-          body_b64: Buffer.from(init.body, "utf8").toString("base64"),
-        }, init.signal, "call");
-        if (!Number.isInteger(reply?.status) || reply.status < 200 || reply.status > 599 || typeof reply.body_b64 !== "string" || reply.body_b64.length > 900_000)
-          throw disconnected();
-        const body = Buffer.from(reply.body_b64, "base64");
+        const sendFetch = async (stream) => {
+          const payload = prepareWorkbuddyPayload(init.body, stream);
+          const reply = await request(`${pipe.channel}/http.fetch`, {
+            method: "POST",
+            path: "/v2/chat/completions",
+            headers: { "content-type": "application/json", accept: payload.accept },
+            body_b64: Buffer.from(payload.body, "utf8").toString("base64"),
+          }, init.signal, "call");
+          if (!Number.isInteger(reply?.status) || reply.status < 200 || reply.status > 599 || typeof reply.body_b64 !== "string" || reply.body_b64.length > 6_000_000)
+            throw disconnected();
+          return { status: reply.status, headers: reply.headers, body: Buffer.from(reply.body_b64, "base64") };
+        };
+        const extractErrorMessage = (body) => {
+          const raw = body.toString("utf8").trim();
+          try {
+            const detail = JSON.parse(raw);
+            return detail?.displayMsg?.zh || detail?.msg || detail?.error?.message || "WorkBuddy 模型请求失败。";
+          } catch {
+            return raw || "WorkBuddy 模型请求失败。";
+          }
+        };
+        let reply = await sendFetch(false);
         if (reply.status >= 400) {
-          let detail;
-          try { detail = JSON.parse(body.toString("utf8")); } catch { /* 下方用通用提示。 */ }
-          return Response.json({ error: { message: detail?.displayMsg?.zh || detail?.msg || detail?.error?.message || "WorkBuddy 模型请求失败。" } }, { status: reply.status });
+          const firstMessage = extractErrorMessage(reply.body);
+          if (rejectsNonStreaming(reply.status, firstMessage)) {
+            reply = await sendFetch(true);
+          } else {
+            return Response.json({ error: { message: firstMessage } }, { status: reply.status });
+          }
         }
-        return new Response(body.length ? body : null, { status: reply.status, headers: reply.headers });
+        if (reply.status >= 400) {
+          return Response.json({ error: { message: extractErrorMessage(reply.body) } }, { status: reply.status });
+        }
+        const headers = new Headers(reply.headers && typeof reply.headers === "object" ? reply.headers : undefined);
+        const contentType = String(headers.get("content-type") ?? "");
+        const text = reply.body.toString("utf8").trimStart();
+        if (!contentType.includes("event-stream") && text.startsWith("data:")) {
+          headers.set("content-type", "text/event-stream");
+        } else if (contentType.includes("event-stream") && text.startsWith("{")) {
+          try {
+            const parsed = JSON.parse(text);
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) headers.set("content-type", "application/json");
+          } catch { /* 保持原有响应头 */ }
+        }
+        return new Response(reply.body.length ? reply.body : null, { status: reply.status, headers });
       },
     };
   } catch (error) { close(error); throw error; }

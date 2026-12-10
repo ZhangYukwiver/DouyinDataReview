@@ -779,8 +779,10 @@ export function createLocalAi({
         });
       } catch (error) {
         if (error instanceof WorkbuddyError) {
-          statuses.delete("workbuddy");
-          activeWorkbuddy = null;
+          if (!["local_response_too_large", "local_failed", "local_tools_unavailable"].includes(error.code)) {
+            statuses.delete("workbuddy");
+            activeWorkbuddy = null;
+          }
           throw new LocalAiError(error.code, error.message, error.status);
         }
         if (error.code === "provider_error") throw cliFailure(id, { failure: { kind: "api", status: error.httpStatus, text: error.message }, model });
