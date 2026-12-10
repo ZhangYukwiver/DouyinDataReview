@@ -5,6 +5,7 @@ declare const process: {
     readonly EXPO_PUBLIC_RELEASE_NOTES?: string;
     /** 在线体验版打包时为 "1"，见 app.config.js */
     readonly EXPO_PUBLIC_DEMO?: string;
+    readonly EXPO_PUBLIC_CLOUD_WORKBENCH_URL?: string;
     /** Expo 打包时内联的 experiments.baseUrl；只有在线体验版有值 */
     readonly EXPO_BASE_URL?: string;
   };

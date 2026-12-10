@@ -182,6 +182,12 @@
 .rv-library-analysis .rv-study-article nav button { color: var(--ws-accent-action); }
 /* 批量解析的进度：状态 / 标题和说明 / 查看或重试 */
 .rv-analysis-batch-note { margin-left: 0; }
+.rv-bundle-options { gap: 10px; }
+.rv-bundle-options .rv-analysis-disclosure { margin-left: 0; }
+.rv-bundle-path, .rv-bundle-rows strong { overflow-wrap: anywhere; }
+.rv-bundle-rows li { grid-template-columns: 48px minmax(0,1fr); }
+.rv-bundle-rows li > span { color: var(--ws-text-secondary); font-size: 12px; }
+.rv-collection-title { margin: 0; font: 500 20px/1.4 var(--ws-font-body); color: var(--ws-text); overflow-wrap: anywhere; }
 .rv-analysis-batch li { grid-template-columns: 44px minmax(0,1fr) auto; align-items: start; }
 .rv-analysis-batch li > span { padding-top: 1px; color: var(--ws-text-muted); font-size: 11px; white-space: nowrap; }
 .rv-analysis-batch li[data-status="completed"] > span { color: var(--ws-signal); }

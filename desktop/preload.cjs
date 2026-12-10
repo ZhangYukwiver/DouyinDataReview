@@ -33,5 +33,6 @@ contextBridge.exposeInMainWorld("desktopRuntime", Object.freeze({
   getVideoDownloadDirectory: () => ipcRenderer.invoke("desktop:get-video-download-directory"),
   chooseVideoDownloadDirectory: () => ipcRenderer.invoke("desktop:choose-video-download-directory"),
   openVideoDownloadDirectory: () => ipcRenderer.invoke("desktop:open-video-download-directory"),
+  openMediaBundleDirectory: path => ipcRenderer.invoke("desktop:open-media-bundle-directory", path),
   startExtensionDrag: () => ipcRenderer.send("desktop:start-extension-drag"),
 }));

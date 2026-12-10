@@ -11,11 +11,12 @@ import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 
 import { AccountRegistry, isAccountId } from "./accounts.mjs";
+import { ClientBundleExport } from "./clientBundle.mjs";
 import { PlatformAccountRegistry } from "./platformAccounts.mjs";
 import { AssistantError, parseAssistantConfig } from "./assistant/chat.mjs";
 import { createAssistant } from "./assistant/index.mjs";
 import { createLocalAi } from "./localAi.mjs";
-import { VideoAnalysis } from "./videoAnalysis.mjs";
+import { loadAnalysisBatch, VideoAnalysis } from "./videoAnalysis.mjs";
 import { EmbeddingModel, KnowledgeBase } from "./knowledgeBase.mjs";
 import { DouyinCollector } from "./douyinCollector.mjs";
 import { BrowserConnectionError, browserDirectories, connectExternalBrowser, listBrowserSources, openBrowserPage } from "./browserConnection.mjs";
@@ -293,6 +294,7 @@ export async function startCollectorServer({
   // 扩展文件夹里装的推荐流过滤扩展版本（桌面版给）；扩展发现比自己新就重新加载
   feedExtensionVersion = null,
   saveExtensionDownload = files => saveVideoCopies(path.join(homedir(), "Downloads", "抖音视频"), files),
+  saveMediaBundle,
   origins = [],
   dataDirectory = path.join(projectDirectory, ".local-data"),
   signerDirectory,
@@ -329,6 +331,7 @@ export async function startCollectorServer({
   const usageAutoConnect = await new UsageAutoConnect(dataDirectory, usageBrowser, { discover: usageBrowserDiscovery }).initialize();
   const accounts = new AccountRegistry(dataDirectory);
   await accounts.load();
+  for (const account of accounts.list().accounts) loadAnalysisBatch(path.join(accounts.directory(account), "video-analysis"));
   // 点赞、收藏、关注、评论要先在设置里打开；所有账号共用这一个开关，默认关
   const writeSettingsFile = path.join(dataDirectory, "write-actions.json");
   let writesEnabled = await readFile(writeSettingsFile, "utf8").then((text) => JSON.parse(text).enabled === true).catch(() => false);
@@ -367,6 +370,13 @@ export async function startCollectorServer({
     return next;
   };
   let collector = await openCollector(accounts.active());
+  const bundleExport = new ClientBundleExport(() => {
+    const target = collector;
+    return { save: saveMediaBundle, resolveSource: async (id, signal) => {
+      target.assertReadPermission("videos");
+      return (await target.videoAnalysis.cachedSource(id)) ?? target.downloadVideoForAnalysis(id, signal);
+    } };
+  });
   let explorer = new ExplorerBridge(collector);
   // 文件夹按账号目录各存一份；同一目录始终用同一个 store，写入才在一条队列里排
   const folderStores = new Map();
@@ -712,6 +722,7 @@ export async function startCollectorServer({
     const revision = collector.statusRevision;
     await clearPendingBrowser();
     await explorer.close();
+    await bundleExport.stop(account.id);
     await collector.shutdown();
     await clearDouyinLoginFiles(account);
     await accounts.update(account.id, { loggedIn: false });
@@ -844,6 +855,7 @@ export async function startCollectorServer({
     await explorer.close();
     const previous = collector;
     const previousId = accounts.activeId;
+    await bundleExport.stop(previousId);
     const finishingSync = Boolean(previous.syncPromise);
     if (!finishingSync) await previous.shutdown();
     const background = backgroundSyncs.get(account.id);
@@ -1574,6 +1586,57 @@ export async function startCollectorServer({
           message: error?.code ? error.message : "页面读取失败，请检查抖音浏览器后重试。",
         });
       } finally { response.off("close", abort); }
+    } else if (url.pathname === "/v1/media-bundle") {
+      if (!saveMediaBundle || !isLoopbackAddress(request.socket.remoteAddress ?? "")) return sendJson(response, 404, { error: "not_found" });
+      if (rejectWhileSwitching(response) || rejectStaleAccount(response, url)) return;
+      const account = accounts.activeId;
+      try {
+        if (request.method === "GET") return sendJson(response, 200, { job: bundleExport.view(account) });
+        if (request.method === "DELETE") {
+          await bundleExport.stop(account);
+          return sendJson(response, 200, { job: bundleExport.view(account) });
+        }
+        if (request.method !== "POST") return sendJson(response, 405, { error: "method_not_allowed" });
+        const body = await readJsonBody(request, 64 * 1024);
+        if (rejectWhileSwitching(response) || rejectStaleAccount(response, url)) return;
+        if (account !== accounts.activeId) return sendJson(response, 409, { error: "account_changed", message: "当前账号已切换，请重新选择素材。" });
+        collector.assertReadPermission("videos");
+        return sendJson(response, 202, { job: bundleExport.start(body?.items, account) });
+      } catch (error) {
+        const invalid = error instanceof SyntaxError || error?.message === "body_too_large";
+        return sendJson(response, error.status || (invalid ? 400 : 500), { error: error.code || "bundle_export_failed",
+          message: error.status ? error.message : invalid ? "素材选择有误。" : "无法导出素材包。" });
+      }
+    } else if (url.pathname === "/v1/video-analysis/batch/export"
+        || /^\/v1\/video-analysis\/collections\/[^/]+\/export$/u.test(url.pathname)) {
+      if (rejectWhileSwitching(response) || rejectStaleAccount(response, url)) return;
+      const target = collector;
+      try {
+        target.assertReadPermission("videos");
+        if (request.method !== "GET") return sendJson(response, 405, { error: "method_not_allowed" });
+        const history = /^\/v1\/video-analysis\/collections\/([^/]+)\/export$/u.exec(url.pathname);
+        const controller = new AbortController();
+        const abort = () => controller.abort();
+        response.once("close", abort);
+        try {
+          const archive = Buffer.from(await target.videoAnalysis.exportBatchZip(history?.[1], controller.signal));
+          response.writeHead(200, { "Content-Type": "application/zip", "Content-Length": archive.length,
+            "Content-Disposition": 'attachment; filename="collection-digest.zip"', "Cache-Control": "no-store" });
+          response.end(archive);
+        } finally { response.off("close", abort); }
+      } catch (error) {
+        if (!response.destroyed && !response.headersSent) sendJson(response, error.status || 500, { error: error.code || "analysis_export_failed", message: error.status ? error.message : "无法导出收藏夹解析结果。" });
+      }
+    } else if (url.pathname.startsWith("/v1/video-analysis/collections/")) {
+      if (request.method !== "GET") return sendJson(response, 405, { error: "method_not_allowed" });
+      if (rejectStaleAccount(response, url)) return;
+      try {
+        collector.assertReadPermission("videos");
+        const id = decodeURIComponent(url.pathname.slice("/v1/video-analysis/collections/".length));
+        sendJson(response, 200, { summary: await collector.videoAnalysis.collectionSummary(id) });
+      } catch (error) {
+        sendJson(response, error.status || 500, { error: error.code || "summary_read_failed", message: error.status ? error.message : "无法读取收藏夹主题综述。" });
+      }
     } else if (url.pathname === "/v1/video-analysis/notes") {
       if (rejectWhileSwitching(response) || rejectStaleAccount(response, url)) return;
       try {
@@ -1603,7 +1666,9 @@ export async function startCollectorServer({
           if (rejectWhileSwitching(response) || rejectStaleAccount(response, url)) return;
           if (target !== collector) throw Object.assign(new Error("当前账号已切换，请重新打开作品。"), { code: "account_changed", status: 409 });
           target.assertReadPermission("videos");
-          sendJson(response, 202, batch ? target.videoAnalysis.startBatch(body) : await target.videoAnalysis.start(id, body));
+          if (batch && body?.pause === true) sendJson(response, 200, await target.videoAnalysis.pauseBatch());
+          else if (batch && body?.resume === true) sendJson(response, 202, target.videoAnalysis.resumeBatch(body.credentials));
+          else sendJson(response, 202, batch ? target.videoAnalysis.startBatch(body) : await target.videoAnalysis.start(id, body));
         } else sendJson(response, 405, { error: "method_not_allowed" });
       } catch (error) {
         const invalid = error instanceof SyntaxError || error?.message === "body_too_large";
@@ -2066,6 +2131,7 @@ export async function startCollectorServer({
       await accountWork?.catch(() => undefined);
       await browserWork;
       await clearPendingBrowser();
+      await bundleExport.stop();
       await collector.videoAnalysis.stop();
       await assistant.close();
       await explorer.close();
@@ -2093,6 +2159,7 @@ export async function startCollectorServer({
     getPairingCode: () => pairing.displayCode(),
     setAppUsageActive: active => usageSessions.setActive("app", active, { reason: "hidden" }),
     setUsageSuspended: suspended => usageSessions.setSuspended(suspended),
+    getSavedBundlePath: () => bundleExport.view(accounts.activeId)?.saved?.filePath ?? null,
     close: shutdown,
   };
 }

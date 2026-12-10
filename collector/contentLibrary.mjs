@@ -11,7 +11,7 @@ import { documentOf } from "./knowledgeBase.mjs";
  * dimension while one canonical item represents the same platform object.
  */
 export const CONTENT_LIBRARY_SCHEMA_VERSION = 1;
-export const CONTENT_PLATFORMS = ["douyin", "xiaohongshu", "bilibili", "kuaishou", "heybox"];
+export const CONTENT_PLATFORMS = ["douyin", "bilibili", "kuaishou", "heybox"];
 export const CONTENT_SIGNALS = ["watched", "liked", "favorited", "saved", "manual"];
 const MAX_ENTRIES = 200_000;
 const MAX_TOPICS = 10_000;
@@ -91,11 +91,13 @@ function normalizeAccountRef(value) {
   };
 }
 
-export function contentKey(platform, contentId) {
-  const site = validPlatform(platform);
+function storedContentKey(platform, contentId) {
   const id = validId(contentId);
-  if (!site || !id) return null;
-  return `${site}:${id}`;
+  return id && typeof platform === "string" && /^[a-z\d][a-z\d_-]{0,39}$/u.test(platform) ? `${platform}:${id}` : null;
+}
+
+export function contentKey(platform, contentId) {
+  return validPlatform(platform) ? storedContentKey(platform, contentId) : null;
 }
 
 function normalizeMaterial(value) {
@@ -148,10 +150,11 @@ function mergeAccounts(current, incoming) {
 
 function normalizeEntry(value, fallbackKey = null) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  const platform = validPlatform(value.platform);
+  const { platform } = value;
   const contentId = validId(value.contentId ?? value.nativeId);
-  const key = contentKey(platform, contentId);
-  if (!key || (fallbackKey && fallbackKey !== key)) return null;
+  // A persisted entry keeps its original platform key after its collector is removed.
+  const key = fallbackKey === null ? contentKey(platform, contentId) : storedContentKey(platform, contentId);
+  if (!key || (fallbackKey !== null && fallbackKey !== key)) return null;
   const now = new Date().toISOString();
   const materials = (Array.isArray(value.materials) ? value.materials : []).map(normalizeMaterial).filter(Boolean).slice(0, 100);
   return {
@@ -240,7 +243,7 @@ function normalizeTopic(value, fallbackId = null) {
   if (!id || !name) return null;
   const items = [...new Set((Array.isArray(value.items) ? value.items : []).map((item) => {
     if (typeof item === "string") return item;
-    return item && typeof item === "object" ? contentKey(item.platform, item.contentId) ?? text(item.key, MAX_ID) : null;
+    return item && typeof item === "object" ? storedContentKey(item.platform, item.contentId) ?? text(item.key, MAX_ID) : null;
   }).filter(Boolean))].slice(0, MAX_TOPIC_ITEMS);
   const now = new Date().toISOString();
   return {
@@ -391,7 +394,6 @@ function recordId(record) {
   return validId(record?.videoId)
     ?? validId(record?.contentId)
     ?? validId(record?.photoId ?? record?.photo_id)
-    ?? validId(record?.noteId ?? record?.note_id)
     ?? validId(record?.bvid)
     ?? validId(record?.aid)
     ?? (typeof record?.url === "string" ? /\/(?:video|short-video|note|item)\/([A-Za-z0-9_-]+)/u.exec(record.url)?.[1] : null)
@@ -404,7 +406,7 @@ function mediaTypeOf(record, platform) {
   if (value === "video") return "video";
   if (value === "image" || value === "normal" || value === "note" || value === "图文") return "image";
   if (value === "live") return "live";
-  if (platform === "xiaohongshu" || /\/note\//u.test(record?.url ?? "")) return "image";
+  if (/\/note\//u.test(record?.url ?? "")) return "image";
   return platform === "bilibili" || /\/video\//u.test(record?.url ?? "") ? "video" : null;
 }
 
@@ -429,8 +431,8 @@ function recordToContent(record, platform, accountId, accountName, signal, sourc
     platform,
     contentId,
     contentType: record.contentType ?? mediaType,
-    title: record.title ?? record.desc ?? record.display_title ?? "",
-    body: record.body ?? record.description ?? record.descText ?? null,
+    title: record.title ?? record.desc ?? "",
+    body: record.body ?? record.description ?? null,
     author: record.author ?? record.user?.nickname ?? record.owner?.name ?? null,
     authorId: record.authorId ?? record.author_id ?? record.user?.user_id ?? record.owner?.mid ?? null,
     url: record.url ?? null,
@@ -682,7 +684,7 @@ export class ContentLibraryStore {
         for (const [type, values] of Object.entries(records && typeof records === "object" ? records : {})) {
           if (type === "lists" && values && typeof values === "object") {
             for (const [listName, listValue] of Object.entries(values)) {
-              const listRows = Array.isArray(listValue) ? listValue : listValue?.notes ?? listValue?.items ?? listValue?.records;
+              const listRows = Array.isArray(listValue) ? listValue : listValue?.items ?? listValue?.records;
               if (Array.isArray(listRows)) groups.push([listName, listRows]);
             }
           } else if (Array.isArray(values)) groups.push([type, values]);
@@ -746,7 +748,7 @@ export class ContentLibraryStore {
         if (rebuildBilibili && entry.platform === "bilibili") {
           entry.lastSeenAt = latestTimestamp(entry.savedAt, ...entry.sourceAccounts.map(account => account.lastSeenAt)) ?? STABLE_PLATFORM_TIMESTAMP;
         }
-        if (!entry.sourceAccounts.length && !entry.savedAt && !topicMembers.has(key)) delete snapshot.entries[key];
+        if (validPlatform(entry.platform) && !entry.sourceAccounts.length && !entry.savedAt && !topicMembers.has(key)) delete snapshot.entries[key];
       }
       snapshot.updatedAt = new Date().toISOString();
       await this.write(snapshot);
@@ -851,7 +853,7 @@ export class ContentLibraryStore {
       const snapshot = await this.load();
       const topic = snapshot.topics.find((item) => item.id === topicId);
       if (!topic) throw Object.assign(new Error("没有这个专题。"), { code: "topic_not_found" });
-      const key = typeof keyOrValue === "string" ? keyOrValue : contentKey(keyOrValue?.platform, keyOrValue?.contentId);
+      const key = typeof keyOrValue === "string" ? keyOrValue : storedContentKey(keyOrValue?.platform, keyOrValue?.contentId);
       if (!key || !snapshot.entries[key]) throw Object.assign(new Error("内容还没有保存到内容库。"), { code: "content_not_found" });
       if (!topic.items.includes(key)) {
         if (topic.items.length >= MAX_TOPIC_ITEMS) throw Object.assign(new Error("专题内容已达到上限。"), { code: "topic_full" });

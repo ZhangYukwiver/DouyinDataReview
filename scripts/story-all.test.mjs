@@ -29,7 +29,7 @@ describe("multi-platform story pages", () => {
     const source = path.join("prototype", file);
     it.skipIf(!existsSync(path.join(root, source)))(`${file} never names a platform, the local collector or a link field`, () => {
       const text = read(source);
-      expect(text).not.toMatch(/抖音|[Bb]\s?站|哔哩|快手|小红书|小红薯|douyin|bilibili|kuaishou|xiaohongshu|hdslb|douyinpic|xhscdn/iu);
+      expect(text).not.toMatch(/抖音|[Bb]\s?站|哔哩|快手|douyin|bilibili|kuaishou|hdslb|douyinpic/iu);
       expect(text).not.toMatch(/127\.0\.0\.1|localhost|:4765\b/u);
       expect(text).not.toMatch(/\bfetch\s*\(|XMLHttpRequest|EventSource|WebSocket/u);
       expect(text).not.toMatch(/["']?\b(url|coverUrl|avatarUrl)\b["']?\s*:/u);

@@ -326,7 +326,7 @@ function kuaishouLists(_raw: unknown, records: PersonalRecordCollection): Omit<P
   };
 }
 
-/** 平台适配器：抖音、B站、快手。小红书已下线采集，不纳入跨平台合计 */
+/** 平台适配器：抖音、B站、快手。只有已注册的适配器参与跨平台合计。 */
 export const PLATFORM_ADAPTERS: readonly PlatformAdapter[] = [
   {
     key: "douyin",
@@ -594,7 +594,7 @@ function tagMerge(tallies: Tallies, story?: StoryData | null): SliceMerge["tags"
 }
 
 // 平台给新号起的默认昵称，名字一样也说明不了什么
-const DEFAULT_NAMES = [/^用户[\da-z_-]{4,}$/u, /^小红薯[\da-z]{4,}$/u, /^bili_[\da-z_]+$/u, /^手机用户[\da-z]+$/u];
+const DEFAULT_NAMES = [/^用户[\da-z_-]{4,}$/u, /^bili_[\da-z_]+$/u, /^手机用户[\da-z]+$/u];
 const PLACEHOLDER_NAMES = new Set(["未命名创作者", "匿名用户", "已注销", "账号已注销", "用户已注销"]);
 // 太短的名字撞上也不稀奇：中文名至少两个字，纯英文数字至少三个字符
 const worthMatching = (key: string) => {
