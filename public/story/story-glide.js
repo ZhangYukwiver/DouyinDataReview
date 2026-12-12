@@ -1,8 +1,6 @@
 // 长卷报告（海报 / 内容年志）共用的滚动手感：
-// 1. 粘滞：滚轮和触控板不直接滚页面，只推一个目标位置，页面按指数阻尼追过去，像在蜜里滑。
-// 2. 停靠：每个场景的开头、钉住场景的结尾都是停靠点。滚到停靠点会被吸住，这一下的惯性被吞掉，
-//    要重新推一把、推过一小段皮筋才离开；两场之间的过渡带里朝一个方向推过两成多就直接去那一头，
-//    推得不够松手，就按推的方向吸过去或退回来。
+// 1. 手动滚动交给浏览器，滚轮和触控板的惯性可以连续经过多个场景。
+// 2. 只在滚轮停下后对齐两场之间的过渡带。场景内部可以自由回看。
 // 3. 自动播放：停在钉住的场景里，页面按节奏自己往下走完这一场，走到结尾停住，等你翻到下一场。
 //    节奏默认按场景长度算，场景上写 data-play="秒" 可以单独定；刚落到一场的开头先静一会儿，
 //    data-hold="秒" 单独定。往回翻是在倒带：不自动播，等再往下推才接着播。
@@ -10,23 +8,18 @@
 // 页面自己的引擎照旧只听 scroll 事件，所以各章的滚动动画不用改。减弱动效时整个不装。
 (function () {
   "use strict";
-  const TAU = 0.14;          // 阻尼时间常数（秒）：越大越"黏"；install({ tau }) 可单独定
-  const PULL = 70;           // 离开停靠点要先推过的距离（px）
-  const GESTURE_GAP = 170;   // 两次滚轮间隔超过它算新的一下
+  const TAU = 0.14;          // 仅用于跳转、对齐与自动播放（秒）
+  const SNAP_DELAY = 380;    // 等连续滚动和惯性结束再对齐（ms）
+  const SNAP_MIN = 16;       // 在过渡带里轻推也能翻页（px）
   const RESUME = 1300;       // 手动滚动停下多久后恢复自动播放（ms）
   const SETTLE = 1000;       // 真正停稳在场景开头以后先静这么久再开始播（ms）
-  const COMMIT = 0.22;       // 过渡带里朝一个方向推过两成多，直接认定去那一头
-  // 过渡带里松手：朝推的方向走过这么多（px）就去那一头，不到就退回。
-  // 只比皮筋（PULL×0.18≈13px）多一点：推出了皮筋就算有意翻页，不然慢慢推每次凑不够、一松手又被吸回原处
-  const SNAP_MIN = 16;
   const DWELL = 2600;        // 连着播时，一场播完 / 一屏的场景停多久再往下走（ms）；一屏的场景写 data-hold 可单独定
 
   function install(opts) {
     const getScenes = opts.scenes, tau = opts.tau || TAU, chain = Boolean(opts.chain);
     const root = document.documentElement;
-    let cur = scrollY, target = scrollY, lastSet = -1, raf = 0, lastT = 0;
-    let lastWheel = 0, lastDy = 0, swallowDir = 0, pull = 0, pullDir = 0, gestureFrom = 0;
-    let lastInput = -1e9, arrivedAt = 0, playing = null, rewound = false, snapAt = 0, held = false, touching = false;
+    let cur = scrollY, target = cur, lastSet = cur, raf = 0, lastT = 0;
+    let lastInput = -1e9, arrivedAt = 0, playing = null, rewound = false, snapPending = false, held = false, touching = false;
     let detents = [], scenesInfo = [], tops = new Map(), stale = true;
 
     const vh = () => innerHeight;
@@ -50,12 +43,6 @@
       stale = false;
     }
     const near = (y) => detents.find((d) => Math.abs(d - y) < 1.5);
-    // 从 a 往 b 走，途中遇到的第一个停靠点（不含起点）
-    function crossing(a, b) {
-      if (b > a) { for (const d of detents) if (d > a + 1 && d <= b) return d; }
-      else { for (let k = detents.length - 1; k >= 0; k--) { const d = detents[k]; if (d < a - 1 && d >= b) return d; } }
-      return null;
-    }
     const pinnedAt = (y) => scenesInfo.find((s) => y >= s.top - 1 && y < s.end - 1);
     function holdOf(el, fallback = SETTLE) {
       const own = el && el.dataset.hold;
@@ -82,22 +69,32 @@
       return Math.min(11, Math.max(2.6, 1.4 + ((s.end - s.top) / vh()) * 2.3));
     }
 
+    function followScroll(now) {
+      cur = target = lastSet = scrollY;
+      playing = null;
+      lastInput = now;
+      arrivedAt = 0;
+    }
+    function writeScroll() {
+      scrollTo({ top: cur, behavior: "instant" });
+      // 浏览器可能将小数坐标取整，记下实际位置，才能区分动画与 1px 的手动滚动。
+      lastSet = scrollY;
+    }
     function kick() { if (!raf) { lastT = performance.now(); raf = requestAnimationFrame(frame); } }
     function frame(now) {
       raf = 0;
       const dt = Math.min(0.05, Math.max(0, (now - lastT) / 1000));
       lastT = now;
       if (stale) measure();
-      // 别人挪了页面（滚动条、页内查找、滚动锚定）：跟上它，也不再自动往下播
-      if (Math.abs(scrollY - lastSet) > 2) { cur = target = lastSet = scrollY; playing = null; lastInput = now; }
+      if (scrollY !== lastSet) followScroll(now);
       autoplay(now, dt);
+      const previous = cur;
       const k = 1 - Math.exp(-dt / tau);
       cur += (target - cur) * k;
       if (Math.abs(target - cur) < 0.4) cur = target;
       if (Math.abs(target - cur) < 2) { if (!arrivedAt) arrivedAt = now; } else arrivedAt = 0;
-      // behavior:"instant"：页面若写了 scroll-behavior:smooth，也不能让浏览器再平滑一遍
-      if (Math.abs(cur - lastSet) >= 0.01) { lastSet = cur; scrollTo({ top: cur, behavior: "instant" }); }
-      if (cur !== target || playing || idleSnapPending(now) || wantsPlay(now)) raf = requestAnimationFrame(frame);
+      if (cur !== previous) writeScroll();
+      if (cur !== target || playing || settleAfterWheel(now) || wantsPlay(now)) raf = requestAnimationFrame(frame);
     }
 
     function wantsPlay(now) {
@@ -127,79 +124,28 @@
       playing = { end: s.end, speed: (s.end - s.top) / duration(s) };
     }
 
-    // 停在过渡带里松手：朝最后一下推的方向走出 SNAP_MIN 就去那一头，不到就退回出发的那一头
-    function idleSnapPending(now) {
-      if (!snapAt || now < snapAt) return Boolean(snapAt);
-      snapAt = 0;
-      if (playing) return false;
+    function settleAfterWheel(now) {
+      // 最后一次 wheel 之后浏览器可能仍在滚动，从实际停下时算起。
+      if (!snapPending || now - lastInput < SNAP_DELAY) return snapPending;
+      snapPending = false;
       const band = bandAt(target);
       if (!band) return false;
       const { a, b } = band;
-      if (Math.abs(target - a) < 1 || Math.abs(target - b) < 1) return false;
-      const dir = Math.sign(lastDy);
-      if (dir > 0) target = target - a > SNAP_MIN ? b : a;
-      else if (dir < 0) { target = b - target > SNAP_MIN ? a : b; if (target === b) rewound = false; } // 没推过去弹回原处，不算倒带
-      else target = target - a < b - target ? a : b;
+      if (rewound) {
+        target = b - target > SNAP_MIN ? a : b;
+        if (target === b) rewound = false;
+      } else target = target - a > SNAP_MIN ? b : a;
       return true;
     }
 
-    function push(dy, now) {
-      if (stale) measure();
-      const dir = Math.sign(dy);
-      const fresh = now - lastWheel > GESTURE_GAP || Math.abs(dy) > Math.abs(lastDy) * 1.5 + 6 || dir !== Math.sign(lastDy);
-      lastWheel = now; lastDy = dy; lastInput = now; playing = null;
-      if (fresh) { swallowDir = 0; gestureFrom = target; }
-      if (dir > 0) rewound = false;
-      if (swallowDir && dir === swallowDir) return; // 被停靠点吸住后，同一下的惯性不再推动
-      const at = near(target);
-      if (at !== undefined && Math.abs(cur - at) < 3) {
-        // 皮筋：离开停靠点要先推过 PULL，期间只挪一点点
-        if (pullDir !== dir) { pull = 0; pullDir = dir; }
-        pull += Math.abs(dy);
-        if (pull < PULL) { target = clamp(at + dir * pull * 0.18); snapAt = now + 260; kick(); return; }
-        pull = 0; pullDir = 0;
-        target = at + dir * (PULL * 0.18);
-      }
-      const next = clamp(target + dy);
-      const d = crossing(target, next);
-      // 这一下刚起步、离起点不到半屏就碰上的停靠点不拦：不然整整一下只挪一小截就被吞掉
-      if (d !== null && Math.abs(d - gestureFrom) >= vh() * 0.5) { target = d; swallowDir = dir; pull = 0; pullDir = 0; }
-      else {
-        target = next;
-        const inside = pinnedAt(target);
-        const band = inside ? null : bandAt(target);
-        // 钉住的场景里同一下往回推过两成多屏：直接回到这一场的开头，不用一段段倒着刷
-        if (dir < 0 && inside && gestureFrom - target >= vh() * COMMIT) { target = inside.top; swallowDir = dir; }
-        else if (band) {
-          const f = (target - band.a) / (band.b - band.a);
-          if (dir > 0 && f >= COMMIT) { target = band.b; swallowDir = dir; }
-          else if (dir < 0 && f <= 1 - COMMIT) { target = band.a; swallowDir = dir; }
-        }
-      }
-      if (dir < 0 && target < gestureFrom - 1) rewound = true; // 真的往回挪了（皮筋之内的轻碰不算）
-      snapAt = now + 260;
-      kick();
-    }
-
-    function scrollableInside(el, dy) {
-      for (let n = el; n && n !== document.body && n !== root; n = n.parentElement) {
-        if (n.nodeType !== 1) continue;
-        const cs = getComputedStyle(n);
-        if (!/(auto|scroll)/.test(cs.overflowY) || n.scrollHeight <= n.clientHeight + 1) continue;
-        if (dy > 0 ? n.scrollTop + n.clientHeight < n.scrollHeight - 1 : n.scrollTop > 0) return true;
-      }
-      return false;
-    }
-
+    // 只中断正在进行的动画并记录方向，位移和惯性都由浏览器处理。
     addEventListener("wheel", (event) => {
-      if (event.ctrlKey || event.defaultPrevented) return;
-      let dy = event.deltaY;
-      if (!dy || Math.abs(event.deltaX) > Math.abs(dy)) return;
-      if (event.deltaMode === 1) dy *= 16; else if (event.deltaMode === 2) dy *= vh();
-      if (scrollableInside(event.target, dy)) return;
-      event.preventDefault();
-      push(dy, performance.now());
-    }, { passive: false });
+      if (event.ctrlKey || event.defaultPrevented || !event.deltaY || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
+      followScroll(performance.now());
+      rewound = event.deltaY < 0;
+      snapPending = true;
+      kick();
+    }, { passive: true });
 
     addEventListener("keydown", (event) => {
       if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
@@ -221,14 +167,14 @@
     });
 
     // 触屏照常原生滚动：手指按在屏幕上时不自动播，松手后的惯性滚动由下面的 scroll 监听接住
-    addEventListener("touchstart", () => { touching = true; playing = null; lastInput = performance.now(); }, { passive: true });
+    addEventListener("touchstart", () => { touching = true; snapPending = false; followScroll(performance.now()); }, { passive: true });
     const untouch = () => { touching = false; lastInput = performance.now(); kick(); };
     addEventListener("touchend", untouch, { passive: true });
     addEventListener("touchcancel", untouch, { passive: true });
 
-    // 滚动条拖动、页内查找之类不经过这里的滚动：跟上它，别跟它抢
+    // 动画进行中由 frame 同步原生滚动，静止时从这里重新唤醒。
     addEventListener("scroll", () => {
-      if (Math.abs(scrollY - lastSet) > 2 && !raf) { cur = target = lastSet = scrollY; playing = null; lastInput = performance.now(); kick(); }
+      if (!raf && scrollY !== lastSet) { followScroll(performance.now()); kick(); }
     }, { passive: true });
     addEventListener("resize", () => { stale = true; cur = target = clamp(scrollY); });
     addEventListener("load", () => { stale = true; });
@@ -236,10 +182,10 @@
 
     function to(y) {
       if (stale) measure();
-      playing = null; swallowDir = 0; pull = 0; lastDy = 0; rewound = false;
+      playing = null; snapPending = false; rewound = false;
       target = clamp(y);
       // 远距离跳转：先瞬移到目标前一屏，只滑最后一屏，免得一路把中间每一章都刷一遍
-      if (Math.abs(target - cur) > vh() * 2) { cur = lastSet = target - Math.sign(target - cur) * vh(); scrollTo({ top: cur, behavior: "instant" }); }
+      if (Math.abs(target - cur) > vh() * 2) { cur = target - Math.sign(target - cur) * vh(); writeScroll(); }
       lastInput = -1e9; arrivedAt = 0;
       kick();
     }
@@ -249,6 +195,7 @@
     // 页面上盖了弹层（分享图预览）时按住不播；松开后照常等 RESUME 再接着播
     function hold(on) {
       held = Boolean(on);
+      snapPending = false;
       playing = null;
       lastInput = performance.now();
       if (!held) kick();
