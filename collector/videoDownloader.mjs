@@ -831,7 +831,7 @@ export async function downloadMediaFile({
           return;
         }
         hash.update(chunk);
-        onProgress?.(bytes);
+        onProgress?.(bytes, declaredBytes);
         callback(null, chunk, encoding);
       },
     });

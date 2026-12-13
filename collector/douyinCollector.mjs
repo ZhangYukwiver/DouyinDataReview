@@ -1011,6 +1011,7 @@ export class DouyinCollector {
       ...(job.mode && job.mode !== "combined" ? { mode: job.mode } : {}),
       ...(job.files ? { fileNames: job.files.map(file => file.fileName) } : {}),
       bytes: job.bytes,
+      totalBytes: job.totalBytes ?? null,
       errorCode: job.errorCode,
       error: job.error,
       createdAt: job.createdAt,
@@ -1210,7 +1211,8 @@ export class DouyinCollector {
         mode: job.mode,
         outputDirectory: path.join(this.dataDirectory, "downloads"),
         signal: controller.signal,
-        onProgress: (bytes) => this.touchVideoDownloadJob(job, { bytes }),
+        // 总大小来自媒体响应的 Content-Length；图文逐张拉、分块传输时拿不到，就是 null
+        onProgress: (bytes, totalBytes = null) => this.touchVideoDownloadJob(job, { bytes, totalBytes }),
         onEvidence: (entry) => this.touchVideoDownloadJob(job, { evidence: [...(job.evidence ?? []), entry].slice(-20) }),
       });
       if (result.files) {
@@ -1232,6 +1234,7 @@ export class DouyinCollector {
         fileName: result.fileName ?? null,
         filePath: result.filePath ?? null,
         bytes: result.bytes ?? null,
+        totalBytes: result.bytes ?? null,
         completedAt: new Date().toISOString(),
         errorCode: null,
         error: null,

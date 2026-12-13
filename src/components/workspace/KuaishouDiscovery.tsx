@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { describeDownloadProgress } from "../../services/downloadProgress";
 import { Image, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { Download, ExternalLink, Radio, RefreshCw, Search, UserRound } from "lucide-react-native";
 import type { ExploreConnection } from "../../services/explorer";
@@ -540,7 +541,7 @@ export function KuaishouExploreWorkspace({
                         ? `下载完成 · ${job.file_name || ""}${job.selected_quality ? `（${job.selected_quality}）` : ""}${job.saved_path ? ` · 副本已存` : ""}`
                         : job.status === "failed"
                           ? `失败：${job.error || "未知错误"}`
-                          : `进行中 ${job.progress}%`}
+                          : `下载中 · ${describeDownloadProgress(job.received_bytes, job.total_bytes).text}`}
                     </Text>
                   </View>
                   {job.status === "complete" && Platform.OS === "web" ? (

@@ -1,7 +1,8 @@
 import { Zip, ZipPassThrough } from "fflate";
 import type { PersonalVideoRecord } from "../domain/personalRecords";
 import type { ExploreConnection } from "./explorer";
-import { fetchCollectorVideoFiles, getCollectorVideoDownload, LocalCollectorError, startCollectorVideoDownload, type DownloadMode, type DownloadQuality, type VideoDownloadFile, type VideoEvidenceEntry } from "./localCollector";
+import { fetchCollectorVideoFiles, getCollectorVideoDownload, LocalCollectorError, startCollectorVideoDownload, type DownloadMode, type DownloadQuality, type VideoDownloadFile, type VideoDownloadJob, type VideoEvidenceEntry } from "./localCollector";
+import { downloadErrorText } from "./downloadProgress";
 
 export const MAX_BATCH_VIDEOS = 50;
 export const MAX_BATCH_BYTES = 500 * 1024 * 1024;
@@ -65,13 +66,14 @@ export function nextVideoBatch(records: PersonalVideoRecord[], offset: number, p
 function wait(signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     const abort = () => { clearTimeout(timer); reject(signal.reason); };
-    const timer = setTimeout(() => { signal.removeEventListener("abort", abort); resolve(); }, 800);
+    // 轮询间隔也是当前这条进度的刷新节流
+    const timer = setTimeout(() => { signal.removeEventListener("abort", abort); resolve(); }, 250);
     signal.addEventListener("abort", abort, { once: true });
     if (signal.aborted) abort();
   });
 }
 
-export async function loadBatchVideoFiles(connection: ExploreConnection, record: PersonalVideoRecord, remainingBytes: number, signal: AbortSignal, keepExplore = false, mode: DownloadMode = "combined", quality: DownloadQuality = "auto"): Promise<DownloadedWork> {
+export async function loadBatchVideoFiles(connection: ExploreConnection, record: PersonalVideoRecord, remainingBytes: number, signal: AbortSignal, keepExplore = false, mode: DownloadMode = "combined", quality: DownloadQuality = "auto", onProgress?: (job: VideoDownloadJob) => void): Promise<DownloadedWork> {
   signal.throwIfAborted();
   if (remainingBytes <= 0) throw new LocalCollectorError("batch_size_limit", BATCH_FULL);
   const deadline = Date.now() + 15 * 60 * 1000;
@@ -80,6 +82,7 @@ export async function loadBatchVideoFiles(connection: ExploreConnection, record:
     if (Date.now() >= deadline) throw new LocalCollectorError("timeout", "视频下载超时，请稍后重试。");
     await wait(signal);
     job = await getCollectorVideoDownload(connection.baseUrl, connection.token, job.id, signal);
+    onProgress?.(job);
   }
   signal.throwIfAborted();
   if (job.status !== "complete") throw new LocalCollectorError(job.errorCode ?? "download_failed", job.error ?? "视频下载失败，请稍后重试。");
@@ -114,7 +117,7 @@ export async function runVideoBatch(items: BatchItem[], options: {
       next[index] = { record: item.record, status: "complete", download };
     } catch (error) {
       const code = error instanceof LocalCollectorError ? error.code : undefined;
-      next[index] = { record: item.record, status: "failed", error: error instanceof Error ? error.message : "视频下载失败，请重试。", code };
+      next[index] = { record: item.record, status: "failed", error: downloadErrorText(code, error instanceof Error ? error.message : null), code };
       if (code && STOPS_QUEUE.has(code)) { options.onUpdate([...next]); break; }
     }
     options.onUpdate([...next]);

@@ -158,6 +158,8 @@ export interface VideoDownloadJob {
   mode?: DownloadMode;
   fileNames?: string[];
   bytes: number | null;
+  /** 媒体响应声明的总大小；拿不到（图文、分块传输、旧采集服务）时是 null */
+  totalBytes?: number | null;
   errorCode: string | null;
   error: string | null;
   createdAt: string;
@@ -917,6 +919,7 @@ function parseVideoDownloadJob(value: unknown): VideoDownloadJob {
     ...(Array.isArray(value.fileNames) && value.fileNames.length > 0 && value.fileNames.length <= 2 && value.fileNames.every((name): name is string => typeof name === "string" && !!name)
       ? { fileNames: value.fileNames } : {}),
     bytes: optionalBytes(value.bytes),
+    totalBytes: optionalBytes(value.totalBytes),
     errorCode: optionalString(value.errorCode),
     error: optionalString(value.error),
     createdAt,

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { describeDownloadProgress } from "../../services/downloadProgress";
 import { Image, Linking, Platform, ScrollView, StyleSheet, Text, View } from "react-native";
 import { ArrowLeft, Download, ExternalLink, MessageCircle, RefreshCw, UserRound } from "lucide-react-native";
 import type { ExploreConnection } from "../../services/explorer";
@@ -379,7 +380,7 @@ export function KuaishouVideoDetail({
               ? `下载完成：${downloadJob.file_name || ""}${downloadJob.selected_quality ? `（${downloadJob.selected_quality}）` : ""}${downloadJob.saved_path ? ` · 已存副本：${downloadJob.saved_path}` : ""}`
               : downloadJob.status === "failed"
                 ? `下载失败：${downloadJob.error || "未知错误"}`
-                : `正在下载 ${downloadJob.progress}%…`}
+                : `下载中 · ${describeDownloadProgress(downloadJob.received_bytes, downloadJob.total_bytes).text}`}
           </Text>
         ) : null}
         {downloadError ? <ErrorLine text={downloadError} /> : null}
