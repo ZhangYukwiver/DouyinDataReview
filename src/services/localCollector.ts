@@ -158,6 +158,8 @@ export interface VideoDownloadJob {
   mode?: DownloadMode;
   fileNames?: string[];
   bytes: number | null;
+  /** 媒体响应声明的总大小；拿不到（图文、分块传输、旧采集服务）时是 null */
+  totalBytes?: number | null;
   errorCode: string | null;
   error: string | null;
   createdAt: string;
@@ -917,6 +919,7 @@ function parseVideoDownloadJob(value: unknown): VideoDownloadJob {
     ...(Array.isArray(value.fileNames) && value.fileNames.length > 0 && value.fileNames.length <= 2 && value.fileNames.every((name): name is string => typeof name === "string" && !!name)
       ? { fileNames: value.fileNames } : {}),
     bytes: optionalBytes(value.bytes),
+    totalBytes: optionalBytes(value.totalBytes),
     errorCode: optionalString(value.errorCode),
     error: optionalString(value.error),
     createdAt,
@@ -1150,6 +1153,12 @@ export async function getCollectorVideoDownload(
   const value = await requestJson(baseUrl, `/v1/downloads/${encodeURIComponent(jobId)}`, { signal }, token);
   if (!isObject(value)) throw new LocalCollectorError("invalid_response", "采集服务未返回下载状态。");
   return parseVideoDownloadJob(value.job);
+}
+
+/** 取消一条还在排队或下载中的任务；已经结束的会被采集服务拒掉（409）。 */
+export async function cancelCollectorVideoDownload(baseUrl: string, token: string, jobId: string): Promise<void> {
+  if (!/^[0-9a-f-]{20,}$/iu.test(jobId)) throw new LocalCollectorError("invalid_job", "下载任务编号无效。");
+  await requestJson(baseUrl, `/v1/downloads/${encodeURIComponent(jobId)}`, { method: "DELETE" }, token);
 }
 
 function fileNameFromContentDisposition(value: string | null): string | null {

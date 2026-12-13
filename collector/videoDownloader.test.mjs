@@ -439,7 +439,8 @@ describe("downloadMediaFile", () => {
       sha256: createHash("sha256").update(mp4).digest("hex"),
       headers: { "content-type": "video/mp4", "content-length": String(mp4.length) },
     });
-    expect(progress).toHaveBeenCalled();
+    // 进度回调带上响应头声明的总大小，界面才能算百分比
+    expect(progress).toHaveBeenLastCalledWith(mp4.length, mp4.length);
   });
 
   it("rejects a partial 206 response instead of saving it as a complete video", async () => {

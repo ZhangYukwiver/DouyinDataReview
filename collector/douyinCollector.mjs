@@ -1011,6 +1011,7 @@ export class DouyinCollector {
       ...(job.mode && job.mode !== "combined" ? { mode: job.mode } : {}),
       ...(job.files ? { fileNames: job.files.map(file => file.fileName) } : {}),
       bytes: job.bytes,
+      totalBytes: job.totalBytes ?? null,
       errorCode: job.errorCode,
       error: job.error,
       createdAt: job.createdAt,
@@ -1085,6 +1086,17 @@ export class DouyinCollector {
       if (job.status === "queued") job.status = "failed";
       this.retireVideoDownloadJob(job);
     }
+    return true;
+  }
+
+  /** 用户取消一条存盘下载：排队的直接结束，在跑的中断请求（半截的 .part 文件由下载函数自己删）。任务留着，页面还要读到「已取消」。 */
+  cancelVideoDownload(jobId) {
+    const job = this.videoDownloadJobs.get(jobId);
+    if (!job || job.playback || (job.status !== "queued" && job.status !== "running")) return false;
+    job.cancelled = true;
+    if (job.status === "queued") {
+      this.touchVideoDownloadJob(job, { status: "failed", errorCode: "cancelled", error: "视频下载已取消。", completedAt: new Date().toISOString() });
+    } else job.controller?.abort();
     return true;
   }
 
@@ -1210,7 +1222,8 @@ export class DouyinCollector {
         mode: job.mode,
         outputDirectory: path.join(this.dataDirectory, "downloads"),
         signal: controller.signal,
-        onProgress: (bytes) => this.touchVideoDownloadJob(job, { bytes }),
+        // 总大小来自媒体响应的 Content-Length；图文逐张拉、分块传输时拿不到，就是 null
+        onProgress: (bytes, totalBytes = null) => this.touchVideoDownloadJob(job, { bytes, totalBytes }),
         onEvidence: (entry) => this.touchVideoDownloadJob(job, { evidence: [...(job.evidence ?? []), entry].slice(-20) }),
       });
       if (result.files) {
@@ -1232,6 +1245,7 @@ export class DouyinCollector {
         fileName: result.fileName ?? null,
         filePath: result.filePath ?? null,
         bytes: result.bytes ?? null,
+        totalBytes: result.bytes ?? null,
         completedAt: new Date().toISOString(),
         errorCode: null,
         error: null,
@@ -1244,8 +1258,9 @@ export class DouyinCollector {
           : "视频下载失败，请稍后重试。";
       this.touchVideoDownloadJob(job, {
         status: "failed",
-        errorCode: error?.code ?? "download_failed",
-        error: message,
+        // 取消可能落在任何一步（还没开始拉媒体时抛的是 AbortError），统一成一个代码和一句话
+        errorCode: job.cancelled ? "cancelled" : error?.code ?? "download_failed",
+        error: job.cancelled ? "视频下载已取消。" : message,
         completedAt: new Date().toISOString(),
       });
     } finally {

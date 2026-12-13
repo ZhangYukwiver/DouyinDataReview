@@ -1675,7 +1675,9 @@ export async function startCollectorServer({
         });
       }
     } else if (request.method === "DELETE" && /^\/v1\/downloads\/[0-9a-f-]{20,}$/iu.test(url.pathname)) {
-      const released = collector.releaseVideoPlayback(url.pathname.split("/").at(-1));
+      const jobId = url.pathname.split("/").at(-1);
+      // 播放任务是释放；存盘下载是取消（已经结束的取消不了）
+      const released = collector.releaseVideoPlayback(jobId) || collector.cancelVideoDownload(jobId);
       sendJson(response, released ? 200 : 409, released ? { ok: true } : { error: "not_playback_job" });
     } else if (request.method === "GET" && /^\/v1\/downloads\/[^/]+(?:\/file)?$/u.test(url.pathname)) {
       const match = url.pathname.match(/^\/v1\/downloads\/([^/]+)(\/file)?$/u);

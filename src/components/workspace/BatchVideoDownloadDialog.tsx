@@ -1,13 +1,14 @@
 import React, { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import type { PersonalVideoRecord } from "../../domain/personalRecords";
 import type { ExploreConnection } from "../../services/explorer";
 import { defaultDownloadOptions, DownloadOptionsPicker } from "./DownloadOptionsPicker";
 import { createVideoBatchZip, downloadBytes, loadBatchVideoFiles, MAX_BATCH_VIDEOS, nextVideoBatch, runVideoBatch } from "../../services/batchVideoDownload";
+import { describeDownloadProgress } from "../../services/downloadProgress";
 import { isDesktopApp } from "../../desktopRuntime";
 import { noteAchievementWorks } from "./achievements";
 import { workspaceColors as color, workspaceFonts as font, workspaceRadii as radius } from "./workspaceTheme";
-import { ws } from "./motion";
+import { fx, ws } from "./motion";
 
 export function BatchVideoDownloadDialog({ records, connection, onClose, privacy, keepExplore = false }: {
   records: PersonalVideoRecord[];
@@ -24,6 +25,9 @@ export function BatchVideoDownloadDialog({ records, connection, onClose, privacy
   const [stopping, setStopping] = useState(false);
   const [packing, setPacking] = useState(false);
   const [error, setError] = useState("");
+  // 正在下的这一个的字节进度；换到下一个时清掉
+  const [current, setCurrent] = useState<{ bytes: number | null; totalBytes?: number | null } | null>(null);
+  const [ran, setRan] = useState(false);
   const [savedRecords, setSavedRecords] = useState(() => new Set<PersonalVideoRecord>());
   const stop = useRef(false);
   const active = useRef(false);
@@ -49,17 +53,20 @@ export function BatchVideoDownloadDialog({ records, connection, onClose, privacy
   const full = overflow > 0;
   const hasNext = full || offset < records.length;
   const readyForNext = hasNext && (full || pending === 0);
+  const runningIndex = items.findIndex((item) => item.status === "running");
+  const currentProgress = describeDownloadProgress(current?.bytes, current?.totalBytes);
   async function start(toDownload = items) {
     if (active.current) return;
     active.current = true;
     stop.current = false;
     controller.current = new AbortController();
-    setRunning(true); setStopping(false); setError("");
+    setRunning(true); setStopping(false); setError(""); setRan(true);
     try {
       await runVideoBatch(toDownload, {
-        load: (record, remaining) => loadBatchVideoFiles(connection, record, remaining, controller.current!.signal, keepExplore, options.mode, options.quality),
+        load: (record, remaining) => loadBatchVideoFiles(connection, record, remaining, controller.current!.signal, keepExplore, options.mode, options.quality,
+          (job) => { if (mounted.current) setCurrent({ bytes: job.bytes, totalBytes: job.totalBytes }); }),
         shouldStop: () => stop.current,
-        onUpdate: (next) => { if (mounted.current) setBatch((current) => ({ ...current, items: next })); },
+        onUpdate: (next) => { if (mounted.current) { setCurrent(null); setBatch((current) => ({ ...current, items: next })); } },
       });
     } catch (cause) { if (mounted.current) setError(cause instanceof Error ? cause.message : "批量下载失败。"); }
     finally { active.current = false; if (mounted.current) { setRunning(false); setStopping(false); } }
@@ -109,13 +116,24 @@ export function BatchVideoDownloadDialog({ records, connection, onClose, privacy
         <Text style={styles.hint}>下载时会重新检查当前详情；公开且仍可访问的旧作品不受“发布后三小时”限制。约 3/24 小时是单条签名地址的估算有效期。详情拒绝时会停止，不复用旧地址；请确认自己有权保存和使用这些内容。</Text>
         <Text style={styles.hint}>ZIP 会附带脱敏的请求证据 `evidence.json`，不含签名 URL 或 Cookie；作品变为不可访问后的应急取回不在本功能范围内。</Text>
         <View accessibilityRole="progressbar" accessibilityLabel="本包下载进度" accessibilityValue={{ min: 0, max: items.length, now: complete + failed }} aria-valuemin={0} aria-valuemax={items.length} aria-valuenow={complete + failed} style={styles.progress}>
-          <View style={[styles.progressFill, { width: `${(complete + failed) / items.length * 100}%` }]} />
+          {/* 整包跑完后换成绿色：主题色在默认配色里是红的，满格的红条看着像出错 */}
+          <View style={[styles.progressFill, complete + failed === items.length && styles.progressDone, { width: `${(complete + failed) / items.length * 100}%` }]} />
         </View>
+        {running && runningIndex >= 0 ? <View testID="batch-download-current" style={styles.current}>
+          <Text accessibilityLiveRegion="polite" style={styles.meta}>第 {runningIndex + 1} / 共 {items.length} 个 · {currentProgress.text}</Text>
+          <View accessibilityRole="progressbar" accessibilityLabel="当前视频下载进度" style={styles.progress}>
+            {currentProgress.fraction === null
+              ? <View {...fx({ motion: "slide" })} style={[styles.progressFill, { width: "30%" }]} />
+              : <View style={[styles.progressFill, { width: `${currentProgress.fraction * 100}%` }]} />}
+          </View>
+        </View> : null}
+        {ran && !running ? <Text testID="batch-download-summary" accessibilityLiveRegion="polite" style={[styles.meta, styles.summary]}>
+          {pending ? "已停止" : "本包下载结束"}：成功 {complete} 个，失败 {failed} 个{pending + overflow ? `，${pending + overflow} 个还没下载` : ""}。
+        </Text> : null}
         <ScrollView style={styles.list}>
           {items.map((item, index) => <View key={item.record.id} style={styles.item}>
             <View style={styles.itemCopy}><Text numberOfLines={2} style={styles.itemTitle}>{index + 1}. {privacy ? "内容标题已隐藏" : item.record.title}</Text>
               {item.error ? <Text style={styles.error}>{item.error}</Text> : null}</View>
-            {item.status === "running" ? <ActivityIndicator size="small" color={color.cyan} /> : null}
             <Text style={styles.hint}>{item.code === "batch_size_limit" ? "待下一包" : ({ pending: "待下载", running: "下载中", complete: "已完成", failed: "失败" })[item.status]}</Text>
           </View>)}
         </ScrollView>
@@ -146,7 +164,8 @@ const styles = StyleSheet.create({
   title: { fontFamily: font.body, color: color.text, fontWeight: "600", fontSize: 20 },
   meta: { fontFamily: font.body, color: color.textSecondary, fontSize: 13, lineHeight: 21 },
   hint: { fontFamily: font.body, color: color.textMuted, fontSize: 12, lineHeight: 19 },
-  progress: { height: 5, backgroundColor: color.borderSoft, borderRadius: 3, overflow: "hidden" }, progressFill: { height: 5, backgroundColor: color.cyan },
+  progress: { height: 5, backgroundColor: color.borderSoft, borderRadius: 3, overflow: "hidden" }, progressFill: { height: 5, backgroundColor: color.cyan }, progressDone: { backgroundColor: color.green },
+  current: { gap: 6 }, summary: { color: color.text, fontWeight: "600" },
   list: { maxHeight: 320, flexShrink: 1 }, item: { flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: color.borderSoft },
   itemCopy: { flex: 1, minWidth: 0, gap: 5 }, itemTitle: { fontFamily: font.body, color: color.text, fontSize: 13, lineHeight: 20 },
   error: { fontFamily: font.body, color: color.danger, fontSize: 12, lineHeight: 20 }, actions: { flexDirection: "row", flexWrap: "wrap", gap: 8 },

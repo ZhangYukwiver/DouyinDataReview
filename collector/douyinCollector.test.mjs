@@ -288,6 +288,27 @@ describe("video download jobs", () => {
     expect(collector.videoDownloadJobs.size).toBe(0);
   });
 
+  it("cancels a running or queued download and reports it as cancelled", async () => {
+    const collector = new DouyinCollector({ executablePath: "chrome", dataDirectory: ".test", store: {} });
+    collector.getReadPermissions = () => ({ videos: true, chat: true });
+    // 卡在第一步，直到被取消
+    collector.ensureDirectApi = vi.fn(({ signal }) => new Promise((_resolve, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    }));
+    const running = collector.startVideoDownload("https://www.douyin.com/video/1234567890");
+    const queued = collector.startVideoDownload("https://www.douyin.com/video/1234567891");
+    await vi.waitFor(() => expect(collector.getVideoDownloadJob(running.id).status).toBe("running"));
+    expect(collector.cancelVideoDownload(queued.id)).toBe(true);
+    expect(collector.cancelVideoDownload(running.id)).toBe(true);
+    await collector.videoDownloadQueue;
+    for (const id of [running.id, queued.id]) {
+      expect(collector.getVideoDownloadJob(id)).toMatchObject({ status: "failed", errorCode: "cancelled", error: "视频下载已取消。" });
+    }
+    // 已经结束的取消不了；播放任务不归它管
+    expect(collector.cancelVideoDownload(running.id)).toBe(false);
+    expect(collector.cancelVideoDownload("missing")).toBe(false);
+  });
+
   it("keeps queued jobs private and blocks paths outside the download directory", async () => {
     const collector = new DouyinCollector({ executablePath: "chrome", dataDirectory: ".test", store: {} });
     collector.runVideoDownloadJob = vi.fn().mockResolvedValue(undefined);
