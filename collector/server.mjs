@@ -1987,8 +1987,10 @@ export async function startCollectorServer({
       const stop = () => controller.abort();
       response.once("close", stop);
       try {
+        const input = request.method === "POST" ? await readJsonBody(request) : null;
+        if (request.method === "POST" && (rejectWhileSwitching(response) || rejectStaleAccount(response, url))) return;
         const result = url.pathname.endsWith("/streaks") ? await collector.readChatStreaks()
-          : url.pathname.endsWith("/stickers") ? await collector.readChatStickers() : await collector.readChatMessages(await readJsonBody(request), { signal: controller.signal });
+          : url.pathname.endsWith("/stickers") ? await collector.readChatStickers() : await collector.readChatMessages(input, { signal: controller.signal });
         if (!response.destroyed) sendJson(response, 200, result);
       } catch (error) {
         if (response.destroyed) return;

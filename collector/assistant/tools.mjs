@@ -357,7 +357,7 @@ export const TOOLS = [
   },
   {
     kind: "read",
-    def: fn("list_conversations", "本机存的私信会话（好友和群），按最近一条消息的时间从新到旧，带最后一句。群聊消息本机不存，群的时间和最后一句是空的，要知道就用 read_live_chat。", {
+    def: fn("list_conversations", "本机存的私信会话（好友和群），按最近一条消息的时间从新到旧，带最后一句。群聊正文独立存储，列表不含群的时间和最后一句。", {
       query: { type: "string", description: "按会话名筛" },
       since: { type: "string", description: "只要这个时间以后还有消息的，如 2026-10-29" },
       limit: { type: "integer", description: "默认 30，最多 50" },
@@ -370,7 +370,7 @@ export const TOOLS = [
   },
   {
     kind: "read",
-    def: fn("read_chat", "读本机存的某个私信会话的消息（按时间从旧到新，默认最近 50 条）。导出本机聊天记录用 export_chat。群聊的消息本机不存，用 read_live_chat。", {
+    def: fn("read_chat", "读本机常规快照中的好友消息（按时间从旧到新，默认最近 50 条）。群聊的本地记录请在群聊页查看和导出，在线查看群消息用 read_live_chat。", {
       conversationId: { type: "string" },
       before: { type: "string", description: "只看这个时间以前的，用来往前翻" },
       limit: { type: "integer", description: "默认 50，最多 100" },
@@ -665,7 +665,7 @@ async function exportChat(ctx, { conversationId }, signal) {
   let snapshot = collector.snapshot;
   if (conversationId !== "all") {
     const chatConversations = snapshot.chatConversations.filter(item => item.id === conversationId);
-    if (chatConversations[0]?.kind === "group") return fail("group_not_stored", "本机未保存群聊正文，无法从本机记录导出这个群。");
+    if (chatConversations[0]?.kind === "group") return fail("group_not_stored", "群消息单独保存在本机，请在群聊页的「更多」里选择「导出记录」。");
     const chatMessages = snapshot.chatMessages.filter(item => item.conversationId === conversationId);
     if (!chatConversations.length && !chatMessages.length) return fail("conversation_not_found", "本机没有这个会话。");
     snapshot = { ...snapshot, chatConversations, chatMessages };

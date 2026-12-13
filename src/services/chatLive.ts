@@ -4,7 +4,7 @@ import type { OfficialStreak } from "../domain/chatSparks";
 import type { ChatSendConnection } from "./chatSend";
 import { LocalCollectorError, collectorFetch } from "./localCollector";
 
-// 群消息和抖音自己的火花天数都是从采集器里开着的抖音网页现读的，不落盘。
+// 群聊正文只读当前账号的本地库。火花天数仍由采集器在线查询。
 async function call<T>(connection: ChatSendConnection, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const controller = new AbortController();
   const abort = () => controller.abort();
@@ -36,18 +36,21 @@ export async function loadChatStreaks(connection: ChatSendConnection): Promise<O
   return Array.isArray(value?.streaks) ? value.streaks as OfficialStreak[] : [];
 }
 
-export interface LivePage { messages: ChatMessage[]; hasMore: boolean; cursor: string | null }
+export interface GroupConnection extends ChatSendConnection { accountId: string | null }
+export interface LivePage { messages: ChatMessage[]; hasMore: boolean; cursor: string | null; historyComplete?: boolean; oldestId?: string }
 
 /** before 不给就拿最新一批；给了就从这个位置往前翻一页（位置用上一页回的 cursor）。 */
-export async function loadLiveMessages(connection: ChatSendConnection, conversationId: string, before: string | null = null,
+export async function loadGroupMessages(connection: GroupConnection, conversationId: string, before: string | null = null,
   { forExport, signal }: { forExport?: boolean; signal?: AbortSignal } = {}): Promise<LivePage> {
-  const value = await call<{ messages?: unknown; hasMore?: unknown; cursor?: unknown }>(connection, "/v1/chat/messages",
-    { conversationId, before: before ?? undefined, forExport }, signal);
+  const account = connection.accountId ? `?account=${encodeURIComponent(connection.accountId)}` : "";
+  const value = await call<LivePage>(connection, `/v1/chat/messages${account}`,
+    { conversationId, local: true, before: before ?? undefined, forExport }, signal);
   const cursor = typeof value?.cursor === "string" && value.cursor ? value.cursor : null;
-  return { messages: Array.isArray(value?.messages) ? value.messages as ChatMessage[] : [], hasMore: value?.hasMore === true && cursor !== null, cursor };
+  return { messages: Array.isArray(value?.messages) ? value.messages : [], hasMore: value?.hasMore === true && cursor !== null, cursor,
+    historyComplete: value.historyComplete === true, oldestId: value.oldestId };
 }
 
-export interface LiveHistory { messages: ChatMessage[]; cursor: string | null; complete: boolean }
+export interface LiveHistory { messages: ChatMessage[]; cursor: string | null; complete: boolean; historyComplete?: boolean }
 
 type GroupProfile = Pick<ChatMessage, "senderId" | "senderName" | "senderAvatarUrl">;
 
@@ -67,7 +70,7 @@ export function applyGroupProfiles(messages: ChatMessage[], profiles: GroupProfi
   });
 }
 
-// 翻页和批量导出共用。只读采集器已缓存的群成员资料，保留所有已读页和翻页位置。
+// 只读采集器已缓存的群成员资料，保留所有已读页和翻页位置。
 export function useGroupProfiles(connection: ChatSendConnection | null, id: string | null, messages: ChatMessage[] | undefined) {
   const [profiles, setProfiles] = useState<GroupProfile[]>([]);
   useEffect(() => {
@@ -90,7 +93,7 @@ export function useGroupProfiles(connection: ChatSendConnection | null, id: stri
 const sentMs = (message: ChatMessage) => Date.parse(message.sentAt ?? "") || 0;
 const byTime = (left: ChatMessage, right: ChatMessage) => sentMs(left) - sentMs(right);
 
-/** 从最新往前一页页翻，翻到比 sinceMs 更早或抖音说到头为止；接着上次的 history 翻，换更长的范围不用重读。 */
+/** 从最新的本地消息向前翻到范围起点，切换到更长的范围时继续读。 */
 export async function extendLiveHistory(load: (before: string | null) => Promise<LivePage>, history: LiveHistory | null, sinceMs: number,
   { signal, onPage }: { signal?: AbortSignal; onPage?: (history: LiveHistory) => void } = {}): Promise<LiveHistory> {
   let current = history;
@@ -110,7 +113,7 @@ export async function extendLiveHistory(load: (before: string | null) => Promise
     const last = older.at(-1);
     const disjoint = byId.size === recent.length + older.length && (!last || !recent[0] || byTime(last, recent[0]) < 0);
     const messages = disjoint ? older.concat(recent) : [...byId.values()].sort(byTime);
-    current = { messages, cursor: page.cursor, complete: !page.hasMore };
+    current = { messages, cursor: page.cursor, complete: !page.hasMore, historyComplete: page.historyComplete };
     onPage?.(current);
   }
   return current;

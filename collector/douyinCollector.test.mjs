@@ -1539,9 +1539,9 @@ describe("DouyinCollector concurrent HTTP work", () => {
 });
 
 describe("DouyinCollector chat history reading", () => {
-  function chatRun(messages) {
+  function chatRun(messages, dataDirectory = ".test") {
     const store = mockStore();
-    const collector = new DouyinCollector({ executablePath: "chrome", dataDirectory: ".test", store });
+    const collector = new DouyinCollector({ executablePath: "chrome", dataDirectory, store });
     collector.snapshot = emptySnapshot();
     collector.progressPersistIntervalMs = 0;
     collector.chatHistoryPageLimit = 3;
@@ -1574,11 +1574,12 @@ describe("DouyinCollector chat history reading", () => {
   });
 
   it("rotates pages across three friends and opens group history while a friend is still pending", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "group-rotate-"));
     const waiting = Promise.withResolvers();
     const calls = [];
     let active = 0, peak = 0;
     const { collector, client, observation, stop } = chatRun(async ({ conversationId, before }) => {
-      if (conversationId === "group") return { messages: [message("group", 1)], hasMore: false };
+      if (conversationId === "group") return { messages: [{...message("group", 1), conversationType:"group"}], hasMore: false };
       active++;
       peak = Math.max(peak, active);
       calls.push([conversationId, before]);
@@ -1586,7 +1587,7 @@ describe("DouyinCollector chat history reading", () => {
       active--;
       const more = conversationId === "long" && before !== "123456";
       return { pageMessages: [message(conversationId, more ? 1 : 2)], hasMore: more, cursor: more ? "123456" : null };
-    });
+    }, directory);
     collector.chat = observation;
     client.conversations.set("new", { id: "new", type: 1, kind: "friend" });
     client.conversations.set("group", { id: "group", type: 2, kind: "group" });
@@ -1594,7 +1595,8 @@ describe("DouyinCollector chat history reading", () => {
       await vi.waitFor(() => expect(calls).toHaveLength(3));
       expect(observation.historyReady).toBeFalsy();
       expect(collector.status.chat.directoryReady).toBe(true);
-      await expect(collector.readChatMessages({ conversationId: "group", forExport: true })).resolves.toMatchObject({ hasMore: false });
+      await expect(collector.readChatMessages({ conversationId: "group", forExport: true })).resolves.toMatchObject({ hasMore: false, messages: [{text:"第 1 条"}] });
+      expect(client.messages.mock.calls.filter(([input]) => input.conversationId === "group")).toHaveLength(1);
       waiting.resolve();
       await vi.waitFor(() => expect(observation.historyReady).toBe(true));
       expect(peak).toBe(3);
@@ -1602,7 +1604,7 @@ describe("DouyinCollector chat history reading", () => {
       expect(calls.at(-1)[1]).toBe("123456");
       expect(collector.snapshot.chatMessages).toHaveLength(5);
       expect(collector.snapshot.chatMessages.some(row => row.conversationId === "group")).toBe(false);
-    } finally { waiting.resolve(); await stop(); }
+    } finally { waiting.resolve(); await stop(); collector.groupHistory.close(); await rm(directory, {recursive:true,force:true}); }
   });
 
   it("stops other workers on rate limits and never starts a queued friend", async () => {

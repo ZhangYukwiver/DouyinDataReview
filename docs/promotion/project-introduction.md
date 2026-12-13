@@ -56,7 +56,7 @@ DouyinDataReview 是我正在维护的一个开源桌面工作台：它以中国
 
 *联系人和消息均为演示数据。*
 
-目前，好友聊天记录可以保存到本地，并支持单聊导出 TXT / JSON / HTML；群聊支持在群聊页按时间范围和发言人从平台现读导出文本、JSON 或 HTML，群聊正文不写入常规记录备份也不常驻本机。因此，能在界面里读到的内容，并不都包含在常规备份文件里。
+开启聊天接收后，工作台会在后台采集好友和群聊消息。好友消息保留最近 10 万条，群聊按账号单独保存在本机，不按条数自动淘汰。暂停接收后仍可在群聊页按时间范围和发言人导出本地记录，支持 TXT、JSON 和 HTML。首次补采期间只能导出已保存的部分。常规记录备份只含群聊统计，备份群聊正文请单独导出。
 
 ![单聊离线 HTML 导出预览，使用合成示例数据](https://raw.githubusercontent.com/ZhangYukwiver/DouyinDataReview/main/docs/screenshots/chat-export-html-trace.jpg)
 

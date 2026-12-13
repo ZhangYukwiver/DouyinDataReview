@@ -242,7 +242,8 @@ function fromCollector(data: Fields, fallbackTime: string): StudioConversation {
       anonymous.set(name, senderId);
     }
     const member = members.get(senderId);
-    members.set(senderId, { id: senderId, name: name || member?.name || (m.senderId ? `成员 ${senderId}` : "未知发言人"),
+    const label = type === "group" && Number.isSafeInteger(m.senderNumber) ? `群成员 #${m.senderNumber}` : null;
+    members.set(senderId, { id: senderId, name: name || member?.name || label || (m.senderId ? `成员 ${senderId}` : "未知发言人"),
       avatar: string(m.senderAvatarUrl) || member?.avatar || "", tag: "" });
     // 采集器允许文字消息的正文为 null。保留这一行，演绎草稿仍按原规则校验。
     const input = { ...m, senderId, timestamp: m.sentAt,
@@ -307,7 +308,7 @@ function fromText(content: string, fallbackTime: string): StudioConversation {
   }
   finish();
   if (!messages.length) fail("没有找到聊天消息。");
-  const type = people.size > 2 || header.some(line => line.startsWith("群消息从抖音现读")) ? "group" : "direct";
+  const type = people.size > 2 || header.some(line => line.startsWith("群消息从抖音现读") || line.startsWith("群消息来自本地记录")) ? "group" : "direct";
   const members = [...people.values()];
   // 好友 TXT 用「我」标记导出账号，其他姓名不能反推出账号 ID。
   const selfId = type === "direct" ? people.get("我")?.id ?? "" : selfFromNames(members);

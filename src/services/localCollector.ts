@@ -107,6 +107,7 @@ export interface CollectorAccounts {
 export interface CollectorChatStatus {
   state: CollectorState;
   directoryReady?: boolean;
+  groupProgress?: { current: number; total: number; skipped: number };
   connection: "connecting" | "connected" | "reconnecting" | null;
   message: string | null;
   progress: CollectorProgress | null;
@@ -817,6 +818,10 @@ function parseChatStatus(value: unknown, validStates: CollectorState[]): Collect
     state: validStates.find((item) => item === raw.state) ?? "idle",
     connection: connection === "connecting" || connection === "connected" || connection === "reconnecting" ? connection : null,
     ...(typeof raw.directoryReady === "boolean" ? { directoryReady: raw.directoryReady } : {}),
+    ...(isObject(raw.groupProgress) && typeof raw.groupProgress.current === "number" && typeof raw.groupProgress.total === "number"
+      && typeof raw.groupProgress.skipped === "number" ? { groupProgress: {
+        current: raw.groupProgress.current, total: raw.groupProgress.total, skipped: raw.groupProgress.skipped,
+      } } : {}),
     message: typeof raw.message === "string" ? raw.message : null,
     progress: parseCollectorProgress(raw.progress),
     code: typeof raw.code === "string" ? raw.code : null,

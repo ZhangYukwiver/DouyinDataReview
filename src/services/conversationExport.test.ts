@@ -49,6 +49,24 @@ describe("single conversation export", () => {
       { id: "m1", name: "新昵称", count: 3 }, { id: "self", name: "我", count: 1 }, { id: "", name: "未知成员", count: 1 },
     ]);
   });
+  it("uses the same temporary speaker labels for group selection and text export", () => {
+    const rows = [1, 2].map(i => ({ ...message(i, "g"), conversationType: "group" as const, senderId: `id-${i}`, senderNumber: i, senderName: null }));
+    const data = buildConversationExport({ ...friend, kind: "group", id: "g" }, rows);
+    expect(groupSenders(rows, null).map(row => row.name)).toEqual(["群成员 #1", "群成员 #2"]);
+    expect(conversationText(data, null)).toContain("] 群成员 #2");
+    expect(conversationHtml(data, null)).toContain("群成员 #2");
+  });
+
+  it("keeps a text message without a body in the HTML and preserves the surrounding group history", () => {
+    const group = { ...friend, id: "g", kind: "group" as const };
+    const rows = [1, 2, 3].map(id => ({ ...message(id, group.id), conversationType: "group" as const,
+      senderName: id === 2 ? "小周" : "我", text: id === 2 ? null : `第${id}条` }));
+    const data = buildConversationExport(group, rows, "近 30 天");
+    const html = conversationHtml(data, "self");
+    expect(html.match(/class="cs-row\b/gu)).toHaveLength(3);
+    expect(html).toMatch(/第1条[\s\S]*小周[\s\S]*\[文字内容未提供\][\s\S]*第3条/u);
+    expect(data.chatMessages[1]?.text).toBeNull();
+  });
 
   it("renders ChatStudio native Douyin-style HTML for friend chats and all message types", () => {
     const richFriend: ChatConversationSummary = { ...friend, avatarUrl: "https://p3.douyinpic.com/avatar.jpg" };

@@ -4,8 +4,7 @@ import { shiftDay, SPARK_LIT_DAYS, sparkDayKey, type Spark, type SparkDay } from
 
 /**
  * 火花纪念卡要画的东西：一个会话的聊天统计。
- * 好友会话用本机存下的全部消息；群消息不落盘，只有采集时数下的总数和我发了几条，
- * 钟点、表情这类要看正文的，只能从这次从抖音现读到的最近一批里算（sample 标出是多少条）。
+ * 好友会话用本机存下的全部消息。群聊总数来自会话摘要，钟点和表情只算当前已加载的样本。
  */
 export interface ChatMemorial {
   kind: ChatConversationKind;
@@ -22,7 +21,7 @@ export interface ChatMemorial {
   theirs: number;
   /** 认不认得出哪些是我发的；认不出时 mine/theirs 用的是采集器数的条数，分享、第一句就不分是谁。 */
   selfKnown: boolean;
-  /** 群聊里钟点、表情这些只来自现读到的最近 sample 条；好友是 null（用的是全部消息）。 */
+  /** 群聊的已加载样本条数，好友使用全部消息，值为 null。 */
   sample: number | null;
   /** 有消息的天数、双方都发过的天数、最长连着互发了几天。群里没有「双方」，都是 null。 */
   activeDays: number | null;
@@ -54,9 +53,9 @@ export interface MemorialInput {
   id: string;
   kind: ChatConversationKind;
   name: string;
-  /** 好友：本机全部消息；群：现读到的那一批（可以是空的）。 */
+  /** 好友使用本机全部消息，群聊使用当前已加载的消息。 */
   messages: readonly ChatMessage[];
-  /** 群的总数从会话摘要来：采集时数过、正文丢掉了。 */
+  /** 群的总数来自会话摘要。 */
   messageCount: number;
   ownMessageCount: number;
 }
@@ -78,7 +77,7 @@ export function buildChatMemorial(input: MemorialInput, selfId: string | null, s
     .filter((item): item is { message: ChatMessage; at: Date } => item.at !== null && !Number.isNaN(item.at.getTime()))
     .sort((left, right) => left.at.getTime() - right.at.getTime());
 
-  // 群：摘要是采集那一刻数的，可能比这次现读到的还少（采集后才说的话），取大的
+  // 后台写入可能早于摘要刷新，取较大的数。
   const mineCount = group ? Math.max(input.ownMessageCount, said.filter(own).length)
     : selfKnown ? said.filter(own).length : Math.min(input.ownMessageCount, said.length);
   const total = group ? Math.max(input.messageCount, said.length, mineCount) : said.length;

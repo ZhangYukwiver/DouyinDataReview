@@ -47,7 +47,7 @@ import {
 } from "../../domain/chatRecords";
 import { buildChatMemorial, scrubMemorial } from "../../domain/chatMemorial";
 import { buildSparks, mergeOfficialSparks, shiftDay, SPARK_LIT_DAYS, sparkDayKey, type OfficialStreak, type Spark, type SparkDay } from "../../domain/chatSparks";
-import { loadChatStreaks, loadLiveMessages, useGroupProfiles } from "../../services/chatLive";
+import { loadChatStreaks, loadGroupMessages, type GroupConnection, useGroupProfiles } from "../../services/chatLive";
 import { loadChatImage, loadVoiceAudio, markVoiceHeard, transcribeVoice, voiceHeard, voicePlayer, type VoiceTarget } from "../../services/chatVoice";
 import { CommentImagePreview } from "./CommentImagePreview";
 import { CHAT_SEND_UNCONFIRMED, sendChatMessage, type ChatSendConnection, type ChatSendOutcome } from "../../services/chatSend";
@@ -343,6 +343,7 @@ export function ChatWorkspace({
   const receiving = isChatReceiving(status);
   const chatAllowed = status?.readPermissions?.chat !== false;
   const chatError = status?.chat.state === "error" ? status.chat.message : null;
+  const groups = status?.chat.groupProgress;
   const receptionLabel = !connected ? "未连接采集器"
     : !chatAllowed ? "聊天读取未开启 · 在「账号与采集」里重新导入凭据可开启"
     : chatError ? "聊天接收失败"
@@ -380,6 +381,10 @@ export function ChatWorkspace({
             : receiving && status?.chat.progress
               ? <Text style={styles.receptionProgress}>整理历史 {status.chat.progress.current}/{status.chat.progress.total || "…"}</Text>
               : null}
+          {receiving && groups && (groups.current < groups.total || groups.skipped > 0) ?
+            <Text style={styles.receptionProgress}>{groups.current < groups.total
+              ? `后台采集群聊 ${groups.current}/${groups.total}`
+              : `${groups.skipped} 个群未读完，下次接收时续读`}</Text> : null}
         </View>
         <View style={styles.receptionActions}>
           <Pressable
@@ -487,7 +492,8 @@ export function ChatWorkspace({
             sendBlock={sendBlock}
             spark={sparks.find((spark) => spark.id === selectedForDetail?.id) ?? null}
             onSend={sendMessage}
-            live={liveReady ? sendConnection : null}
+            groupConnection={connected && chatAllowed && sendConnection ? { ...sendConnection, accountId: selectedAccountId } : null}
+            liveReady={liveReady}
             selfAvatarUrl={status?.account?.avatar ?? null}
             voice={voiceTarget}
           />}
@@ -707,7 +713,8 @@ function ChatListEmpty({ busy, hasQuery, onOpenSettings, privacy }: { busy: bool
 }
 
 function ChatDetailPane({
-  live,
+  groupConnection,
+  liveReady,
   onOpenStudio,
   mobile,
   onBack,
@@ -721,8 +728,8 @@ function ChatDetailPane({
   selfAvatarUrl = null,
   voice = null,
 }: {
-  /** 能现读抖音网页时给连接：群消息不落盘，打开群才从那边读 */
-  live: ChatSendConnection | null;
+  groupConnection: GroupConnection | null;
+  liveReady: boolean;
   /** 自己的头像，消息里「我」那一侧用 */
   selfAvatarUrl?: string | null;
   /** 语音播放和转文字用的采集器连接 */
@@ -744,8 +751,8 @@ function ChatDetailPane({
   const [groupExportOpen, setGroupExportOpen] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
   const stickToBottomRef = useRef(true);
-  const group = row?.kind === "group" && live ? live : null;
-  const groupMessages = useGroupMessages(group, row?.id ?? null);
+  const group = row?.kind === "group" ? groupConnection : null;
+  const groupMessages = useGroupMessages(group, row?.id ?? null, liveReady);
   // 本地消息最新的放在索引 0，倒置列表从底部打开，往上翻时按需渲染完整历史。
   const localMessages = useMemo(() => row?.messages.slice().reverse() ?? [], [row?.messages]);
   // 换会话（这一栏按会话重挂）时，正在放的语音停下
@@ -803,7 +810,7 @@ function ChatDetailPane({
       setExportError(null);
     } catch (error) { setExportError(error instanceof Error ? error.message : "导出失败，请重试。"); }
   };
-  // 带进信息演绎台：好友用本地消息，群用这次现读到的那批（群消息不存本机）
+  // 群聊只把当前已加载的消息带到演绎台。
   const studioMessages = group ? groupMessages.messages : row.messages;
   const openStudio = () => {
     if (!onOpenStudio) return;
@@ -855,7 +862,7 @@ function ChatDetailPane({
         <View style={styles.detailHeaderCopy}>
           <Text {...ws("c-dtitle")} numberOfLines={1} style={styles.detailTitle}>{visibleName}</Text>
           <Text {...ws("mono")} style={styles.detailMeta}>
-            {row.kind === "group" ? group ? "群消息从抖音现读，不存到本机" : "群聊统计摘要" : `${formatCount(row.messageCount)} 条，只存在这台电脑`}
+            {row.kind === "group" ? group ? "群消息保存在这台电脑，导出读取本地记录" : "群聊统计摘要" : `${formatCount(row.messageCount)} 条，只存在这台电脑`}
           </Text>
         </View>
         <View style={styles.detailHeaderActions}>
@@ -894,7 +901,7 @@ function ChatDetailPane({
           data={visibleMessages}
           inverted={!group && visibleMessages.length > 0}
           keyExtractor={(item) => item.id}
-          ListEmptyComponent={group ? <Text style={styles.messageLimitNotice}>{groupMessages.error ?? "正在从抖音读取群消息…"}</Text> : <MessageListEmpty privacy={privacy} />}
+          ListEmptyComponent={group ? <Text style={styles.messageLimitNotice}>{groupMessages.error ?? (groupMessages.loading ? "正在读取本地群消息…" : liveReady ? "本地暂无消息，后台会自动补齐可读记录" : "本地暂无消息，开始接收后会自动采集")}</Text> : <MessageListEmpty privacy={privacy} />}
           ListHeaderComponent={group && visibleMessages.length ? <GroupHistoryHeader error={groupMessages.error} hasMore={groupMessages.hasMore} loading={groupMessages.loading} onLoad={loadOlder} /> : null}
           // 群消息是用户自己一页页翻出来的，全部渲染，免得虚拟列表估高让插入的旧消息跳位
           initialNumToRender={group ? Math.max(320, visibleMessages.length) : 24}
@@ -929,7 +936,7 @@ function ChatDetailPane({
   );
 }
 
-// 打开那一刻的统计就是卡上的数；群里用的是这次现读到的那批消息（不存本机）
+// 群聊统计卡仅使用已经加载到当前列表的消息。
 function MemorialCard({ group, onClose, privacy, row, selfId, spark }: { group: ChatMessage[] | null; onClose: () => void; privacy: boolean; row: ChatConversationRow; selfId: string | null; spark: Spark | null }) {
   const [memorial] = useState(() => {
     const built = buildChatMemorial({ id: row.id, kind: row.kind, name: row.name, messages: group ?? (row.kind === "group" ? [] : row.messages), messageCount: row.messageCount, ownMessageCount: row.ownMessageCount }, selfId, spark);
@@ -938,22 +945,20 @@ function MemorialCard({ group, onClose, privacy, row, selfId, spark }: { group: 
   return <SparkCardPreview memorial={memorial} onClose={onClose} />;
 }
 
-// 群消息只在打开群时从采集器里的抖音网页读：先拿网页手里的最新一批（不用点开会话），
-// 往上翻到顶才让网页再加载更早的一页；开着的时候每 20 秒补一次新消息。结果只在内存里。
-function useGroupMessages(connection: ChatSendConnection | null, conversationId: string | null) {
+// 本地翻页和后台采集使用不同的游标。暂停接收时仍能翻阅已保存的消息。
+function useGroupMessages(connection: GroupConnection | null, conversationId: string | null, liveReady: boolean) {
   const [state, setState] = useState<{ messages: ChatMessage[]; hasMore: boolean; loading: boolean; error: string | null }>({ messages: [], hasMore: false, loading: false, error: null });
   const keepFromBottom = useRef<number | null>(null);
   const busy = useRef(false);
-  // 往上翻到的位置自己拿着：每 20 秒补新消息只看最新一批，不动这个位置。undefined = 第一批还没到
+  // 补新消息不动已加载的早期记录位置；后台刚补齐旧消息时允许继续翻页。
   const cursor = useRef<string | null | undefined>(undefined);
   const load = async (older: boolean, fromBottom: number | null = null) => {
     if (!connection || !conversationId || busy.current || (older && !cursor.current)) return;
     busy.current = true;
     setState((value) => ({ ...value, loading: true }));
     try {
-      const page = await loadLiveMessages(connection, conversationId, older ? cursor.current : null);
-      const paging = older || cursor.current === undefined;
-      if (paging) cursor.current = page.hasMore ? page.cursor : null;
+      const page = await loadGroupMessages(connection, conversationId, older ? cursor.current : null);
+      if (older || !cursor.current) cursor.current = page.cursor;
       setState((value) => {
         const byId = new Map(value.messages.map((message) => [message.id, message]));
         const before = byId.size;
@@ -961,7 +966,7 @@ function useGroupMessages(connection: ChatSendConnection | null, conversationId:
         if (older) keepFromBottom.current = byId.size > before ? fromBottom : null;
         return {
           messages: [...byId.values()].sort((left, right) => messageTime(left.sentAt) - messageTime(right.sentAt)),
-          hasMore: paging ? page.hasMore : value.hasMore,
+          hasMore: page.oldestId ? !byId.has(page.oldestId) : page.hasMore,
           loading: false,
           error: null,
         };
@@ -973,17 +978,17 @@ function useGroupMessages(connection: ChatSendConnection | null, conversationId:
   useEffect(() => {
     if (!connection || !conversationId) return;
     void load(false);
-    const timer = setInterval(() => void load(false), 20_000);
+    const timer = setInterval(() => void load(false), 5_000);
     return () => clearInterval(timer);
   }, [connection?.baseUrl, connection?.token, conversationId]);
-  const messages = useGroupProfiles(connection, conversationId, state.messages);
+  const messages = useGroupProfiles(liveReady ? connection : null, conversationId, state.messages);
   return { ...state, messages, keepFromBottom, loadOlder: (fromBottom: number | null) => void load(true, fromBottom), refresh: () => void load(false) };
 }
 
 function GroupHistoryHeader({ error, hasMore, loading, onLoad }: { error: string | null; hasMore: boolean; loading: boolean; onLoad: () => void }) {
   if (loading) return <View style={styles.groupHistoryHead}><ActivityIndicator color={color.textMuted} size="small" /><Text style={styles.messageLimitNotice}>正在加载更早的消息…</Text></View>;
   if (error) return <Text style={styles.messageLimitNotice}>{error}</Text>;
-  if (!hasMore) return <Text style={styles.messageLimitNotice}>没有更早的消息了</Text>;
+  if (!hasMore) return <Text style={styles.messageLimitNotice}>已到最早的本地消息</Text>;
   // 第一页不满一屏时滑不动，给个按钮
   return (
     <Pressable accessibilityRole="button" onPress={onLoad} style={({ pressed }) => [styles.groupHistoryHead, pressed && styles.pressed, webPointer]} testID="chat-group-older">
@@ -999,15 +1004,14 @@ function GroupSummary({ row, privacy }: { row: ChatConversationRow; privacy: boo
         <UsersRound color={row.accent} size={30} strokeWidth={1.7} />
       </View>
       <Text {...ws("w-emptytitle")} style={styles.groupSummaryTitle}>{privacy ? "群聊" : row.name}</Text>
-      <Text style={styles.groupSummaryBody}>群聊正文不会落盘，这里只展示采集到的统计信息。开始接收消息后，能从抖音现读群消息、按范围和成员导出。</Text>
+      <Text style={styles.groupSummaryBody}>这里显示群聊统计。连接当前账号的本地采集器后，可以查看和导出已保存的群消息。</Text>
       <View style={styles.groupFacts}>
         <ChatFact label="已采集消息" value={formatCount(row.messageCount)} />
         <ChatFact label="本人发言" value={formatCount(row.ownMessageCount)} />
-        <ChatFact label="可读正文" value="0" />
       </View>
       <View {...ws("stamp-bar")} style={styles.groupPrivacyNote}>
         <ShieldCheck color={color.green} size={16} strokeWidth={2} />
-        <Text style={styles.groupPrivacyNoteText}>为保护群聊成员隐私，群聊正文从采集边界开始即被丢弃。</Text>
+        <Text style={styles.groupPrivacyNoteText}>群聊正文按账号保存在这台电脑上。</Text>
       </View>
     </ScrollView>
   );

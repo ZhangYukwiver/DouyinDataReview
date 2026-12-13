@@ -101,7 +101,7 @@ export function buildDashboardExtras(
     if (index >= 0 && index < 7) days[index]![kind] += 1;
     return index >= 0;
   };
-  // 这周常聊：和报告模型一样只数单聊（群聊正文不落盘）
+  // 和报告模型一样只数单聊，群聊正文独立存储。
   const conversations = new Map(chatConversations.map((conversation) => [conversation.id, conversation]));
   const chatsBy = new Map<string, WeekPerson>();
   for (const message of chatMessages) {

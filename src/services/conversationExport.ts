@@ -18,7 +18,7 @@ function localStamp(value: string | null): string {
 
 /**
  * Select by immutable conversation ID, never by nickname or visible list size.
- * 群聊的消息是调用方刚从抖音现读、按范围和成员挑好的（本机不存群消息），note 写明范围。
+ * 群聊消息由调用方从本机按时间和成员筛选，note 写明范围。
  */
 export function buildConversationExport(conversation: ChatConversationSummary, messages: readonly ChatMessage[], note?: string) {
   const group = conversation.kind === "group";

@@ -139,12 +139,11 @@ function chatDouyinUrl(value) {
   }
 }
 
-function normalizeChatMessage(value) {
+export function normalizeChatMessage(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const id = chatString(value.id, 300);
   if (!id) return null;
   const conversationType = chatConversationKind(value.conversationType);
-  if (conversationType === "group") return null;
   const rawType = CHAT_TYPES.has(value.type) ? value.type : "unknown";
   const rawDuration = typeof value.callDurationSeconds === "number" && Number.isFinite(value.callDurationSeconds)
     && value.callDurationSeconds >= 0 && value.callDurationSeconds <= 86_400
@@ -253,7 +252,7 @@ function normalizeChatConversations(value) {
     if (!id || seen.has(id) || conversations.length >= MAX_CHAT_CONVERSATIONS) continue;
     const kind = chatConversationKind(item.kind);
     const messageCount = Number.isSafeInteger(item.messageCount) && item.messageCount >= 0
-      ? Math.min(item.messageCount, MAX_CHAT_MESSAGES)
+      ? kind === "group" ? item.messageCount : Math.min(item.messageCount, MAX_CHAT_MESSAGES)
       : 0;
     const ownMessageCount = Number.isSafeInteger(item.ownMessageCount) && item.ownMessageCount >= 0
       ? Math.min(item.ownMessageCount, messageCount)

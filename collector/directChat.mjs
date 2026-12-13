@@ -250,11 +250,12 @@ export class DirectChatClient {
       ids.add(uid);
     }
     // 首屏和翻页不等资料接口。只补这页实际发言的人，慢请求结束后界面只取本机缓存。
+    const pending = [];
     const background = work => {
       group.pending++;
-      void work.catch(error => {
+      pending.push(work.catch(error => {
         if (!signal?.aborted && CHAT_TERMINAL_SESSION_ERRORS.has(error.code)) this.onSessionError?.(error);
-      }).finally(() => { group.pending--; });
+      }).finally(() => { group.pending--; }));
     };
     const missing = [];
     for (const uid of ids) {
@@ -272,6 +273,12 @@ export class DirectChatClient {
     }
     for (let i = 0; i < missing.length; i += 50) {
       background(this.loadGroupAliases(conversation, missing.slice(i, i + 50), senders, signal));
+    }
+    if (pending.length && this.onGroupProfiles) {
+      void Promise.all(pending).then(() => {
+        if (!signal?.aborted) this.onGroupProfiles?.(conversation.id,
+          [...ids].map(uid => this.groupProfile(conversation, uid, senders.get(uid))));
+      }).catch(error => this.onSessionError?.(error));
     }
     return messages.map(message => {
       const sender = senders.get(message.senderId);
@@ -322,7 +329,7 @@ export class DirectChatClient {
     }
     if (before !== null && !/^\d{1,30}$/u.test(String(before))) throw new ChatSendError("invalid_request", "翻页位置无效，请重新打开会话。", 400);
     const group = conversation.type === 2 && this.conversations.has(conversationId);
-    // 导出从最新一批开始独立翻页，不挪动聊天窗口正在用的游标。
+    // 后台批量读取使用独立游标，不挪动实时查看的位置。
     const exporting = group && forExport === true;
     const previous = exporting ? undefined : this.messagePages.get(conversationId);
     if (before === null && older && previous?.hasMore === false) return { conversationId, messages: previous.messages, pageMessages: [], hasMore: false, cursor: null };

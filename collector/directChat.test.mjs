@@ -1,4 +1,7 @@
 import { EventEmitter } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DirectChatClient, buildDirectImRequest, parseDirectConversation } from "./directChat.mjs";
 import { directSessionFixture, directApiFixture, imResponse, imConversation, imMessage } from "./fixtures/directClient.mjs";
@@ -462,29 +465,33 @@ describe("production HTTP chat entry",()=>{
       expect(collector.status.chat.message).toContain("没能存上");
     } finally {await collector.close();}
   });
-  it("receives live pushes, protects group text, deduplicates sends and releases its socket without Chromium",async()=>{
+  it("stores group pushes once outside the general snapshot and releases its socket without Chromium",async()=>{
     let socket;
     const {api,fetch}=directApiFixture((url,options)=>url.pathname.includes("get_message_by_init")
       ? {buffer:imResponse(2043,[m(1,[m(1,imConversation())]),m(1,[m(1,imConversation(gid,2)),m(2,imMessage("44444",{conversationId:gid,type:2,text:"群内容",time:1_780_000_000_000_000n}))]),n(2,0)])}
       : handler(url,options));
     api.chatClient=new DirectChatClient(api,{socketFactory:()=>{socket=new EventEmitter();socket.terminate=()=>socket.emit("close");queueMicrotask(()=>socket.emit("open"));return socket;}});
     const store={save:vi.fn(async(records,warnings,options)=>({schemaVersion:2,records,warnings,updatedAt:new Date().toISOString(),...options}))};
-    const collector=new DouyinCollector({dataDirectory:".test",store,account:{id:"default",uid:"123"}});
+    const dataDirectory = await mkdtemp(path.join(tmpdir(), "group-push-"));
+    const collector=new DouyinCollector({dataDirectory,store,account:{id:"default",uid:"123"}});
     collector.snapshot={schemaVersion:2,records:createEmptyRecords(),chatMessages:[],chatConversations:[{id:gid,kind:"group",name:"群聊",messageCount:12,ownMessageCount:5}],warnings:[],updatedAt:"2026-10-01T00:00:00Z"};
     collector.ensureDirectApi=vi.fn(async()=>api);collector.ensureBrowser=vi.fn(()=>{throw new Error("browser must not launch");});
     try {
       expect(collector.startChatObservation()).toBe(true);
       await vi.waitFor(()=>expect(collector.chat?.historyReady).toBe(true));
       expect(collector.snapshot.chatConversations.find(c=>c.id===cid)).toMatchObject({name:"联系人资料",avatarUrl:"https://p3.douyinpic.com/contact.jpg"});
-      socket.emit("message",frame("22222"),true);socket.emit("message",frame("33333",{group:true,text:"不得落盘的群正文"}),true);socket.emit("message",frame("33333",{group:true,text:"不得落盘的群正文"}),true);
+      socket.emit("message",frame("22222"),true);socket.emit("message",frame("33333",{group:true,text:"群实时正文"}),true);socket.emit("message",frame("33333",{group:true,text:"群实时正文"}),true);
       await vi.waitFor(()=>expect(collector.snapshot.chatMessages.some(msg=>msg.text==="实时消息")).toBe(true));
-      expect(JSON.stringify(collector.snapshot)).not.toContain("不得落盘的群正文");
+      expect(JSON.stringify(collector.snapshot)).not.toContain("群实时正文");
+      const saved=await collector.readChatMessages({conversationId:gid,forExport:true});
+      expect(saved.messages.filter(row=>row.text==="群实时正文")).toHaveLength(1);
+      expect(saved.messages.some(row=>row.text==="群内容")).toBe(true);
       expect(collector.snapshot.chatConversations.find(c=>c.id===gid).messageCount).toBe(13);
       const input={requestId:"request-http-entry-123",conversationId:cid,text:"本机测试"};
       await expect(collector.sendChatMessage(input)).rejects.toMatchObject({code:"chat_send_disabled",status:403});
       expect(fetch.mock.calls.filter(([url])=>url.includes("/message/send"))).toHaveLength(0);
       expect(collector.ensureBrowser).not.toHaveBeenCalled();
-    } finally {await collector.stopChatObservation();await collector.close();}
+    } finally {await collector.stopChatObservation();await collector.close();await rm(dataDirectory,{recursive:true,force:true});}
     expect(collector.chatPromise).toBeNull();expect(collector.status.chat.state).toBe("idle");
   });
   it("marks credentials reconnect_required and stops chat when the live connection loses login", async () => {
