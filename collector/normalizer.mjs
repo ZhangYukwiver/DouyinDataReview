@@ -725,6 +725,8 @@ export class RecordAccumulator {
   constructor(initialRecords = createEmptyRecords()) {
     // 每类一张按 id 的表：新读到的一页只并进来，要用整份时才排序。每页都把已有的全部重建一遍的话，3 万条时一页要算近两秒
     this.indexes = Object.fromEntries(RECORD_TYPES.map((type) => [type, new Map()]));
+    // 同一作品只有一次可靠观看时，缺时间的响应才能补到那条记录。null 表示多次观看。
+    this.watchEventIds = new Map();
     this.sorted = {};
     this.folders = new Map();
     for (const type of RECORD_TYPES) this.addRecords(type, initialRecords[type] ?? []);
@@ -775,41 +777,40 @@ export class RecordAccumulator {
   addRecords(type, records) {
     if (!RECORD_TYPES.includes(type)) return 0;
     const existing = this.indexes[type];
-    const normalizeForType = (rawRecord) => {
-      const record = normalizeRecord(rawRecord);
-      if (!record || type !== "watch_history" || !record.videoId) return record;
-      const eventId = watchHistoryEventId(record.videoId, record.occurredAt, record.occurredAtSource);
-      return { ...record, id: eventId ?? `watch_history:${record.videoId}` };
-    };
     const before = existing.size;
-    const normalized = records.map(normalizeForType).filter(Boolean);
-    const ordered = type === "watch_history"
-      ? normalized.sort((left, right) => Number(Boolean(watchHistoryEventId(right.videoId, right.occurredAt, right.occurredAtSource)))
-        - Number(Boolean(watchHistoryEventId(left.videoId, left.occurredAt, left.occurredAtSource))))
-      : normalized;
-    for (let record of ordered) {
-      const eventId = type === "watch_history"
-        ? watchHistoryEventId(record.videoId, record.occurredAt, record.occurredAtSource)
-        : null;
-      if (eventId) {
+    // 同页可靠事件先入库，再判断缺时间的条目能否归入唯一一次观看。
+    const undated = [];
+    for (const raw of records) {
+      let record = normalizeRecord(raw);
+      if (!record) continue;
+      if (type === "watch_history") {
+        const eventId = watchHistoryEventId(record.videoId, record.occurredAt, record.occurredAtSource);
+        if (!eventId) {
+          undated.push(record);
+          continue;
+        }
+        record.id = eventId;
+        const previous = this.watchEventIds.get(record.videoId);
+        if (previous === undefined) this.watchEventIds.set(record.videoId, eventId);
+        else if (previous !== eventId) this.watchEventIds.set(record.videoId, null);
         const placeholderId = `watch_history:${record.videoId}`;
         if (existing.has(placeholderId)) {
           record = mergeRecords(existing.get(placeholderId), record);
           existing.delete(placeholderId);
         }
-      } else if (type === "watch_history" && record.videoId) {
-        // ponytail: 没有观看时间的记录才走这里，每条扫一遍全表；这种记录多到几万条时再按 videoId 建索引
-        const reliableMatches = [...existing.values()].filter((candidate) =>
-          candidate.videoId === record.videoId
-          && Boolean(watchHistoryEventId(candidate.videoId, candidate.occurredAt, candidate.occurredAtSource)));
-        if (reliableMatches.length === 1) {
-          const [target] = reliableMatches;
-          existing.set(target.id, mergeRecords(target, { ...record, id: target.id, occurredAt: null }));
-          continue;
-        }
-        if (reliableMatches.length > 1) continue;
       }
       existing.set(record.id, mergeRecords(existing.get(record.id), record));
+    }
+    for (const record of undated) {
+      const targetId = this.watchEventIds.get(record.videoId);
+      if (targetId === null) continue;
+      if (record.videoId) record.id = targetId ?? `watch_history:${record.videoId}`;
+      const previous = existing.get(record.id);
+      // 旧记录可能分两次补全时间和来源，合并后仍沿用占位 ID。
+      if (previous && watchHistoryEventId(previous.videoId, previous.occurredAt, previous.occurredAtSource)) {
+        record.occurredAt = null;
+      }
+      existing.set(record.id, mergeRecords(previous, record));
     }
     this.sorted[type] = null;
     return existing.size - before;

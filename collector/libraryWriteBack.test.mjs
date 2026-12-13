@@ -32,6 +32,21 @@ describe("library write-back", () => {
     await DouyinCollector.prototype.refreshWatchHistoryHead.call(self);
     expect(self.saveSnapshot).toHaveBeenCalledOnce();
   });
+  it("keeps progress saved by a concurrent refresh before the queued write", async () => {
+    const self = fake(createEmptyRecords());
+    const page = { status_code: 0, aweme_date: { "1111111111": 1793230000 }, aweme_list: [aweme("1111111111")] };
+    Object.assign(self, { ensureDirectApi: async () => ({}), readDirectHistory: async () => page });
+    const refresh = () => DouyinCollector.prototype.refreshWatchHistoryHead.call(self);
+    const save = self.saveSnapshot;
+    self.saveSnapshot = async (build) => {
+      self.saveSnapshot = save;
+      await refresh();
+      self.snapshot.records.watch_history[0].watchCompleted = true;
+      await save(build);
+    };
+    await refresh();
+    expect(self.snapshot.records.watch_history).toMatchObject([{ videoId: "1111111111", watchCompleted: true }]);
+  });
   it("writes the player's own progress onto the in-app watch and drops the entry Douyin moved on finishing", async () => {
     vi.useFakeTimers({ now: Date.parse("2026-10-29T06:30:00Z"), toFake: ["Date"] });
     try {
