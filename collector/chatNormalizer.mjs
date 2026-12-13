@@ -740,7 +740,7 @@ function parseMessageType(typeCode, content) {
   return "unknown";
 }
 
-function parseMessageObject(value, fallbackConversationId = null, fallbackConversation = {}) {
+function parseMessageObject(value, fallbackConversationId = null, context = {}) {
   if (!isObject(value)) return null;
   const content = isObject(value.content_json)
     ? value.content_json
@@ -763,7 +763,7 @@ function parseMessageObject(value, fallbackConversationId = null, fallbackConver
   );
   const conversation = embeddedConversation ?? (typeof fallbackConversationId === "object" && fallbackConversationId !== null
     ? fallbackConversationId
-    : { id: fallbackConversationId, kind: fallbackConversation.conversationType, name: fallbackConversation.conversationName });
+    : { id: fallbackConversationId, kind: context.conversationType, name: context.conversationName });
   const sender = isObject(value.sender)
     ? value.sender
     : isObject(value.sender_info)
@@ -831,7 +831,7 @@ function parseMessageObject(value, fallbackConversationId = null, fallbackConver
     sender?.avatar_thumb,
     sender?.avatarLarger,
     sender?.avatar_larger,
-    embeddedConversation?.avatarUrl,
+    conversationType === "group" ? null : embeddedConversation?.avatarUrl,
   ]);
   const message = {
     id: id.slice(0, 300),
@@ -898,8 +898,9 @@ function parseMessageObject(value, fallbackConversationId = null, fallbackConver
   if (type === "call" && message.callDurationSeconds === null) {
     message.callDurationSeconds = duration;
   }
-  if (type === "image" && message.mediaUrl === null) {
-    message.mediaUrl = mediaUrl;
+  if (type === "image" && contentObject?.resource_url) {
+    // 仅看一次的消息已在上面返回。图片密钥交给发起读取的客户端，不挂到消息上。
+    context.onImage?.(message, contentObject.resource_url);
   }
   if (type === "sticker" && message.mediaUrl === null) {
     message.mediaUrl = mediaUrl;
@@ -1134,13 +1135,13 @@ function parseProtoMessages(payload, endpointPath = "") {
   return { messages: [parseProtoMessage(section)], conversations, pagination };
 }
 
-function normalizeMessages(rawMessages) {
+function normalizeMessages(rawMessages, context) {
   const messages = [];
   const seen = new Set();
   let parsedCount = 0;
   for (const item of rawMessages) {
     if (messages.length >= MAX_CHAT_MESSAGES) break;
-    const message = parseMessageObject(item);
+    const message = parseMessageObject(item, context?.conversationId, context);
     if (!message) continue;
     parsedCount += 1;
     // 没有文字的系统提示抖音自己也不显示
@@ -1166,7 +1167,7 @@ export function normalizeChatConversation(value) {
   return normalizeConversationObject(value);
 }
 
-export function normalizeImapiResponse(endpoint, payload) {
+export function normalizeImapiResponse(endpoint, payload, context) {
   if (!endpoint || endpoint.kind !== "chat_messages") {
     throw new CollectorAdapterError("unsupported_endpoint", "采集器收到了不支持的 IM API 响应。");
   }
@@ -1214,7 +1215,7 @@ export function normalizeImapiResponse(endpoint, payload) {
     throw new CollectorAdapterError("invalid_response", "IM API 响应类型无效。");
   }
 
-  const normalizedMessages = normalizeMessages(rawMessages);
+  const normalizedMessages = normalizeMessages(rawMessages, context);
   const chatMessages = normalizedMessages.messages;
   if (rawMessages.length > 0 && normalizedMessages.parsedCount === 0) {
     throw new CollectorAdapterError("schema_changed", "IM API 消息列表包含无法识别的数据。请更新采集器适配器。");
@@ -1292,7 +1293,7 @@ export function normalizeChatPayload(payload, context = {}) {
   const endpoint = context.endpoint?.kind === "chat_messages"
     ? context.endpoint
     : { kind: "chat_messages", pathname: "/v1/message/get_by_conversation" };
-  const result = normalizeImapiResponse(endpoint, payload);
+  const result = normalizeImapiResponse(endpoint, payload, context);
   if (!context || Object.keys(context).length === 0 || !context.endpoint && !context.conversationId && !context.conversationName) {
     return {
       messages: result.chatMessages,

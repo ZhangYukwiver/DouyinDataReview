@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { extendLiveHistory, type LivePage } from "./chatLive";
+import { applyGroupProfiles, extendLiveHistory, type LivePage } from "./chatLive";
 import type { ChatMessage } from "../domain/chatRecords";
 
 const DAY = 86_400_000;
@@ -18,6 +18,13 @@ function pages() {
 }
 
 describe("extendLiveHistory", () => {
+  it("updates earlier and later messages by sender ID without changing order or rewriting system rows", () => {
+    const rows = [message(3), { ...message(2), senderId: "b" }, { ...message(1), type: "system" as const }, message(0)];
+    const refreshed = applyGroupProfiles(rows, [{ senderId: "a", senderName: "群名片", senderAvatarUrl: "https://p3.douyinpic.com/a.jpg" }]);
+    expect(refreshed.map(row => [row.id, row.senderName])).toEqual([["3", "群名片"], ["2", null], ["1", null], ["0", "群名片"]]);
+    expect(refreshed[0]?.senderAvatarUrl).toBe("https://p3.douyinpic.com/a.jpg");
+    expect(rows[0]?.senderName).toBeNull();
+  });
   it("pages back until the range start, then continues from where it stopped", async () => {
     const load = pages();
     const month = await extendLiveHistory(load, null, now - 25 * DAY);
@@ -31,6 +38,33 @@ describe("extendLiveHistory", () => {
     // 已经覆盖的短范围不再请求
     await extendLiveHistory(load, all, now - 7 * DAY);
     expect(load).toHaveBeenCalledTimes(10);
+  });
+  it("retains an inclusive date boundary, updates duplicates and keeps undated messages", async () => {
+    const earlier = { ...message(20), sentAt: null };
+    const boundary = { ...message(1), text: "updated" };
+    const load = vi.fn()
+      .mockResolvedValueOnce({ messages: [message(0), message(1)], hasMore: true, cursor: "1" })
+      .mockResolvedValueOnce({ messages: [earlier, boundary, message(2), message(2)], hasMore: true, cursor: "2" });
+    const partial = await extendLiveHistory(load, null, now - DAY);
+    expect(partial.messages).toEqual([earlier, message(2), boundary, message(0)]);
+    expect(partial.cursor).toBe("2");
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+  it("keeps completed pages on cancellation and resumes from the last accepted cursor", async () => {
+    const stop = new AbortController();
+    const load = pages();
+    const progress = vi.fn();
+    await expect(extendLiveHistory(async before => {
+      if (before === "20") stop.abort();
+      return load(before);
+    }, null, 0, { signal: stop.signal, onPage: progress })).rejects.toThrow();
+    const saved = progress.mock.lastCall?.[0];
+    expect(saved.messages).toHaveLength(20);
+    expect(saved.cursor).toBe("20");
+    const next = await extendLiveHistory(load, saved, now - 25 * DAY);
+    expect(next.messages).toHaveLength(30);
+    expect(saved.messages).toHaveLength(20);
+    expect(load.mock.calls.map(([before]) => before)).toEqual([null, "10", "20", "20"]);
   });
   it("stops when cancelled", async () => {
     const stop = new AbortController();

@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import type { ChatConversationSummary, ChatMessage } from "../../domain/chatRecords";
-import { extendLiveHistory, loadLiveMessages, type LiveHistory } from "../../services/chatLive";
+import { extendLiveHistory, loadLiveMessages, useGroupProfiles, type LiveHistory } from "../../services/chatLive";
 import type { ChatSendConnection } from "../../services/chatSend";
 import { buildConversationExport, groupSenders, saveConversationExport, type ConversationExportFormat } from "../../services/conversationExport";
 import type { CollectorSnapshot } from "../../services/localCollector";
@@ -93,7 +93,7 @@ export function GroupExportDialog({ connection, conversation, selfId, onClose }:
     stopRef.current = stop;
     setReading(true);
     setError(null);
-    extendLiveHistory((before) => loadLiveMessages(connection, conversation.id, before), historyRef.current, sinceMs, {
+    extendLiveHistory((before) => loadLiveMessages(connection, conversation.id, before, { forExport: true, signal: stop.signal }), historyRef.current, sinceMs, {
       signal: stop.signal, onPage: (next) => { historyRef.current = next; setHistory(next); },
     }).catch((reason) => { if (!stop.signal.aborted) setError(reason instanceof Error ? reason.message : "暂时读不到群消息，请稍后再试。"); })
       .finally(() => { if (!stop.signal.aborted) setReading(false); });
@@ -101,7 +101,8 @@ export function GroupExportDialog({ connection, conversation, selfId, onClose }:
   }, [sinceMs]);
   const stopReading = () => { stopRef.current?.abort(); setReading(false); };
 
-  const inRange = useMemo(() => (history?.messages ?? []).filter((message) => !sinceMs || sentMs(message) >= sinceMs), [history, sinceMs]);
+  const messages = useGroupProfiles(connection, conversation.id, history?.messages);
+  const inRange = useMemo(() => messages.filter((message) => !sinceMs || sentMs(message) >= sinceMs), [messages, sinceMs]);
   const senders = useMemo(() => groupSenders(inRange, selfId), [inRange, selfId]);
   const chosen = inRange.filter((message) => !excluded.has(message.senderId ?? ""));
   const pickedPeople = senders.filter((sender) => !excluded.has(sender.id)).length;

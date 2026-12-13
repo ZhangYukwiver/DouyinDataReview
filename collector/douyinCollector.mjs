@@ -551,6 +551,7 @@ export class DouyinCollector {
 
   // 聊天接收只写自己这份状态，顶层 chatConnection 留作旧字段的镜像
   updateChat(patch) {
+    if (patch.state) patch = { directoryReady: false, ...patch };
     if (patch.state && patch.state !== "error") patch = { code: null, ...patch };
     const chat = { ...this.status.chat, ...patch };
     this.updateStatus({ chat, chatConnection: chat.connection });
@@ -1511,12 +1512,13 @@ export class DouyinCollector {
     const chat = this.chat;
     if (!this.isChatReceiving() || chat.stopping || !chat.client)
       throw new ChatSendError("not_receiving", "先开始接收消息，才能看群消息和抖音上的火花。");
-    if (!chat.historyReady) throw new ChatSendError("collector_busy", "正在整理聊天历史，整理完就能看。");
+    if (!this.status.chat.directoryReady && !chat.historyReady) throw new ChatSendError("collector_busy", "正在读取会话列表，读完就能看。");
     return chat.client;
   }
 
-  async readChatMessages(input) {
-    const { pageMessages, ...result } = await this.chatClientForReading().messages(input);
+  async readChatMessages(input, options) {
+    // 只有可以中途停止的批量导出需要独立请求，聊天窗口照常复用连接。
+    const { pageMessages, ...result } = await this.chatClientForReading().messages(input, input.forExport ? options : undefined);
     return result;
   }
 
@@ -1591,6 +1593,25 @@ export class DouyinCollector {
     }
   }
 
+  async chatImage({ conversationId, messageId, original } = {}, { signal } = {}) {
+    this.assertReadPermission("chat");
+    if (typeof messageId !== "string" || !/^[1-9]\d{0,19}$/u.test(messageId) || typeof conversationId !== "string" || !conversationId)
+      throw new ChatSendError("invalid_request", "图片消息标识无效。", 400);
+    const local = this.snapshot.chatMessages.some(item => item.id === messageId && item.conversationId === conversationId
+      && item.type === "image" && item.conversationType !== "group" && item.text !== "[仅看一次图片]");
+    let client = this.chat?.client;
+    if (local) {
+      if (!client) {
+        const api = await this.ensureDirectApi({ security: true, signal });
+        client = api.chatClient ||= new DirectChatClient(api);
+      }
+    } else {
+      client = this.chatClientForReading();
+      if (client.conversations.get(conversationId)?.type !== 2) throw new ChatSendError("image_not_found", "找不到这条群图片。", 404);
+    }
+    return client.chatImage(conversationId, messageId, { original: original === true, signal, local });
+  }
+
   async readChatStreaks() {
     return this.chatClientForReading().streaks();
   }
@@ -1621,6 +1642,51 @@ export class DouyinCollector {
 
   async runChatObservation(runId, observation) {
     return this.runDirectChatObservation(runId, observation);
+  }
+
+  async readFriendHistory(client, runId, signal, accept) {
+    const queue = [...client.conversations.values()].filter(c => c.type === 1)
+      .map(conversation => ({ conversation, pages: 0, before: null, readyAt: 0 }));
+    const total = queue.length;
+    let skipped = 0, completed = 0;
+    const progress = () => this.updateChat({ progress: { current: completed, total }, message: `正在读取聊天历史 ${completed}/${total}` });
+    // 先读每个好友的近期消息，旧页排到队尾。等同一好友翻页的间隔里可以读其他好友。
+    const readPages = async () => {
+      while (queue.length) {
+        const job = queue.shift();
+        const wait = job.readyAt - Date.now();
+        if (wait > 0) await delay(wait, undefined, { signal });
+        await this.yieldToForeground(() => signal.aborted || runId !== this.chatRunId);
+        signal.throwIfAborted();
+        this.assertChatActive(runId);
+        // 自己带游标，避免和聊天窗口共享翻页位置。
+        const before = job.before ?? String(BigInt(Date.now()) * 1_000n);
+        let page;
+        try {
+          page = await client.messages({ conversationId: job.conversation.id, before }, { signal });
+        } catch (error) {
+          if (signal.aborted || runId !== this.chatRunId || CHAT_ACCOUNT_ERRORS.has(error?.code)) throw error;
+          skipped++;
+        }
+        signal.throwIfAborted();
+        if (page) {
+          await accept({ messages: page.pageMessages, conversations: job.pages ? [] : [job.conversation] });
+          signal.throwIfAborted();
+          job.pages++;
+          if (page.hasMore && job.pages < this.chatHistoryPageLimit) {
+            job.before = page.cursor;
+            job.readyAt = Date.now() + 200;
+            queue.push(job);
+            continue;
+          }
+        }
+        completed++;
+        progress();
+      }
+    };
+    progress();
+    await Promise.all(Array.from({ length: Math.min(total, 3) }, readPages));
+    return skipped;
   }
 
   async runDirectChatObservation(runId, observation) {
@@ -1715,29 +1781,15 @@ export class DouyinCollector {
         }
         this.updateChat({ message: safeMessage(error, "实时消息暂不可用，正在重连") });
       } });
-      const friends = [...client.conversations.values()].filter(c=>c.type===1);
-      let skipped = 0;
-      for (const [index, conversation] of friends.entries()) {
-        await this.yieldToForeground(() => signal.aborted || runId !== this.chatRunId);
-        if (fatalError) throw fatalError;
-        signal.throwIfAborted(); this.assertChatActive(runId);
-        this.updateChat({ progress: { current: index + 1, total: friends.length }, message: `正在读取聊天历史 ${index + 1}/${friends.length}` });
-        // 一个好友读失败就跳过这个好友，别让整个接收停掉、下次又从头读；登录失效、限流这类整个账号的问题照旧停下。
-        // 翻到页数上限就停在那里，读到的都留着
-        try {
-          let page = await client.messages({ conversationId: conversation.id }, { signal });
-          await accept({ messages: page.pageMessages, conversations: [conversation] });
-          for (let count = 1; page.hasMore && count < this.chatHistoryPageLimit; count += 1) {
-            page = await client.messages({ conversationId: conversation.id, older: true }, { signal });
-            await accept({ messages: page.pageMessages, conversations: [] });
-            await delay(200, undefined, { signal });
-            await this.yieldToForeground(() => signal.aborted || runId !== this.chatRunId);
-          }
-        } catch (error) {
-          if (fatalError) throw fatalError;
-          if (signal.aborted || runId !== this.chatRunId || CHAT_ACCOUNT_ERRORS.has(error?.code)) throw error;
-          skipped += 1;
-        }
+      // 列表就绪即可进群、导出群消息，好友历史继续在后台读。
+      await flush();
+      signal.throwIfAborted();
+      this.updateChat({ directoryReady: true });
+      let skipped;
+      try {
+        skipped = await this.readFriendHistory(client, runId, signal, accept);
+      } catch (error) {
+        throw fatalError ?? error;
       }
       await flush();
       if (fatalError) throw fatalError;

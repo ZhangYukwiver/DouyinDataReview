@@ -5,14 +5,14 @@ import { LocalCollectorError, collectorFetch } from "./localCollector";
 // 聊天页的语音：点了才向采集器要音频（采集器去抖音 CDN 取、解好密），转文字也走采集器，跟抖音网页同一个接口。
 export interface VoiceTarget { connection: ChatSendConnection; accountId: string | null }
 
-const voiceBody = (message: ChatMessage) => JSON.stringify({ messageId: message.id, conversationId: message.conversationId, sentAt: message.sentAt });
 const accountQuery = (accountId: string | null) => accountId ? `?account=${encodeURIComponent(accountId)}` : "";
 
-async function post(target: VoiceTarget, path: string, message: ChatMessage, signal?: AbortSignal): Promise<Response> {
+async function post(target: VoiceTarget, path: string, message: ChatMessage, signal?: AbortSignal, original?: boolean): Promise<Response> {
   let response: Response;
   try {
     response = await collectorFetch(target.connection, `${path}${accountQuery(target.accountId)}`, {
-      method: "POST", signal, headers: { "Content-Type": "application/json" }, body: voiceBody(message),
+      method: "POST", signal, headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ messageId: message.id, conversationId: message.conversationId, sentAt: message.sentAt, original }),
     });
   } catch (error) {
     if (signal?.aborted) throw error;
@@ -21,7 +21,20 @@ async function post(target: VoiceTarget, path: string, message: ChatMessage, sig
   if (response.ok) return response;
   const value = await response.json().catch(() => null) as { error?: string; message?: string } | null;
   throw new LocalCollectorError(value?.error ?? `http_${response.status}`, value?.message
-    ?? (response.status === 404 ? "当前采集器还不支持，请重启应用。" : "语音暂时取不到，请稍后再试。"));
+    ?? (response.status === 404 ? "当前采集器还不支持，请重启应用。" : "消息资源暂时取不到，请稍后再试。"));
+}
+
+// 桌面图片策略允许 data:，不允许本地采集器地址。解码后的图片仅由当前消息组件持有。
+export async function loadChatImage(target: VoiceTarget, message: ChatMessage, original: boolean, signal: AbortSignal): Promise<string> {
+  const response = await post(target, "/v1/chat/image", message, signal, original);
+  const blob = await response.blob();
+  signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as string);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
 }
 
 // 同一条语音只取一次：再点直接从头放

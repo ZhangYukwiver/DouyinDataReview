@@ -39,6 +39,7 @@ import {
 
 import {
   countChatMessages,
+  groupSenderName,
   type ChatConversationKind,
   type ChatConversationSummary,
   type ChatMessage,
@@ -46,8 +47,9 @@ import {
 } from "../../domain/chatRecords";
 import { buildChatMemorial, scrubMemorial } from "../../domain/chatMemorial";
 import { buildSparks, mergeOfficialSparks, shiftDay, SPARK_LIT_DAYS, sparkDayKey, type OfficialStreak, type Spark, type SparkDay } from "../../domain/chatSparks";
-import { loadChatStreaks, loadLiveMessages } from "../../services/chatLive";
-import { loadVoiceAudio, markVoiceHeard, transcribeVoice, voiceHeard, voicePlayer, type VoiceTarget } from "../../services/chatVoice";
+import { loadChatStreaks, loadLiveMessages, useGroupProfiles } from "../../services/chatLive";
+import { loadChatImage, loadVoiceAudio, markVoiceHeard, transcribeVoice, voiceHeard, voicePlayer, type VoiceTarget } from "../../services/chatVoice";
+import { CommentImagePreview } from "./CommentImagePreview";
 import { CHAT_SEND_UNCONFIRMED, sendChatMessage, type ChatSendConnection, type ChatSendOutcome } from "../../services/chatSend";
 import { MAX_SPARK_BATCH, sparkRenewJob, type SparkPayload, type SparkRenewRun, type SparkSendState, type SparkSendUpdate } from "../../services/sparkRenew";
 import { closeExplore, readExplore, type ExploreComment, type ExploreVideo } from "../../services/explorer";
@@ -264,8 +266,7 @@ export function ChatWorkspace({
   const now = useMinuteClock();
   const friendRows = useMemo(() => rows.filter((row) => row.kind !== "group"), [rows]);
   // 抖音自己的火花（好友和群都有）从采集器里开着的聊天页现读，每 5 分钟和打开看板时刷新一次
-  const receivingNow = isChatReceiving(status);
-  const liveReady = Boolean(sendConnection && connected && receivingNow && status?.chat.state === "observing" && !status.chat.progress);
+  const liveReady = Boolean(sendConnection && connected && status?.chat.state === "observing" && (status.chat.directoryReady ?? !status.chat.progress));
   const [official, setOfficial] = useState<OfficialStreak[] | null>(null);
   useEffect(() => {
     if (!liveReady || !sendConnection) { setOfficial(null); return; }
@@ -475,7 +476,7 @@ export function ChatWorkspace({
               videos={shareVideos}
             />
           ) : <ChatDetailPane
-            key={selectedForDetail?.id ?? "none"}
+            key={`${selectedAccountId}:${selectedForDetail?.id ?? "none"}`}
             onOpenStudio={onOpenStudio}
             mobile={mobile}
             onBack={() => setMobileDetail(false)}
@@ -975,7 +976,8 @@ function useGroupMessages(connection: ChatSendConnection | null, conversationId:
     const timer = setInterval(() => void load(false), 20_000);
     return () => clearInterval(timer);
   }, [connection?.baseUrl, connection?.token, conversationId]);
-  return { ...state, keepFromBottom, loadOlder: (fromBottom: number | null) => void load(true, fromBottom), refresh: () => void load(false) };
+  const messages = useGroupProfiles(connection, conversationId, state.messages);
+  return { ...state, messages, keepFromBottom, loadOlder: (fromBottom: number | null) => void load(true, fromBottom), refresh: () => void load(false) };
 }
 
 function GroupHistoryHeader({ error, hasMore, loading, onLoad }: { error: string | null; hasMore: boolean; loading: boolean; onLoad: () => void }) {
@@ -1873,11 +1875,14 @@ const ChatMessageBubble = memo(function ChatMessageBubble({
     );
   }
   const own = !privacy && isOwnMessage(message, selfId);
-  const sender = privacy ? "好友" : cleanText(message.senderName) ?? (own ? "我" : "对方");
+  const sender = privacy ? "好友" : cleanText(message.senderName) ?? (own ? "我" : group ? groupSenderName(message) : "对方");
+  const memberColor = group && !privacy && message.senderId ? avatarPalette[hashString(message.senderId) % avatarPalette.length] : null;
   const avatar = own
     // 消息自带的头像是每次读取时抖音新给的；账号列表里存的那个签名地址会过期
     ? <ChatAvatar accent={color.cyan} avatarUrl={message.senderAvatarUrl ?? selfAvatarUrl} initials="我" kind="friend" privacy={privacy} size={36} />
-    : <ChatAvatar avatarUrl={message.senderAvatarUrl ?? avatarUrl} accent={accent} initials={initialsFor(sender, "friend")} kind="friend" privacy={privacy} size={36} />;
+    : <ChatAvatar avatarUrl={message.senderAvatarUrl ?? (group ? null : avatarUrl)} accent={memberColor ?? accent}
+        initials={group && !message.senderName && message.senderNumber ? String(message.senderNumber) : initialsFor(sender, "friend")}
+        kind="friend" privacy={privacy} size={36} />;
   return (
     <View style={box} testID="chat-message">
       {time ? <ImText style={styles.imTime}>{time}</ImText> : null}
@@ -1934,6 +1939,7 @@ export function MessageContent({ message, onOpenRecord, own = false, voice = nul
   }
   const onceView = message.type === "text" ? null : /^\[(仅看一次(?:图片|视频|消息))\]$/u.exec(message.text ?? "")?.[1];
   if (onceView) return <ImTip own={own}>{onceView}，请在抖音里查看</ImTip>;
+  if (imWeb && message.type === "image" && (message.mediaUrl || voice)) return <ChatPhoto key={message.id} message={message} target={voice} />;
   if (message.type === "image" && message.mediaUrl) return <ChatImage uri={message.mediaUrl} />;
   if (message.type === "share" && message.share) {
     const share = message.share;
@@ -1981,6 +1987,65 @@ export function MessageContent({ message, onOpenRecord, own = false, voice = nul
   if (message.type === "image") return <ImTip own={own}>[图片]</ImTip>;
   if (message.type === "unknown" && !message.text) return <ImTip own={own}>该消息类型暂不能展示</ImTip>;
   return <ImBubble own={own}><ImText style={[styles.imBody, own && styles.imBodyOwn, imSelectable]}>{renderEmojiText(message.text ?? chatPreview(message), 18)}</ImText></ImBubble>;
+}
+
+function ChatPhoto({ message, target }: { message: ChatMessage; target: VoiceTarget | null }) {
+  const button = useRef<HTMLButtonElement>(null);
+  const [visible, setVisible] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const [fallback, setFallback] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [thumbnail, setThumbnail] = useState<string | null>(null);
+  const [preview, setPreview] = useState(false);
+  const [original, setOriginal] = useState<string | null>(null);
+  const [size, setSize] = useState({ width: 160, height: 120 });
+  const { id, conversationId, mediaUrl } = message;
+  const useCollector = target && (fallback || !mediaUrl || mediaUrl.includes("~tplv-x-get:"));
+  const src = useCollector ? thumbnail : mediaUrl;
+  const inView = visible || preview;
+
+  // 群聊翻过的页都会留在列表里，只为靠近视口的消息请求图片。
+  useEffect(() => {
+    if (!button.current || typeof IntersectionObserver === "undefined") { setVisible(true); return; }
+    const observer = new IntersectionObserver(([entry]) => setVisible(Boolean(entry?.isIntersecting)), { rootMargin: "400px" });
+    observer.observe(button.current);
+    return () => observer.disconnect();
+  }, []);
+  useEffect(() => {
+    if (!target || !useCollector || !inView || failed) return;
+    const stop = new AbortController();
+    loadChatImage(target, message, false, stop.signal).then(url => {
+      if (!stop.signal.aborted) setThumbnail(url);
+    }).catch(() => { if (!stop.signal.aborted) setFailed(true); });
+    return () => { stop.abort(); setThumbnail(null); };
+  }, [target, useCollector, inView, id, conversationId, failed, retry]);
+  useEffect(() => {
+    if (!preview || !target || !useCollector) return;
+    const stop = new AbortController();
+    loadChatImage(target, message, true, stop.signal).then(url => {
+      if (!stop.signal.aborted) setOriginal(url);
+    }).catch(() => { /* 原图暂不可用时继续显示已加载的大图。 */ });
+    return () => { stop.abort(); setOriginal(null); };
+  }, [preview, target, useCollector, id, conversationId]);
+
+  return <>
+    <button type="button" ref={button} aria-label={failed ? "重新加载聊天图片" : "放大聊天图片"} aria-haspopup="dialog"
+      style={{ ...size, maxWidth: "100%", borderRadius: 10, overflow: "hidden", background: "rgba(128,128,128,.12)",
+        color: color.textMuted, fontSize: 12, border: 0, padding: 0, cursor: failed ? "pointer" : src ? "zoom-in" : "wait" }}
+      onClick={() => {
+        if (failed) { setFailed(false); setRetry(n => n + 1); }
+        else if (src) setPreview(true);
+      }}>
+      {failed ? "图片加载失败，点击重试" : src ? <img key={retry} src={src} alt="聊天图片" referrerPolicy="no-referrer" loading="lazy"
+        style={{ display: "block", width: "100%", height: "100%", objectFit: "contain" }}
+        onLoad={({ currentTarget: image }) => {
+          const ratio = image.naturalWidth / image.naturalHeight;
+          setSize(ratio < 1 ? { width: Math.max(54, 144 * ratio), height: 144 } : { width: 224, height: Math.max(54, 224 / ratio) });
+        }}
+        onError={() => { if (target && !useCollector) setFallback(true); else setFailed(true); }} /> : "图片加载中…"}
+    </button>
+    {preview && src ? <CommentImagePreview src={original ?? src} label="聊天图片" onClose={() => setPreview(false)} /> : null}
+  </>;
 }
 
 /** 抖音的图片消息：按原图比例，竖图高 144、横图宽 224，圆角 10；大表情最大 110 */

@@ -107,6 +107,112 @@ describe("native chat protocol",()=>{
       expect(fetch).not.toHaveBeenCalled();
     } finally {await api.close();}
   });
+  it("keeps group speakers separate while profiles load and scopes aliases to the current group", async () => {
+    const other = "0:2:other", avatar = "https://p3.douyinpic.com/speaker.jpg";
+    const profiles = Promise.withResolvers(), aliases = Promise.withResolvers();
+    const queried = [], batches = [];
+    const { api, fetch } = directApiFixture(async (url, options) => {
+      if (url.pathname.includes("get_message_by_init")) {
+        const groups = [gid, other].map((id, i) => m(1, [m(1, [...imConversation(id, 2),
+          m(6, [m(1, [n(1, "456"), s(4, i ? "乙群名片" : "甲群名片")])])])]));
+        return { buffer: imResponse(2043, [...groups, n(2, 0)]) };
+      }
+      if (url.pathname.includes("/user/profile/other/")) {
+        const uid = url.searchParams.get("user_id");
+        queried.push(uid);
+        await profiles.promise;
+        return { payload: { status_code: 0, user: { uid, nickname: "个人昵称", avatar_thumb: { url_list: [avatar] } } } };
+      }
+      if (url.pathname.endsWith("/mget_participants")) {
+        const body = protoChild(protoChild(decodeProto(options.data), 8), 654);
+        const id = protoText(body, 1);
+        batches.push([id, body.filter(([field]) => field === 4).map(([, item]) => String(item.value))]);
+        await aliases.promise;
+        return { buffer: imResponse(654, [m(1, [n(1, "789"), s(4, id === gid ? "甲群后页" : "乙群后页")]),
+          m(1, [n(1, "456"), s(4, "未请求的群名片")])]) };
+      }
+      if (url.pathname.includes("get_by_conversation")) {
+        const id = protoText(protoChild(protoChild(decodeProto(options.data), 8), 301), 1);
+        const rows = ["456", "789", "456"].map((sender, i) => m(1, imMessage(String(101 + i),
+          { conversationId: id, type: 2, sender, time: 1_791_700_000_000_000n + BigInt(i) * 1_000_000n })));
+        return { buffer: imResponse(301, [...rows, n(2, 12345), n(3, 1)]) };
+      }
+      return handler(url, options);
+    });
+    const chat = new DirectChatClient(api);
+    const read = conversationId => chat.messages({ conversationId, profilesOnly: true });
+    try {
+      await chat.initialize();
+      expect(queried).toEqual([]);
+      const first = await chat.messages({ conversationId: gid });
+      expect(first.messages.map(row => [row.senderId, row.senderName])).toEqual([
+        ["456", "甲群名片"], ["789", null], ["456", "甲群名片"],
+      ]);
+      expect(first.messages[0].senderNumber).toBe(first.messages[2].senderNumber);
+      expect(first.messages[0].senderNumber).not.toBe(first.messages[1].senderNumber);
+      expect((await chat.messages({ conversationId: other })).messages[0].senderName).toBe("乙群名片");
+      expect((await read(gid)).profilesPending).toBe(true);
+      profiles.resolve();
+      await vi.waitFor(async () => expect((await read(gid)).senderProfiles).toContainEqual(expect.objectContaining({
+        senderId: "789", senderName: "个人昵称", senderAvatarUrl: avatar,
+      })));
+      aliases.resolve();
+      await vi.waitFor(async () => expect((await read(other)).profilesPending).toBe(false));
+      const count = fetch.mock.calls.length;
+      expect((await read(gid)).senderProfiles.map(p => p.senderName).sort()).toEqual(["甲群名片", "甲群后页"].sort());
+      expect((await read(other)).senderProfiles.map(p => p.senderName).sort()).toEqual(["乙群名片", "乙群后页"].sort());
+      expect(fetch.mock.calls).toHaveLength(count);
+      expect(chat.messagePages.get(gid).cursor).toBe("12345");
+      expect(queried.sort()).toEqual(["456", "789"]);
+      expect(batches).toEqual([[gid, ["789"]], [other, ["789"]]]);
+    } finally { profiles.resolve(); aliases.resolve(); await api.close(); }
+  });
+  it("retains distinct speakers when neither profiles nor group cards are available", async () => {
+    const { api } = directApiFixture(url => {
+      if (url.pathname.includes("get_by_conversation")) return { buffer: imResponse(301, [
+        ...["456", "789"].map(sender => m(1, imMessage(sender, { conversationId: gid, type: 2, sender }))), n(3, 0)]) };
+      if (url.pathname.includes("mget_participants")) return { buffer: imResponse(654, [], 500) };
+      return { payload: { status_code: 500 } };
+    });
+    const chat = new DirectChatClient(api);
+    chat.conversations.set(gid, parseDirectConversation(imConversation(gid, 2, [s(7, "https://p3.douyinpic.com/group.jpg")])));
+    try {
+      const first = await chat.messages({ conversationId: gid });
+      await vi.waitFor(async () => expect((await chat.messages({ conversationId: gid, profilesOnly: true })).profilesPending).toBe(false));
+      const older = await chat.messages({ conversationId: gid, before: "100" });
+      expect(older.messages.map(row => row.senderNumber)).toEqual(first.messages.map(row => row.senderNumber));
+      expect(new Set(first.messages.map(row => row.senderNumber)).size).toBe(2);
+      expect(older.messages.every(row => !row.senderName && !row.senderAvatarUrl)).toBe(true);
+    } finally { await api.close(); }
+  });
+  it("uses independent 200-message pages only for group exports and keeps the reader cursor", async () => {
+    const requests = [];
+    const { api } = directApiFixture((url, options) => {
+      if (!url.pathname.includes("get_by_conversation")) return handler(url, options);
+      const body = protoChild(protoChild(decodeProto(options.data), 8), 301);
+      const id = protoText(body, 1), limit = Number(protoInteger(body, 6));
+      requests.push({ limit, cursor: protoInteger(body, 5) });
+      const rows = Array.from({ length: limit }, (_, index) => m(1, imMessage(String(10000 * requests.length + index),
+        { conversationId: id, type: id === gid ? 2 : 1, sender: "123" })));
+      return { buffer: imResponse(301, [...rows, n(2, 1000 - requests.length), n(3, 1)]) };
+    });
+    const chat = new DirectChatClient(api);
+    chat.conversations.set(gid, { id: gid, type: 2, shortId: "12345", aliases: new Map([["123", "我"]]) });
+    chat.conversations.set(cid, conversation());
+    try {
+      const reader = await chat.messages({ conversationId: gid });
+      const first = await chat.messages({ conversationId: gid, forExport: true });
+      const next = await chat.messages({ conversationId: gid, forExport: true, before: first.cursor });
+      expect(first.messages).toHaveLength(200);
+      expect(next.messages).toHaveLength(200);
+      expect(chat.messagePages.get(gid).cursor).toBe(reader.cursor);
+      await chat.messages({ conversationId: gid, older: true });
+      await chat.messages({ conversationId: cid, forExport: true });
+      expect(requests.map(row => row.limit)).toEqual([50, 200, 200, 50, 50]);
+      expect(requests[2].cursor).toBe(first.cursor);
+      expect(requests[3].cursor).toBe(reader.cursor);
+    } finally { await api.close(); }
+  });
   it("exposes every older batch even after the display cache reaches 1000 messages",async()=>{
     let page=0;
     const {api}=directApiFixture((url,options)=>{
@@ -319,7 +425,7 @@ describe("production HTTP chat entry",()=>{
     collector.ensureDirectApi=vi.fn(async()=>({chatClient:client,session:{uid:"123"}}));
     try {
       expect(collector.startChatObservation()).toBe(true);
-      await vi.waitFor(()=>expect(collector.status.chat.progress).toMatchObject({current:3,total:3}));
+      await vi.waitFor(()=>expect(collector.status.chat.progress).toMatchObject({current:2,total:3}));
       expect(store.save).toHaveBeenCalledTimes(1);
       await collector.stopChatObservation();
       expect(store.save).toHaveBeenCalledTimes(2);
@@ -350,7 +456,7 @@ describe("production HTTP chat entry",()=>{
     collector.ensureDirectApi=vi.fn(async()=>({chatClient:client,session:{uid:"123"}}));
     try {
       expect(collector.startChatObservation()).toBe(true);
-      await vi.waitFor(()=>expect(collector.status.chat.progress).toMatchObject({current:3,total:3}));
+      await vi.waitFor(()=>expect(collector.status.chat.progress).toMatchObject({current:2,total:3}));
       await collector.stopChatObservation();
       expect(store.save).toHaveBeenCalledTimes(2);
       expect(collector.status.chat.message).toContain("没能存上");

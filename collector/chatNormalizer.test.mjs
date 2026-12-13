@@ -540,6 +540,7 @@ describe("normalizeImapiResponse", () => {
         conv_id: "group-1",
         conversation_type: 2,
         server_id: "group-message-1",
+        conversation: { id: "group-1", type: 2, avatar_url: "https://p3.douyinpic.com/group-avatar.jpg" },
         sender_uid: "user-1",
         type_code: 7,
         content_json: { text: "群聊正文" },
@@ -553,6 +554,7 @@ describe("normalizeImapiResponse", () => {
       avatarUrl: "https://p3.douyinpic.com/group-avatar.jpg",
     }]);
     expect(result.chatMessages[0]).toMatchObject({ conversationType: "group" });
+    expect(result.chatMessages[0].senderAvatarUrl).toBeUndefined();
   });
 });
 

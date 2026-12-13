@@ -43,6 +43,8 @@ export interface ChatMessage {
   conversationType?: ChatConversationKind;
   conversationName: string | null;
   senderId: string | null;
+  /** 群内临时序号，在本次接收期间按发言人区分还没有资料的成员。 */
+  senderNumber?: number;
   senderName: string | null;
   /** 联系人资料中的头像地址；可选，旧消息快照不会有该字段。 */
   senderAvatarUrl?: string | null;
@@ -59,6 +61,10 @@ export interface ChatMessage {
   comment?: ChatComment | null;
   /** 通话或语音的时长（秒）；接口未提供时保持 null，不从相邻消息时间推断。 */
   callDurationSeconds: number | null;
+}
+
+export function groupSenderName(message: Pick<ChatMessage, "senderName" | "senderNumber" | "senderId">) {
+  return message.senderName?.trim() || (message.senderNumber ? `群成员 #${message.senderNumber}` : message.senderId ? "群成员" : "未知成员");
 }
 
 export interface ChatConversationSummary {

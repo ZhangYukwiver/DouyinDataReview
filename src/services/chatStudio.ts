@@ -244,7 +244,10 @@ function fromCollector(data: Fields, fallbackTime: string): StudioConversation {
     const member = members.get(senderId);
     members.set(senderId, { id: senderId, name: name || member?.name || (m.senderId ? `成员 ${senderId}` : "未知发言人"),
       avatar: string(m.senderAvatarUrl) || member?.avatar || "", tag: "" });
-    const input = { ...m, senderId, timestamp: m.sentAt, share: m.type === "share" ? importedShare(m) : m.share };
+    // 采集器允许文字消息的正文为 null。保留这一行，演绎草稿仍按原规则校验。
+    const input = { ...m, senderId, timestamp: m.sentAt,
+      text: m.type === "text" && m.text === null ? "[文字内容未提供]" : m.text,
+      share: m.type === "share" ? importedShare(m) : m.share };
     if (m.type === "video") {
       const oldPoster = chatCoverUrl(null, importedImage, m.mediaUrl);
       const posterUrl = chatCoverUrl(m.posterUrl, importedImage, oldPoster);

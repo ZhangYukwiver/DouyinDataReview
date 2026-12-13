@@ -1,7 +1,7 @@
 import { conversationHtml, studioConversationHtml, type ConversationHtmlOptions } from "./conversationHtml";
 import { buildDataExport } from "./exportData";
 import type { CollectorSnapshot } from "./localCollector";
-import type { ChatConversationSummary, ChatMessage } from "../domain/chatRecords";
+import { groupSenderName, type ChatConversationSummary, type ChatMessage } from "../domain/chatRecords";
 
 export { conversationHtml, studioConversationHtml };
 export type ConversationExportFormat = "json" | "txt" | "html";
@@ -42,7 +42,7 @@ export function conversationText(data: ReturnType<typeof buildConversationExport
   const lines = [data.chatConversations[0]?.name ?? (group ? "群聊" : "好友聊天"), ...data.warnings, ""];
   for (const message of data.chatMessages) {
     const own = selfId && message.senderId === selfId;
-    const sender = own ? "我" : message.senderName || (group ? "群成员" : "对方");
+    const sender = own ? "我" : group ? groupSenderName(message) : message.senderName || "对方";
     lines.push(`[${localStamp(message.sentAt)}] ${sender}`);
     lines.push(message.text || `[${message.type}]`);
     if (message.share?.title) lines.push(message.share.title);
@@ -89,7 +89,7 @@ export function groupSenders(messages: readonly ChatMessage[], selfId: string | 
   const senders = new Map<string, { id: string; name: string; count: number }>();
   for (const message of messages) {
     const id = message.senderId ?? "";
-    const name = selfId && id === selfId ? "我" : message.senderName || (id ? "群成员" : "未知成员");
+    const name = selfId && id === selfId ? "我" : groupSenderName(message);
     const sender = senders.get(id);
     senders.set(id, { id, name: sender && !message.senderName ? sender.name : name, count: (sender?.count ?? 0) + 1 });
   }
