@@ -2062,6 +2062,8 @@ export async function startCollectorServer({
       // 页面一直在长轮询状态，不掐断的话 close 会一直等下去，退出应用就卡住
       server.closeAllConnections();
       await closed;
+      // 状态订阅异步写入最后同步时间，退出前等已排队的账号更新落盘。
+      await accounts.queue;
     }
   };
 
