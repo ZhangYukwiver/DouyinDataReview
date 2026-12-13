@@ -173,19 +173,22 @@ function deriveNightExploration(
   timezone: string,
 ): SurpriseInsight {
   const formatter = hourFormatter(timezone);
-  const dated = records.watch_history
-    .map((record) => ({ record, date: usableDate(record) }))
-    .filter((item): item is { record: PersonalVideoRecord; date: Date } => item.date !== null);
-  const night = explorationSlice(dated.filter((item) => isNight(item.date, formatter)).map((item) => item.record));
-  const day = explorationSlice(dated.filter((item) => !isNight(item.date, formatter)).map((item) => item.record));
-  const nightChat = chats.filter((message) => {
+  const nightRows: PersonalVideoRecord[] = [];
+  const dayRows: PersonalVideoRecord[] = [];
+  for (const record of records.watch_history) {
+    const date = usableDate(record);
+    if (date) (isNight(date, formatter) ? nightRows : dayRows).push(record);
+  }
+  const night = explorationSlice(nightRows);
+  const day = explorationSlice(dayRows);
+  let nightChat = 0;
+  let dayChat = 0;
+  for (const message of chats) {
     const date = finiteDate(message.sentAt);
-    return date ? isNight(date, formatter) : false;
-  }).length;
-  const dayChat = chats.filter((message) => {
-    const date = finiteDate(message.sentAt);
-    return date ? !isNight(date, formatter) : false;
-  }).length;
+    if (!date) continue;
+    if (isNight(date, formatter)) nightChat += 1;
+    else dayChat += 1;
+  }
   const nightRate = night.records.length ? (night.topics.size + night.creators.size) / night.records.length : null;
   const dayRate = day.records.length ? (day.topics.size + day.creators.size) / day.records.length : null;
   const evidence = {

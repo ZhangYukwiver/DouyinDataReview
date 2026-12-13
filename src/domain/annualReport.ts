@@ -137,16 +137,13 @@ export interface AnnualYearBucket {
   uniqueByType: Record<PersonalRecordType, AnnualIndexedRecord[]>;
 }
 
-export interface AnnualIndex {
+export interface SnapshotIndex {
   timezone: typeof ANNUAL_TIME_ZONE;
   entries: AnnualIndexedRecord[];
   /** Alias retained for consumers that call these rows records. */
   records: AnnualIndexedRecord[];
   uniqueEntries: AnnualIndexedRecord[];
   byType: Record<PersonalRecordType, AnnualIndexedRecord[]>;
-  uniqueByType: Record<PersonalRecordType, AnnualIndexedRecord[]>;
-  /** Precomputed year buckets keep year switching off the original record arrays. */
-  yearBuckets: Readonly<Record<number, AnnualYearBucket>>;
   snapshotSets: Record<PersonalRecordType, AnnualSnapshotSet>;
   coverage: DataCoverage;
   availableYears: number[];
@@ -154,6 +151,12 @@ export interface AnnualIndex {
   defaultYear: number | null;
   now: string;
   options: Readonly<AnnualIndexOptions>;
+}
+
+export interface AnnualIndex extends SnapshotIndex {
+  uniqueByType: Record<PersonalRecordType, AnnualIndexedRecord[]>;
+  /** Precomputed year buckets keep year switching off the original record arrays. */
+  yearBuckets: Readonly<Record<number, AnnualYearBucket>>;
 }
 
 export interface AnnualCardManifest {
@@ -641,13 +644,6 @@ function safeTypeRecords(records: PersonalRecordCollection | null | undefined, t
   return Array.isArray(value) ? value.filter((item): item is PersonalVideoRecord => isRecord(item)) : [];
 }
 
-function dedupeKey(entry: AnnualIndexedRecord): string {
-  if (entry.videoId) return `video:${entry.videoId}`;
-  const url = canonicalUrl(valueOf(entry.record, ["url", "shareUrl", "share_url", "videoUrl", "video_url"]));
-  if (url) return `url:${url}`;
-  return entry.comparisonKey;
-}
-
 // 带参数的 localeCompare 每比一次都要现建一个 Collator，排序上万条时很慢；结果和它一样
 const TEXT_COLLATOR = new Intl.Collator("zh-Hans", { sensitivity: "base", numeric: true });
 
@@ -678,7 +674,7 @@ function latestFirst(left: AnnualIndexedRecord, right: AnnualIndexedRecord): num
 function uniqueEntries(entries: readonly AnnualIndexedRecord[], alreadySorted = false): AnnualIndexedRecord[] {
   const map = new Map<string, AnnualIndexedRecord>();
   for (const entry of entries) {
-    const key = dedupeKey(entry);
+    const key = entry.comparisonKey;
     const previous = map.get(key);
     if (!previous) {
       map.set(key, entry);
@@ -699,7 +695,7 @@ function uniqueEntries(entries: readonly AnnualIndexedRecord[], alreadySorted = 
 
 function uniqueCount(entries: readonly AnnualIndexedRecord[]): number {
   const keys = new Set<string>();
-  for (const entry of entries) keys.add(dedupeKey(entry));
+  for (const entry of entries) keys.add(entry.comparisonKey);
   return keys.size;
 }
 
@@ -748,7 +744,7 @@ function mergeIndexedEntries(
     record: mergedRecord,
     occurredAt: toIso(timestamp, right.occurredAt ?? left.occurredAt),
     timestamp,
-    zoned: timestamp === null ? (left.zoned ?? right.zoned) : formatShanghai(timestamp),
+    zoned: right.zoned ?? left.zoned,
     occurredAtSource: ACCEPTED_SOURCES.has(right.occurredAtSource)
       ? right.occurredAtSource
       : left.occurredAtSource,
@@ -765,16 +761,17 @@ function buildCoverage(
   const sourceEntries = year === null ? entries : entries.filter((entry) => entry.zoned?.year === year);
   const reliable = scoped.filter((entry) => entry.timestamp !== null && ACCEPTED_SOURCES.has(entry.occurredAtSource));
   const uniqueVideoCount = uniqueCount(sourceEntries);
-  const reliableUniqueVideoCount = uniqueCount(reliable);
+  const reliableUniqueVideoCount = reliable.length === sourceEntries.length ? uniqueVideoCount : uniqueCount(reliable);
   const byType = {} as Record<PersonalRecordType, AnnualTypeCoverage>;
   for (const type of TYPE_ORDER) {
     const typeEntries = sourceEntries.filter((entry) => entry.type === type);
     const typeReliable = reliable.filter((entry) => entry.type === type);
+    const typeUniqueCount = uniqueCount(typeEntries);
     byType[type] = {
       recordCount: typeEntries.length,
-      uniqueVideoCount: uniqueCount(typeEntries),
+      uniqueVideoCount: typeUniqueCount,
       reliableRecordCount: typeReliable.length,
-      reliableUniqueVideoCount: uniqueCount(typeReliable),
+      reliableUniqueVideoCount: typeReliable.length === typeEntries.length ? typeUniqueCount : uniqueCount(typeReliable),
       undatedRecordCount: typeEntries.filter((entry) => entry.timestamp === null).length,
       unknownSourceRecordCount: typeEntries.filter((entry) => entry.timestamp !== null && !ACCEPTED_SOURCES.has(entry.occurredAtSource)).length,
       invalidDateRecordCount: typeEntries.filter((entry) => entry.timestamp === null && valueOf(entry.record, ["occurredAt"]) !== undefined && valueOf(entry.record, ["occurredAt"]) !== null).length,
@@ -846,7 +843,7 @@ function chooseDefaultYear(years: readonly number[], nowTimestamp: number): numb
 }
 
 function normalizedRecordIdentity(entry: AnnualIndexedRecord): string {
-  return dedupeKey(entry);
+  return entry.comparisonKey;
 }
 
 function normalizeTopics(record: PersonalVideoRecord): string[] {
@@ -1076,24 +1073,22 @@ function peakDayForEntries(entries: readonly AnnualIndexedRecord[], year?: numbe
   };
 }
 
-function buildOverview(index: AnnualIndex, year: number): { data: AnnualOverviewData; status: AnnualCardStatus; reason: string | null } {
+function buildOverview(index: AnnualIndex, year: number, coverage: DataCoverage): { data: AnnualOverviewData; status: AnnualCardStatus; reason: string | null } {
   const entries = bucketFor(index, year).reliableEntries;
-  const byType = Object.fromEntries(TYPE_ORDER.map((type) => [type, entries.filter((entry) => entry.type === type)])) as Record<PersonalRecordType, AnnualIndexedRecord[]>;
-  const uniqueCounts = Object.fromEntries(TYPE_ORDER.map((type) => [type, uniqueCount(byType[type])])) as Record<PersonalRecordType, number>;
+  const { watch_history, liked_videos, favorite_videos } = coverage.byType;
   const calendar = calendarForYear(entries, year);
   const activeDays = calendar.filter((day) => day.count > 0).length;
   const watchActiveDays = calendar.filter((day) => day.byType.watch > 0).length;
   const peakDay = peakDayForEntries(entries, year);
-  const coverage = buildCoverage(bucketFor(index, year).entries, index.availableYears, index.options, year);
   const data: AnnualOverviewData = {
     counts: {
-      watch: uniqueCounts.watch_history,
-      liked: uniqueCounts.liked_videos,
-      favorite: uniqueCounts.favorite_videos,
-      total: new Set(entries.map(normalizedRecordIdentity)).size,
-      watchEvents: byType.watch_history.length,
-      likedEvents: byType.liked_videos.length,
-      favoriteEvents: byType.favorite_videos.length,
+      watch: watch_history.reliableUniqueVideoCount,
+      liked: liked_videos.reliableUniqueVideoCount,
+      favorite: favorite_videos.reliableUniqueVideoCount,
+      total: coverage.reliableUniqueVideoCount,
+      watchEvents: watch_history.reliableRecordCount,
+      likedEvents: liked_videos.reliableRecordCount,
+      favoriteEvents: favorite_videos.reliableRecordCount,
     },
     activeDays,
     watchActiveDays,
@@ -1108,16 +1103,15 @@ function buildOverview(index: AnnualIndex, year: number): { data: AnnualOverview
   };
 }
 
-function buildSampleOverview(index: AnnualIndex): { data: AnnualOverviewData; status: AnnualCardStatus; reason: string | null } {
-  const reliable = index.entries.filter(isReliableAnnualEntry);
-  const years = [...new Set(reliable.map((entry) => entry.zoned!.year))];
+function buildSampleOverview(index: SnapshotIndex, reliable: AnnualIndexedRecord[]): { data: AnnualOverviewData; status: AnnualCardStatus; reason: string | null } {
+  const years = index.availableYears;
   const calendar = years.length === 1 ? calendarForYear(reliable, years[0]!) : [];
   return {
     data: {
       counts: {
-        watch: index.uniqueByType.watch_history.length,
-        liked: index.uniqueByType.liked_videos.length,
-        favorite: index.uniqueByType.favorite_videos.length,
+        watch: index.coverage.byType.watch_history.uniqueVideoCount,
+        liked: index.coverage.byType.liked_videos.uniqueVideoCount,
+        favorite: index.coverage.byType.favorite_videos.uniqueVideoCount,
         total: index.uniqueEntries.length,
         watchEvents: index.byType.watch_history.length,
         likedEvents: index.byType.liked_videos.length,
@@ -1160,7 +1154,6 @@ function buildRhythmFromEntries(
   const weekdayRanked = [...weekdayCounts.entries()].sort((left, right) => right[1] - left[1] || left[0] - right[0]);
   const hourRanked = [...hourCounts.entries()].sort((left, right) => right[1] - left[1] || left[0] - right[0]);
   const activeDays = new Set(entries.map((entry) => entry.zoned!.date)).size;
-  const sorted = [...entries].sort(compareEntries);
   const sufficient = entries.length >= 20 && activeDays >= 14;
   const personality = sufficient && weekdayRanked[0] && hourRanked[0]
     ? `你最常在${weekdayLabel(weekdayRanked[0][0])}${hourLabel(hourRanked[0][0])}打开抖音`
@@ -1169,8 +1162,8 @@ function buildRhythmFromEntries(
     heatmap,
     mostActiveWeekday: weekdayRanked[0] ? { weekday: weekdayRanked[0][0], count: weekdayRanked[0][1] } : null,
     mostActiveHour: hourRanked[0] ? { hour: hourRanked[0][0], count: hourRanked[0][1] } : null,
-    earliest: sorted[0] ? contentRef(sorted[0]) : null,
-    latest: sorted.length ? contentRef(sorted[sorted.length - 1]!) : null,
+    earliest: entries[0] ? contentRef(entries[0]) : null,
+    latest: entries.length ? contentRef(entries[entries.length - 1]!) : null,
     personality,
     threshold: { minimumRecords: 20, minimumActiveDays: 14 },
     watchRecordCount: entries.length,
@@ -1339,7 +1332,7 @@ function buildInterests(index: AnnualIndex, year: number): { data: AnnualInteres
   );
 }
 
-function buildKept(index: AnnualIndex): { data: AnnualKeptData; status: AnnualCardStatus; reason: string | null } {
+function buildKept(index: SnapshotIndex): { data: AnnualKeptData; status: AnnualCardStatus; reason: string | null } {
   const sets = index.snapshotSets;
   const watch = new Set(sets.watch_history.videoIds);
   const liked = new Set(sets.liked_videos.videoIds);
@@ -1371,22 +1364,26 @@ function buildHighlightsFromEntries(
   peakDay: AnnualPeakDay | null,
   missingReason: string,
 ): { data: AnnualHighlightsData; status: AnnualCardStatus; reason: string | null } {
-  const sorted = [...timeEntries].sort(compareEntries);
-  const byPeak = peakDay?.records[0] ?? null;
-  const withDuration = contentEntries.filter((entry) => durationOf(entry.record) !== null).sort((left, right) => {
-    const delta = (durationOf(right.record) ?? 0) - (durationOf(left.record) ?? 0);
-    return delta || compareEntries(left, right);
-  });
-  const withScore = contentEntries.filter((entry) => interactionScore(entry.record) !== null).sort((left, right) => {
-    const delta = (interactionScore(right.record) ?? 0) - (interactionScore(left.record) ?? 0);
-    return delta || compareEntries(left, right);
-  });
+  // 时间序列已排序。去重合并可能改变作品时间，最高分并列时仍按原有时间顺序选第一条。
+  function bestBy(metric: (record: PersonalVideoRecord) => number | null) {
+    let winner: AnnualIndexedRecord | null = null;
+    let best = -Infinity;
+    for (const entry of contentEntries) {
+      const value = metric(entry.record);
+      if (value === null) continue;
+      if (value > best || (value === best && winner && compareEntries(entry, winner) < 0)) {
+        winner = entry;
+        best = value;
+      }
+    }
+    return winner ? contentRef(winner) : null;
+  }
   const data: AnnualHighlightsData = {
-    first: sorted[0] ? contentRef(sorted[0]) : null,
-    last: sorted.length ? contentRef(sorted[sorted.length - 1]!) : null,
-    peakDay: byPeak,
-    longest: withDuration[0] ? contentRef(withDuration[0]) : null,
-    mostEngaged: withScore[0] ? contentRef(withScore[0]) : null,
+    first: timeEntries[0] ? contentRef(timeEntries[0]) : null,
+    last: timeEntries.length ? contentRef(timeEntries[timeEntries.length - 1]!) : null,
+    peakDay: peakDay?.records[0] ?? null,
+    longest: bestBy(durationOf),
+    mostEngaged: bestBy(interactionScore),
   };
   return { data, ...cardStatus(Object.values(data).some(Boolean), missingReason) };
 }
@@ -1484,11 +1481,23 @@ function sampleNoticesForCard(
   return [...new Set(notices)];
 }
 
-export function buildAnnualIndex(
+export function buildSnapshotIndex(
   records: PersonalRecordCollection | null | undefined,
   options: AnnualIndexOptions = {},
-): AnnualIndex {
+): SnapshotIndex {
   const entries: AnnualIndexedRecord[] = [];
+  // 同一小时的连续观看共用一次上海时区转换。早期历史时区可能有非整点偏移。
+  const hours = new Map<number, AnnualZonedDate>();
+  function zonedHour(timestamp: number) {
+    if (timestamp < 0) return formatShanghai(timestamp);
+    const hour = Math.floor(timestamp / 3_600_000);
+    let zoned = hours.get(hour);
+    if (!zoned) {
+      zoned = formatShanghai(timestamp);
+      hours.set(hour, zoned);
+    }
+    return { ...zoned };
+  }
   const byType = {} as Record<PersonalRecordType, AnnualIndexedRecord[]>;
   for (const type of TYPE_ORDER) byType[type] = [];
   for (const type of TYPE_ORDER) {
@@ -1497,7 +1506,8 @@ export function buildAnnualIndex(
       const timestamp = parseTimestamp(valueOf(record, ["occurredAt", "occurred_at"]));
       const source = sourceFor(record, options);
       const extracted = extractVideoId(record, type);
-      const canonical = extracted.id ? `video:${extracted.id}` : canonicalUrl(valueOf(record, ["url", "shareUrl", "share_url", "videoUrl", "video_url"])) ? `url:${canonicalUrl(valueOf(record, ["url", "shareUrl", "share_url", "videoUrl", "video_url"]))}` : `record:${type}:${sourceIndex}:${cleanString(valueOf(record, ["id"])) ?? "unknown"}`;
+      const url = extracted.id ? null : canonicalUrl(valueOf(record, ["url", "shareUrl", "share_url", "videoUrl", "video_url"]));
+      const canonical = extracted.id ? `video:${extracted.id}` : url ? `url:${url}` : `record:${type}:${sourceIndex}:${cleanString(valueOf(record, ["id"])) ?? "unknown"}`;
       const entry: AnnualIndexedRecord = {
         type,
         record,
@@ -1507,7 +1517,7 @@ export function buildAnnualIndex(
         occurredAt: toIso(timestamp, valueOf(record, ["occurredAt", "occurred_at"])),
         occurredAtSource: source,
         timestamp,
-        zoned: timestamp === null ? null : formatShanghai(timestamp),
+        zoned: timestamp === null ? null : zonedHour(timestamp),
         sourceIndex,
       };
       entries.push(entry);
@@ -1515,8 +1525,6 @@ export function buildAnnualIndex(
     });
   }
   entries.sort(compareEntries);
-  const uniqueByType = {} as Record<PersonalRecordType, AnnualIndexedRecord[]>;
-  for (const type of TYPE_ORDER) uniqueByType[type] = uniqueEntries(byType[type]);
   const uniqueEntriesAll = uniqueEntries(entries, true);
   const reliable = entries.filter((entry) => entry.timestamp !== null && ACCEPTED_SOURCES.has(entry.occurredAtSource));
   const availableYears = [...new Set(reliable.map((entry) => entry.zoned!.year))].sort((a, b) => a - b);
@@ -1542,15 +1550,12 @@ export function buildAnnualIndex(
     warnings: [...new Set((options.warnings ?? []).filter((warning): warning is string => typeof warning === "string"))],
   };
   const coverage = buildCoverage(entries, availableYears, normalizedOptions, null);
-  const yearBuckets = makeYearBuckets(entries);
   return {
     timezone: ANNUAL_TIME_ZONE,
     entries,
     records: entries,
     uniqueEntries: uniqueEntriesAll,
     byType,
-    uniqueByType,
-    yearBuckets,
     snapshotSets,
     coverage,
     availableYears,
@@ -1559,6 +1564,16 @@ export function buildAnnualIndex(
     now: new Date(nowTimestamp).toISOString(),
     options: Object.freeze(normalizedOptions),
   };
+}
+
+export function buildAnnualIndex(
+  records: PersonalRecordCollection | null | undefined,
+  options: AnnualIndexOptions = {},
+): AnnualIndex {
+  const index = buildSnapshotIndex(records, options);
+  const uniqueByType = {} as Record<PersonalRecordType, AnnualIndexedRecord[]>;
+  for (const type of TYPE_ORDER) uniqueByType[type] = uniqueEntries(index.byType[type]);
+  return { ...index, uniqueByType, yearBuckets: makeYearBuckets(index.entries) };
 }
 
 export function getDefaultAnnualYear(index: AnnualIndex, now?: Date | string | number): number | null {
@@ -1576,7 +1591,7 @@ export function buildAnnualReport(index: AnnualIndex, year: number): AnnualRepor
   const isCurrentPartialYear = normalizedYear === currentShanghaiYear(nowTimestamp);
   const coverage = buildCoverage(bucketFor(index, normalizedYear).entries, index.availableYears, index.options, normalizedYear);
   const snapshotCoverage = index.coverage;
-  const overviewResult = buildOverview(index, normalizedYear);
+  const overviewResult = buildOverview(index, normalizedYear, coverage);
   const rhythmResult = buildRhythm(index, normalizedYear);
   const monthlyResult = buildMonthly(index, normalizedYear);
   const creatorsResult = buildCreators(index, normalizedYear);
@@ -1632,18 +1647,15 @@ export function buildPersonalSummary(
   records: PersonalRecordCollection | null | undefined,
   options: AnnualIndexOptions = {},
 ): PersonalSummaryReport {
-  const sampled: PersonalRecordCollection = {
-    watch_history: safeTypeRecords(records, "watch_history"),
-    liked_videos: safeTypeRecords(records, "liked_videos"),
-    favorite_videos: safeTypeRecords(records, "favorite_videos"),
-  };
-  const index = buildAnnualIndex(sampled, options);
+  return buildPersonalSummaryFromIndex(buildSnapshotIndex(records, options));
+}
+
+export function buildPersonalSummaryFromIndex(index: SnapshotIndex): PersonalSummaryReport {
   const reliableEntries = index.entries.filter(isReliableAnnualEntry);
-  const reliableYears = new Set(reliableEntries.map((entry) => entry.zoned!.year));
-  const spansYears = reliableYears.size > 1;
+  const spansYears = index.availableYears.length > 1;
   const reliablePreferenceEntries = reliableEntries.filter(isPreferenceEntry);
   const preferenceSpansYears = new Set(reliablePreferenceEntries.map((entry) => entry.zoned!.year)).size > 1;
-  const overviewResult = buildSampleOverview(index);
+  const overviewResult = buildSampleOverview(index, reliableEntries);
   const rhythmResult = buildRhythmFromEntries(
     reliableEntries.filter((entry) => entry.type === "watch_history"),
     "当前观看样本不足以判断稳定的观看作息",

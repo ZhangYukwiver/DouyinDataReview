@@ -39,6 +39,18 @@ function chapter(report: ReturnType<typeof buildLivingReport>, id: LivingChapter
 }
 
 describe("living report domain", () => {
+  it("counts each topic once per unique work even when its title, tags and lists overlap", () => {
+    const repeated = record("watch", daysAgo(2), { videoId: "one", title: "#旅行 #旅行", topics: ["旅行", "#旅行"] });
+    const report = buildLivingReport(recordsOf({
+      watch_history: [repeated, record("two", daysAgo(1), { videoId: "two", topics: ["旅行"] })],
+      liked_videos: [{ ...repeated, id: "liked" }],
+    }), { now: NOW });
+    expect(report.currentWindow).toMatchObject({ recordCount: 3, uniqueVideoCount: 2, activeDays: 2 });
+    const signal = chapter(report, "current").signals[0]!;
+    expect(signal).toMatchObject({ label: "#旅行", count: 2, share: 1 });
+    expect(signal.evidence.map(item => item.videoId)).toEqual(["one", "two"]);
+  });
+
   it("compares rolling windows and emits evidence-backed signals", () => {
     const current = Array.from({ length: 22 }, (_, index) => record(`current-${index}`, daysAgo(index % 8), {
       videoId: `current-${index}`,

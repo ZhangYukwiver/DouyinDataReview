@@ -185,8 +185,11 @@ export function HomePage(props: HomePageProps) {
   const stacked = inner < 980;
   const now = new Date();
   const today = now.toDateString();
-  const watchedToday = records.watch_history.filter((record) => day(record.occurredAt) === today).length;
-  const chattedToday = new Set(props.chatMessages.filter((message) => day(message.sentAt) === today && message.conversationType !== "group").map((message) => message.conversationId)).size;
+  const watchedToday = useMemo(() => records.watch_history.filter(record => day(record.occurredAt) === today).length,
+    [records.watch_history, today]);
+  const chattedToday = useMemo(() => new Set(props.chatMessages
+    .filter(message => message.conversationType !== "group" && day(message.sentAt) === today)
+    .map(message => message.conversationId)).size, [props.chatMessages, today]);
   const achievements = useAchievements();
 
   const sparks = useMemo(() => {
@@ -214,11 +217,19 @@ export function HomePage(props: HomePageProps) {
   const tiles = Math.max(2, Math.floor((inner + tileGap) / (176 + tileGap)));
   const tileWidth = Math.floor(((inner - tileGap * (tiles - 1)) / tiles) * 10) / 10;
   // 接着看：看到一半的（5%–90%），够铺满一行才只用它们，不够就用最近看的，避免右侧留空位
-  const { list: continueList, halfwayOnly } = useMemo(() => {
-    const videos = records.watch_history.filter((record) => record.mediaType !== "live");
-    const halfway = videos.filter((record) => { const percent = progressPercentOf(record); return percent != null && percent >= 5 && percent <= 90; });
+  const { list: continueList, halfwayOnly, covers } = useMemo(() => {
+    const videos: PersonalVideoRecord[] = [];
+    const halfway: PersonalVideoRecord[] = [];
+    const limit = Math.max(8, tiles);
+    for (const record of records.watch_history) {
+      if (record.mediaType === "live") continue;
+      if (videos.length < Math.max(9, limit)) videos.push(record);
+      const percent = progressPercentOf(record);
+      if (percent != null && percent >= 5 && percent <= 90) halfway.push(record);
+      if (halfway.length >= limit && videos.length >= 9) break;
+    }
     const useHalfway = halfway.length >= tiles;
-    return { list: (useHalfway ? halfway : videos).slice(0, Math.max(8, tiles)), halfwayOnly: useHalfway };
+    return { list: (useHalfway ? halfway : videos).slice(0, limit), halfwayOnly: useHalfway, covers: videos.slice(0, 9) };
   }, [records.watch_history, tiles]);
 
   // 这周常看：近 7 天的博主，没有就用全年的
@@ -244,7 +255,6 @@ export function HomePage(props: HomePageProps) {
   const works = strip.data?.[1] as Record<string, any> | null | undefined;
   const profile: Record<string, any> = info?.user_profile ?? info?.douyin_user_verify_info ?? {};
   const workCount = profile.aweme_count ?? (works && (works.status_code ?? 0) === 0 ? works.total : null);
-  const covers = records.watch_history.filter((record) => record.mediaType !== "live").slice(0, 9);
 
   const yearCard = (
     <View style={[st.year, stacked ? { height: 280 } : { flex: 1, height: 300 }]} testID="home-year">

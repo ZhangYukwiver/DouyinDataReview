@@ -1,10 +1,10 @@
 import {
   ANNUAL_TIME_ZONE,
-  buildAnnualIndex,
+  buildSnapshotIndex,
   contentRef,
   isReliableAnnualEntry,
   type AnnualContentRef,
-  type AnnualIndex,
+  type SnapshotIndex,
   type AnnualIndexedRecord,
   type AnnualIndexOptions,
   type DataCoverage,
@@ -116,7 +116,13 @@ export function buildLivingReport(
   records: PersonalRecordCollection | null | undefined,
   options: LivingReportOptions = {},
 ): LivingReport {
-  const index = buildAnnualIndex(records, options);
+  return buildLivingReportFromIndex(buildSnapshotIndex(records, options), options);
+}
+
+export function buildLivingReportFromIndex(
+  index: SnapshotIndex,
+  options: Pick<LivingReportOptions, "sourceUpdatedAt" | "currentDays" | "fallbackDays"> = {},
+): LivingReport {
   const now = parseDate(index.now) ?? Date.now();
   const reliable = index.entries.filter(isReliableAnnualEntry);
   const requestedDays = positiveInteger(options.currentDays, DEFAULT_CURRENT_DAYS);
@@ -129,16 +135,17 @@ export function buildLivingReport(
     usedFallbackWindow = true;
   }
 
-  const currentWindow = describeWindow(windows.current, now, windows.days, "最近");
-  const comparisonWindow = describeWindow(windows.comparison, now - windows.days * DAY_MS, windows.days, "此前");
-  const freshness = classifyFreshness(options.sourceUpdatedAt, index.coverage.partial, now);
   const currentUnique = uniqueEntries(windows.current);
   const comparisonUnique = uniqueEntries(windows.comparison);
+  const currentWindow = describeWindow(windows.current, currentUnique.length, now, windows.days, "最近");
+  const comparisonWindow = describeWindow(windows.comparison, comparisonUnique.length, now - windows.days * DAY_MS, windows.days, "此前");
+  const freshness = classifyFreshness(options.sourceUpdatedAt, index.coverage.partial, now);
+  const currentTopics = rankGroups(currentUnique, topicsOf);
   const profile = buildProfile(index);
   const chapters = [
-    buildCurrentChapter(currentUnique, currentWindow),
+    buildCurrentChapter(currentUnique, currentWindow, currentTopics),
     buildRhythmChapter(windows.current, currentWindow),
-    buildShiftChapter(currentUnique, comparisonUnique, currentWindow, comparisonWindow),
+    buildShiftChapter(currentUnique, comparisonUnique, currentWindow, comparisonWindow, currentTopics),
     buildProfileChapter(profile),
     buildKeptChapter(index),
     buildContinuationChapter(freshness, options.sourceUpdatedAt, usedFallbackWindow),
@@ -179,11 +186,11 @@ function needsFallback(entries: readonly AnnualIndexedRecord[]): boolean {
 
 function describeWindow(
   entries: readonly AnnualIndexedRecord[],
+  uniqueVideoCount: number,
   end: number,
   days: number,
   prefix: string,
 ): LivingWindow {
-  const timestamps = entries.map((entry) => entry.timestamp).filter((value): value is number => value !== null);
   const start = end - days * DAY_MS;
   return {
     label: `${prefix}${days}天`,
@@ -191,25 +198,24 @@ function describeWindow(
     startAt: new Date(start).toISOString(),
     endAt: new Date(end).toISOString(),
     recordCount: entries.length,
-    uniqueVideoCount: uniqueEntries(entries).length,
-    activeDays: new Set(timestamps.map((timestamp) => shanghaiDate(timestamp))).size,
+    uniqueVideoCount,
+    activeDays: new Set(entries.map(entry => entry.zoned!.date)).size,
   };
 }
 
 function uniqueEntries(entries: readonly AnnualIndexedRecord[]): AnnualIndexedRecord[] {
   const map = new Map<string, AnnualIndexedRecord>();
   for (const entry of entries) {
-    const key = entry.videoId ? `video:${entry.videoId}` : entry.comparisonKey;
+    const key = entry.comparisonKey;
     if (!map.has(key)) map.set(key, entry);
   }
-  return [...map.values()].sort((left, right) => (left.timestamp ?? Infinity) - (right.timestamp ?? Infinity));
+  return [...map.values()];
 }
 
-function buildCurrentChapter(entries: readonly AnnualIndexedRecord[], window: LivingWindow): LivingChapter {
-  const topics = rankGroups(entries, topicsOf);
-  const creators = rankGroups(entries, creatorsOf);
-  const primary = topics[0] ?? creators[0];
-  const signals = (topics.length ? topics : creators).slice(0, 3).map((group, index) => signalFromGroup(
+function buildCurrentChapter(entries: readonly AnnualIndexedRecord[], window: LivingWindow, topics: RankedGroup[]): LivingChapter {
+  const groups = topics.length ? topics : rankGroups(entries, creatorsOf);
+  const primary = groups[0];
+  const signals = groups.slice(0, 3).map((group, index) => signalFromGroup(
     `current-${index}`,
     topics.length ? `#${group.name}` : group.name,
     group,
@@ -301,6 +307,7 @@ function buildShiftChapter(
   comparison: readonly AnnualIndexedRecord[],
   currentWindow: LivingWindow,
   comparisonWindow: LivingWindow,
+  currentGroups: RankedGroup[],
 ): LivingChapter {
   if (current.length < MIN_WINDOW_RECORDS || comparison.length < MIN_WINDOW_RECORDS) {
     return chapter(
@@ -315,7 +322,6 @@ function buildShiftChapter(
       `需要当前和此前窗口各有至少 ${MIN_WINDOW_RECORDS} 条去重内容。`,
     );
   }
-  const currentGroups = rankGroups(current, topicsOf);
   const comparisonGroups = rankGroups(comparison, topicsOf);
   if (!currentGroups.length || !comparisonGroups.length) {
     return chapter(
@@ -387,12 +393,20 @@ function buildShiftChapter(
   );
 }
 
-function buildProfile(index: AnnualIndex): LivingProfile {
-  const reliable = uniqueEntries(index.uniqueEntries.filter(isReliableAnnualEntry));
-  const creators = rankGroups(reliable, creatorsOf);
-  const creatorCount = creators.length;
+function buildProfile(index: SnapshotIndex): LivingProfile {
+  const reliable = index.uniqueEntries.filter(isReliableAnnualEntry).sort((a, b) => a.timestamp! - b.timestamp!);
+  const creators = new Map<string, number>();
+  let topCount = 0;
+  for (const entry of reliable) {
+    const name = entry.record.author?.trim();
+    if (!name) continue;
+    const count = (creators.get(name) ?? 0) + 1;
+    creators.set(name, count);
+    topCount = Math.max(topCount, count);
+  }
+  const creatorCount = creators.size;
   const total = reliable.length;
-  const topShare = creators[0] && total ? creators[0].entries.length / total : null;
+  const topShare = topCount ? topCount / total : null;
   const watch = reliable.filter((entry) => entry.type === "watch_history");
   const depthValues = watch.map(watchDepth).filter((value): value is number => value !== null);
   const publishedValues = reliable.map(newnessValue).filter((value): value is number => value !== null);
@@ -435,7 +449,7 @@ function buildProfileChapter(profile: LivingProfile): LivingChapter {
   );
 }
 
-function buildKeptChapter(index: AnnualIndex): LivingChapter {
+function buildKeptChapter(index: SnapshotIndex): LivingChapter {
   const watch = new Set(index.snapshotSets.watch_history.videoIds);
   const liked = new Set(index.snapshotSets.liked_videos.videoIds);
   const favorite = new Set(index.snapshotSets.favorite_videos.videoIds);
@@ -513,6 +527,7 @@ function buildContinuationChapter(
   );
 }
 
+// 两个窗口已按作品去重，提取器返回的每个名称也只出现一次。
 function rankGroups(
   entries: readonly AnnualIndexedRecord[],
   extractor: (record: PersonalVideoRecord) => string[],
@@ -521,7 +536,7 @@ function rankGroups(
   for (const entry of entries) {
     for (const name of extractor(entry.record)) {
       const group = groups.get(name) ?? [];
-      if (!group.some((candidate) => stableKey(candidate) === stableKey(entry))) group.push(entry);
+      group.push(entry);
       groups.set(name, group);
     }
   }
@@ -626,10 +641,6 @@ function uniqueEvidence(evidence: readonly AnnualContentRef[]): AnnualContentRef
   }).slice(0, 6);
 }
 
-function stableKey(entry: AnnualIndexedRecord): string {
-  return entry.videoId ? `video:${entry.videoId}` : entry.comparisonKey;
-}
-
 function classifyFreshness(sourceUpdatedAt: string | null | undefined, partial: boolean, now: number): LivingFreshness {
   if (partial) return "partial";
   const timestamp = parseDate(sourceUpdatedAt);
@@ -646,13 +657,6 @@ function parseDate(value: string | null | undefined): number | null {
   if (!value) return null;
   const timestamp = Date.parse(value);
   return Number.isFinite(timestamp) ? timestamp : null;
-}
-
-// 建一个格式化器比格式化一次贵得多，上万条记录每条新建一个要多花一秒
-const SHANGHAI_DATE = new Intl.DateTimeFormat("en-CA", { timeZone: ANNUAL_TIME_ZONE, year: "numeric", month: "2-digit", day: "2-digit" });
-
-function shanghaiDate(timestamp: number): string {
-  return SHANGHAI_DATE.format(new Date(timestamp));
 }
 
 function average(values: readonly number[]): number {

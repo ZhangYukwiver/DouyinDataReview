@@ -32,7 +32,6 @@ import {
 } from "./src/components/workspace";
 import { accountBlockedReason, activeAccountName, credentialsExpired, isCollectorSyncing } from "./src/components/workspace/setupModel";
 import { buildPersonalSummary } from "./src/domain/annualReport";
-import { buildLivingReport } from "./src/domain/livingReport";
 import {
   describeArchiveInspection,
   type PersonalArchiveInspection,
@@ -668,7 +667,7 @@ function AppContent() {
     flushBrokenNotice();
   }, [brokenRecordsNotice]);
 
-  // 读取开始、结束时状态会变，但冻结期间记录没换；按冻结时的状态算，免得两份报告在开始、结束各白算一遍（上万条记录一次就一秒多）
+  // 冻结期间记录没换，沿用冻结时的状态，避免采集开始和结束时重复生成摘要。
   const shownState = collectorBusy && frozenSnapshot ? frozenState : collectorStatus?.state;
   const collectionState = displaySnapshot?.source !== "collector"
     ? "unknown"
@@ -686,16 +685,6 @@ function AppContent() {
       warnings: displaySnapshot?.warnings ?? [],
     });
   }, [collectionState, displaySnapshot?.records, displaySnapshot?.source, displaySnapshot?.warnings]);
-
-  const livingReport = useMemo(() => {
-    if (!displaySnapshot) return null;
-    return buildLivingReport(displaySnapshot.records, {
-      source: displaySnapshot.source,
-      sourceUpdatedAt: displaySnapshot.updatedAt,
-      collectionState,
-      warnings: displaySnapshot.warnings,
-    });
-  }, [collectionState, displaySnapshot?.records, displaySnapshot?.source, displaySnapshot?.updatedAt, displaySnapshot?.warnings]);
 
   // 只在打开时读一次；切走再回到窗口不自动读
   useEffect(() => {
@@ -1893,7 +1882,7 @@ function AppContent() {
     records: workspaceRecords,
     chatMessages: displaySnapshot?.chatMessages ?? NO_CHAT_MESSAGES,
     chatConversations: displaySnapshot?.chatConversations ?? NO_CHAT_CONVERSATIONS,
-    report: personalSummary ?? livingReport,
+    report: personalSummary,
     source: displaySnapshot?.source ?? "archive",
     updatedAt: displaySnapshot?.updatedAt ?? null,
     warnings: displaySnapshot?.warnings ?? [],
@@ -2598,7 +2587,7 @@ function AppContent() {
           records={workspaceRecords}
           liveRecords={recordsFrozen && displaySnapshot?.source === "collector" ? liveRecords : null}
           downloadStates={downloadStates}
-          report={personalSummary ?? livingReport}
+          report={personalSummary}
           sourceLabel={sourceLabel}
           status={collectorStatus}
           updatedAt={displaySnapshot?.updatedAt ?? null}
@@ -2624,7 +2613,7 @@ function AppContent() {
           records={workspaceRecords}
           chatMessages={displaySnapshot?.chatMessages ?? NO_CHAT_MESSAGES}
           chatConversations={displaySnapshot?.chatConversations ?? NO_CHAT_CONVERSATIONS}
-          report={personalSummary ?? livingReport}
+          report={personalSummary}
           sourceLabel={sourceLabel}
           status={collectorStatus}
           updatedAt={displaySnapshot?.updatedAt ?? null}
