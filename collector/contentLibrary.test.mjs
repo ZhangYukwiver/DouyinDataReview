@@ -30,6 +30,84 @@ describe("contentKey and snapshot normalization", () => {
 });
 
 describe("ContentLibraryStore", () => {
+  it("keeps paging scoped to the current account, watch order and topic after edits", async () => {
+    const root = await directory();
+    try {
+      const store = new ContentLibraryStore(root);
+      await store.upsertMany([
+        { ...douyin, watchedAt: "2026-04-01" },
+        { ...douyin, contentId: "101", watchedAt: "2026-04-02" },
+        { ...douyin, accountId: "alt", watchedAt: "2026-04-03" },
+      ]);
+      const filter = { signal: "watched", accountId: "dy-main", limit: 1 };
+      expect((await store.read(filter)).items[0].contentId).toBe("101");
+      expect((await store.read({ ...filter, offset: 1, includeText: true })).items[0])
+        .toMatchObject({ contentId: "100", body: douyin.body, watchedAt: "2026-04-01T00:00:00.000Z" });
+      expect((await store.read({ ...filter, accountId: "alt" })).items[0].contentId).toBe("100");
+      expect((await store.read(filter)).total).toBe(2);
+      await store.recordSeen(douyin, { now: "2026-04-04T00:00:00.000Z" });
+      expect((await store.read(filter)).items[0].contentId).toBe("100");
+      const topic = await store.createTopic({ name: "镜头", items: ["douyin:100", "douyin:101"] });
+      const scoped = { ...filter, topicId: topic.id };
+      expect((await store.read(scoped)).total).toBe(2);
+      await store.removeFromTopic(topic.id, "douyin:100");
+      expect((await store.read(scoped)).items.map(item => item.contentId)).toEqual(["101"]);
+      await store.detachAccount("dy-main", { deleteOrphans: true });
+      expect((await store.read(scoped)).total).toBe(0);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it("reads new on-disk notes without mixing accounts or retaining them in ordinary pages", async () => {
+    const root = await directory();
+    try {
+      const store = new ContentLibraryStore(root);
+      const analysis = path.join(root, "analysis");
+      store.registerAccountDirectory("dy-main", analysis);
+      const rows = [douyin, { ...douyin, contentId: "101" }];
+      await store.upsertMany([...rows, ...rows.map(item => ({ ...item, accountId: "alt" }))]);
+      expect((await store.read()).total).toBe(2);
+      expect((await store.search("折射")).total).toBe(0);
+      const results = path.join(analysis, "101", "results");
+      await mkdir(results, { recursive: true });
+      await writeFile(path.join(results, "transcript.json"), JSON.stringify({
+        kind: "transcript", key: "t", entries: [{ startMs: 0, text: "光线折射" }],
+      }));
+      expect((await store.search("折射")).items.map(item => item.contentId)).toEqual(["101"]);
+      await writeFile(path.join(results, "transcript.json"), JSON.stringify({
+        kind: "transcript", key: "t", entries: [{ startMs: 0, text: "镜面反射" }],
+      }));
+      expect((await store.search("折射")).total).toBe(0);
+      expect((await store.search("反射")).items.map(item => item.contentId)).toEqual(["101"]);
+      expect((await store.read({ includeText: true })).items.every(item => !item.materials.length)).toBe(true);
+      expect((await store.search("反射", { accountId: "alt" })).total).toBe(0);
+      expect((await store.questionSources({ query: "反射", accountId: "dy-main" }))[0].quote).toContain("镜面反射");
+      await rm(path.join(results, "transcript.json"));
+      expect((await store.search("反射")).total).toBe(0);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it("preserves watch order and full-word matches across searches and title edits", async () => {
+    const root = await directory();
+    try {
+      const store = new ContentLibraryStore(root);
+      const filter = { signal: "watched" };
+      const ids = async query => (await store.read({ ...filter, query })).items.map(item => item.contentId);
+      await store.upsertMany([
+        { ...douyin, title: "布光", watchedAt: "2026-04-01" },
+        { ...douyin, contentId: "101", title: "ＣＡＭＥＲＡ", watchedAt: "2026-04-02" },
+        { ...douyin, contentId: "102", title: "光圈", body: null, watchedAt: "2026-04-03" },
+      ]);
+      expect(await ids("布光")).toEqual(["101", "100"]);
+      expect(await ids("")).toEqual(["102", "101", "100"]);
+      expect(await ids("布光")).toEqual(["101", "100"]);
+      expect(await ids("camera")).toEqual(["101"]);
+      expect(await ids("光")).toEqual(["102", "101", "100"]);
+      await store.upsert({ ...douyin, contentId: "101", title: "换镜头" });
+      expect(await ids("camera")).toEqual([]);
+      expect(await ids("镜头")).toEqual(["101"]);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it("pages watched works by the watch event even when favorites arrived later or progress was absent", async () => {
     const root = await directory();
     try {

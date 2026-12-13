@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { createReadStream } from "node:fs";
-import { chmod, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { homedir, networkInterfaces } from "node:os";
 import path from "node:path";
@@ -523,27 +523,14 @@ export async function startCollectorServer({
   };
   const contentLibrarySourceSignatureOf = async (sources) => {
     const files = [...new Set(sources.flatMap(source => [source.file, source.identityFile].filter(Boolean)))];
+    // 只跟踪会进入内容库的结果文件。下载、抽帧和转码中的临时文件不应触发整库重建。
+    for (const directory of new Set(sources.map(source => source.analysisDirectory).filter(Boolean))) {
+      for (const file of await contentLibrary.analysisSourceFiles(directory)) files.push(file);
+    }
     const values = await mapWithConcurrency(files, 16, async file => {
       const info = await stat(file).catch(() => null);
       return `${file}:${info ? `${info.mtimeMs}:${info.size}` : "missing"}`;
     });
-    for (const directory of [...new Set(sources.map(source => source.analysisDirectory).filter(Boolean))]) {
-      const walk = async current => {
-        const entries = await readdir(current, { withFileTypes: true }).catch(() => []);
-        const directoryInfo = await stat(current).catch(() => null);
-        const nested = [`${current}:directory:${directoryInfo ? `${directoryInfo.mtimeMs}:${directoryInfo.size}` : "missing"}`];
-        for (const entry of entries) {
-          const target = path.join(current, entry.name);
-          if (entry.isDirectory()) nested.push(await walk(target));
-          else {
-            const info = await stat(target).catch(() => null);
-            nested.push(`${target}:${info ? `${info.mtimeMs}:${info.size}` : "missing"}`);
-          }
-        }
-        return nested.join("|");
-      };
-      values.push(`${directory}:${await walk(directory)}`);
-    }
     return values.sort().join("|");
   };
   const readContentLibrarySnapshots = async () => {
@@ -2075,6 +2062,8 @@ export async function startCollectorServer({
       // 页面一直在长轮询状态，不掐断的话 close 会一直等下去，退出应用就卡住
       server.closeAllConnections();
       await closed;
+      // 状态订阅异步写入最后同步时间，退出前等已排队的账号更新落盘。
+      await accounts.queue;
     }
   };
 

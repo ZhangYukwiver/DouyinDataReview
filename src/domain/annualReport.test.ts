@@ -47,6 +47,24 @@ function cardData<T>(report: ReturnType<typeof buildAnnualReport>, id: string): 
 }
 
 describe("annual report domain", () => {
+  it("breaks tied highlights by the merged event time and preserves the Shanghai year boundary", () => {
+    const metadata = { durationSeconds: 60, stats: { diggCount: 9 } };
+    const records = recordsOf({ watch_history: [
+      record("early", "2025-12-31T15:59:59Z", { ...metadata, videoId: "repeat" }),
+      record("mid", "2025-12-31T16:00:00Z", { ...metadata, videoId: "other" }),
+      record("late", "2025-12-31T16:59:59Z", { ...metadata, videoId: "repeat" }),
+    ] });
+    const options = { source: "collector" };
+    const index = buildAnnualIndex(records, options);
+    expect(index.availableYears).toEqual([2025, 2026]);
+    expect(index.entries.map(entry => entry.zoned?.hour)).toEqual([23, 0, 0]);
+    const highlights = cardData<AnnualHighlightsData>(buildPersonalSummary(records, options), "highlights");
+    expect(highlights.first?.title).toBe("video early");
+    expect(highlights.last?.title).toBe("video late");
+    expect(highlights.longest?.videoId).toBe("other");
+    expect(highlights.mostEngaged?.videoId).toBe("other");
+  });
+
   it("summarizes all current records without requiring dates", () => {
     const watch = Array.from({ length: 55 }, (_, index) => record(`watch-${index}`, null, {
       videoId: index === 0 ? "shared" : `watch-${index}`,

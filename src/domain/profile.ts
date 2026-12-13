@@ -174,10 +174,15 @@ function resolveEvaluationWindow(
       observedDays: null,
     };
   }
-  const timestamps = watchRecords
-    .map(eventTimestamp)
-    .filter((value): value is number => value !== null);
-  if (!timestamps.length) {
+  let observedStart = Infinity;
+  let end = -Infinity;
+  for (const record of watchRecords) {
+    const timestamp = eventTimestamp(record);
+    if (timestamp === null) continue;
+    observedStart = Math.min(observedStart, timestamp);
+    end = Math.max(end, timestamp);
+  }
+  if (!Number.isFinite(end)) {
     return {
       requestedDays,
       windowed: false,
@@ -188,8 +193,6 @@ function resolveEvaluationWindow(
       observedDays: null,
     };
   }
-  const observedStart = timestamps.reduce((minimum, value) => Math.min(minimum, value), Number.POSITIVE_INFINITY);
-  const end = timestamps.reduce((maximum, value) => Math.max(maximum, value), Number.NEGATIVE_INFINITY);
   const targetStart = end - requestedDays * DAY_MS;
   const start = Math.max(targetStart, observedStart);
   const observedDays = Math.max(1, Math.ceil((end - start) / DAY_MS));
@@ -298,41 +301,29 @@ function chatPersonKey(message: ChatMessage): string | null {
   return null;
 }
 
-function chatDateKey(value: string | null): string | null {
-  if (!value) return null;
-  const date = new Date(value);
-  if (!Number.isFinite(date.getTime())) return null;
-  const parts = new Map(CHAT_DATE_FORMATTER.formatToParts(date).map((part) => [part.type, part.value]));
-  const year = parts.get("year");
-  const month = parts.get("month");
-  const day = parts.get("day");
-  return year && month && day ? `${year}-${month}-${day}` : null;
-}
-
 function chatMetrics(
   chats: readonly ChatMessage[],
   conversations: readonly ChatConversationSummary[],
-): { people: number; messages: number; activeDays: number; frequency: number | null } {
+) {
   const groupIds = new Set(conversations.filter((conversation) => conversation.kind === "group").map((conversation) => conversation.id));
-  const friendMessages = chats.filter((message) => !isGroupMessage(message, groupIds));
   const people = new Set<string>();
-  for (const message of friendMessages) {
+  const days = new Set<string>();
+  for (const message of chats) {
+    if (isGroupMessage(message, groupIds)) continue;
     const key = chatPersonKey(message);
     if (key) people.add(key);
+    if (!message.sentAt) continue;
+    const time = new Date(message.sentAt).getTime();
+    if (Number.isFinite(time)) days.add(CHAT_DATE_FORMATTER.format(time));
   }
   for (const conversation of conversations) {
     if (conversation.kind !== "friend" || conversation.messageCount <= 0) continue;
     people.add(`conversation:${conversation.id}`);
   }
-  const activeDays = new Set(
-    friendMessages
-      .map((message) => message.sentAt)
-      .map(chatDateKey)
-      .filter((value): value is string => value !== null),
-  ).size;
+  const activeDays = days.size;
   const messages = countChatMessages(chats, conversations);
   const frequency = messages > 0 && activeDays > 0 ? messages / activeDays : messages > 0 ? null : 0;
-  return { people: people.size, messages, activeDays, frequency };
+  return { people: people.size, messages, activeDays, frequency, observed: chats.length > 0 || conversations.length > 0 };
 }
 
 function profileReason(title: ProfileTitle, metrics: ProfileMetrics): string {
@@ -405,18 +396,37 @@ export function deriveProfile(
   conversations: readonly ChatConversationSummary[] = [],
   options: ProfileDerivationOptions = {},
 ): DerivedProfile {
+  return profileForWindow(records, chatMetrics(chats, conversations), options);
+}
+
+// 近期称号和全量图表的时间窗口只作用于视频，聊天统计相同。
+export function deriveReportProfiles(
+  records: PersonalRecordCollection,
+  chats: readonly ChatMessage[],
+  conversations: readonly ChatConversationSummary[],
+) {
+  const chat = chatMetrics(chats, conversations);
+  return { profile: profileForWindow(records, chat, {}), profileAll: profileForWindow(records, chat, { windowDays: null }) };
+}
+
+function profileForWindow(
+  records: PersonalRecordCollection,
+  chat: ReturnType<typeof chatMetrics>,
+  options: ProfileDerivationOptions,
+): DerivedProfile {
   const requestedDays = normalizedWindowDays(options.windowDays);
   const evaluationWindow = resolveEvaluationWindow(records.watch_history, requestedDays);
   // Once a reliable watch boundary exists, every video category uses the
   // same inclusive interval. This is what prevents old likes/favorites from
   // inflating a short recent watch history. If no boundary can be built, keep
   // the available rows but expose that limitation in the returned metrics.
-  const watchRecords = records.watch_history.filter((record) => inEvaluationWindow(record, evaluationWindow));
-  const likedRecords = records.liked_videos.filter((record) => inEvaluationWindow(record, evaluationWindow));
-  const favoriteRecords = records.favorite_videos.filter((record) => inEvaluationWindow(record, evaluationWindow));
+  const inWindow = (rows: PersonalVideoRecord[]) => evaluationWindow.windowed
+    ? rows.filter(record => inEvaluationWindow(record, evaluationWindow)) : rows;
+  const watchRecords = inWindow(records.watch_history);
+  const likedRecords = inWindow(records.liked_videos);
+  const favoriteRecords = inWindow(records.favorite_videos);
   const uniqueWatch = uniqueRecordMap(watchRecords, "watch_history");
   const uniqueWatched = uniqueWatch.size;
-  const watchedKeys = new Set(uniqueWatch.keys());
 
   const topicCounts = new Map<string, number>();
   const creators = new Map<string, Set<string>>();
@@ -429,9 +439,14 @@ export function deriveProfile(
       creators.set(creator, keys);
     }
   }
-  const topicTotal = [...topicCounts.values()].reduce((sum, value) => sum + value, 0);
+  let topicTotal = 0;
+  let topCount = 0;
+  for (const count of topicCounts.values()) {
+    topicTotal += count;
+    topCount = Math.max(topCount, count);
+  }
   const topicCount = topicCounts.size;
-  const topicBalance = topicTotal > 0 ? (1 - Math.max(...topicCounts.values()) / topicTotal) * 100 : null;
+  const topicBalance = topicTotal > 0 ? (1 - topCount / topicTotal) * 100 : null;
   const topicBreadth = topicCount > 0
     ? weightedMean([[scaled(topicCount, TOPIC_TARGET), 0.55], [topicBalance, 0.45]])
     : null;
@@ -439,10 +454,8 @@ export function deriveProfile(
   const creatorRecords = [...creators.values()].reduce((sum, keys) => sum + keys.size, 0);
   const creatorBreadth = creatorRecords > 0 ? clamp(creatorCount / creatorRecords * 100) : null;
 
-  const likedKeys = new Set(uniqueRecordMap(likedRecords, "liked_videos").keys());
-  const favoriteKeys = new Set(uniqueRecordMap(favoriteRecords, "favorite_videos").keys());
-  const likeCount = [...likedKeys].filter((key) => watchedKeys.has(key)).length;
-  const favoriteCount = [...favoriteKeys].filter((key) => watchedKeys.has(key)).length;
+  const likeCount = [...uniqueRecordMap(likedRecords, "liked_videos").keys()].filter(key => uniqueWatch.has(key)).length;
+  const favoriteCount = [...uniqueRecordMap(favoriteRecords, "favorite_videos").keys()].filter(key => uniqueWatch.has(key)).length;
   const likeRate = uniqueWatched > 0 ? likeCount / uniqueWatched * 100 : null;
   const favoriteRate = uniqueWatched > 0 ? favoriteCount / uniqueWatched * 100 : null;
   const likeScore = scaled(likeRate, LIKE_TARGET);
@@ -450,10 +463,9 @@ export function deriveProfile(
 
   const progress = watchRecords.map(progressPercentOf).filter((value): value is number => value !== null);
   const completion = progress.length ? progress.reduce((sum, value) => sum + value, 0) / progress.length : null;
-  const chat = chatMetrics(chats, conversations);
   // Chat is a separate snapshot signal. The video evaluation window does not
   // trim it; only the title's video/like/favorite inputs are time-scoped.
-  const chatObserved = chats.length > 0 || conversations.length > 0 || records.watch_history.length > 0;
+  const chatObserved = chat.observed || records.watch_history.length > 0;
   const chatPeople = chatObserved ? chat.people : 0;
   const chatFrequency = chatObserved ? chat.frequency : null;
   const chatPeopleScore = scaled(chatPeople, CHAT_PEOPLE_TARGET);

@@ -1,8 +1,8 @@
-import { buildAnnualIndex, buildAnnualReport, buildPersonalSummary,
+import { buildAnnualIndex, buildAnnualReport, buildSnapshotIndex, buildPersonalSummaryFromIndex,
   type AnnualCard, type AnnualOverviewData, type AnnualRhythmData, type AnnualMonthlyData,
   type AnnualCreatorsData, type AnnualInterestsData, type AnnualKeptData, type AnnualHighlightsData,
   type AnnualSummaryData } from "../domain/annualReport";
-import { buildLivingReport } from "../domain/livingReport";
+import { buildLivingReportFromIndex } from "../domain/livingReport";
 import { COLLECTION_TYPES, personalRecords, type MobileSnapshot } from "./collectionData";
 
 export type ReportMode = "summary" | "living" | "annual";
@@ -94,14 +94,15 @@ export function buildMobileReport(snapshot: MobileSnapshot, mode: ReportMode, re
   const unfinished = COLLECTION_TYPES.filter(({ id }) => !snapshot.collections[id].updatedAt || snapshot.collections[id].hasMore);
   const options = { source: "collector", partial: unfinished.length > 0, sourceUpdatedAt: snapshot.savedAt,
     warnings: [] as string[] };
-  const index = buildAnnualIndex(records, options);
+  const annual = mode === "annual" ? buildAnnualIndex(records, options) : null;
+  const index = annual ?? buildSnapshotIndex(records, options);
   const year = requestedYear && index.availableYears.includes(requestedYear) ? requestedYear : index.defaultYear;
   const coverage = `${index.coverage.recordCount} 条记录 · ${index.coverage.uniqueVideoCount} 个作品 · ${index.coverage.reliableRecordCount} 条有可靠行为时间。`
     + (unfinished.length ? ` ${unfinished.map(item => item.label).join("、")}尚未读到末页。` : " 已到平台当前可读取的末页，不代表完整历史。")
     + " 喜欢与收藏按本机累计列表统计，缺失操作时间不推测。";
   const subtitle = `${snapshot.account.nickname} · 数据更新于 ${new Date(snapshot.savedAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })} · 北京时间`;
   if (mode === "living") {
-    const living = buildLivingReport(records, options);
+    const living = buildLivingReportFromIndex(index, options);
     return { title: "近期报告", subtitle, coverage, years: index.availableYears, year,
       sections: living.chapters.map(chapter => ({ title: chapter.title, description: chapter.narrative,
         metrics: chapter.signals.slice(0, 6).map(signal => ({ label: signal.label, value: signal.value })), bars: [],
@@ -110,7 +111,7 @@ export function buildMobileReport(snapshot: MobileSnapshot, mode: ReportMode, re
   }
   if (mode === "annual" && year === null) return { title: "年度回顾", subtitle, coverage, years: [], year: null,
     sections: [{ title: "还没有可归属年份的记录", description: "采集到带有真实观看时间的历史后，会自动出现可选年份。你仍可查看内容概览与喜欢、收藏的交集。", metrics: [], bars: [], notes: [] }] };
-  const report = mode === "annual" ? buildAnnualReport(index, year!) : buildPersonalSummary(records, options);
+  const report = annual ? buildAnnualReport(annual, year!) : buildPersonalSummaryFromIndex(index);
   return { title: mode === "annual" ? `${report.periodLabel} · 年度回顾` : "内容概览", subtitle, coverage,
     years: index.availableYears, year, sections: report.cards.map(cardSection) };
 }

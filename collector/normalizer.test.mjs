@@ -306,6 +306,31 @@ it("uses album photos as covers and keeps videos with an empty photo list as vid
 });
 
 describe("RecordAccumulator", () => {
+  it("preserves the time of a placeholder completed across pages", () => {
+    const accumulator = new RecordAccumulator();
+    const row = { id: "watch_history:42", videoId: "42" };
+    accumulator.addRecords("watch_history", [{ ...row, occurredAtSource: "platform_action" }]);
+    accumulator.addRecords("watch_history", [{ ...row, occurredAt: "2026-02-01T00:00:00Z", occurredAtSource: "unknown" }]);
+    accumulator.addRecords("watch_history", [{ ...row, occurredAt: "2026-02-02T00:00:00Z", occurredAtSource: "unknown" }]);
+    expect(accumulator.records.watch_history).toMatchObject([{ occurredAt: "2026-02-01T00:00:00.000Z" }]);
+  });
+
+  it("updates an undated placeholder, accepts repeated pages and stops attributing ambiguous updates", () => {
+    const accumulator = new RecordAccumulator();
+    const add = (title, occurredAt = null) => accumulator.addRecords("watch_history", [{
+      id: "watch_history:42", videoId: "42", title, occurredAt, occurredAtSource: occurredAt ? "platform_action" : "unknown",
+    }]);
+    add("占位");
+    add("首次", "2026-02-01T00:00:00Z");
+    add("重复页", "2026-02-01T00:00:00Z");
+    add("补充标题");
+    expect(accumulator.records.watch_history.map(item => item.title)).toEqual(["补充标题"]);
+    add("重看", "2026-02-02T00:00:00Z");
+    add("重复页", "2026-02-02T00:00:00Z");
+    add("不应归属");
+    expect(accumulator.records.watch_history.map(item => item.title)).toEqual(["重复页", "补充标题"]);
+  });
+
   it("keeps every record past 50,000 in the order Douyin returned them", () => {
     const endpoint = matchDouyinEndpoint("https://www.douyin.com/aweme/v1/web/aweme/listcollection/");
     const accumulator = new RecordAccumulator();

@@ -189,9 +189,8 @@ function normalizeEntry(value, fallbackKey = null) {
   };
 }
 
-function mergeEntry(current, incoming) {
-  const next = normalizeEntry({ ...current, ...incoming }, current.key);
-  if (!next) return current;
+// 两端均由 normalizeEntry 生成，调用方按规范化后的 key 合并。
+function mergeEntry(current, next) {
   let stats = next.stats ?? current.stats;
   if (current.platform === "bilibili" && current.stats && next.stats) {
     // A recommendation or an older history snapshot can omit counts already read from the video detail.
@@ -274,7 +273,12 @@ function normalizeSnapshot(value) {
     if (++count >= MAX_ENTRIES) break;
   }
   const topics = Array.isArray(value.topics) ? value.topics.map((item) => normalizeTopic(item)).filter(Boolean).slice(0, MAX_TOPICS) : [];
-  snapshot.topics = topics.filter((topic, index, list) => list.findIndex((candidate) => candidate.id === topic.id) === index);
+  const seenTopics = new Set();
+  for (const topic of topics) {
+    if (seenTopics.has(topic.id)) continue;
+    seenTopics.add(topic.id);
+    snapshot.topics.push(topic);
+  }
   snapshot.updatedAt = optionalDate(value.updatedAt);
   return snapshot;
 }
@@ -293,38 +297,94 @@ function tokenize(value) {
   return result;
 }
 
-function matchesFilter(entry, filters = {}) {
+function matchesFilter(entry, filters) {
   if (filters.platform && entry.platform !== filters.platform) return false;
-  if (filters.accountId && !entry.sourceAccounts.some((item) => item.accountId === filters.accountId)) return false;
-  if (filters.signal) {
-    const signals = filters.signal === "saved" || filters.signal === "manual" ? ["saved", "manual"] : [filters.signal];
-    if (!entry.sourceAccounts.some(item => (!filters.accountId || item.accountId === filters.accountId) && signals.some(signal => item.signals.includes(signal)))) return false;
-  }
   if (filters.contentType && entry.contentType !== filters.contentType) return false;
-  if (filters.topicId && !filters.topicKeys?.has(entry.key)) return false;
-  return true;
+  const { accountId, signal } = filters;
+  if (!accountId && !signal) return true;
+  return entry.sourceAccounts.some(item => {
+    if (accountId && item.accountId !== accountId) return false;
+    if (signal === "saved" || signal === "manual") return item.signals.includes("saved") || item.signals.includes("manual");
+    return !signal || item.signals.includes(signal);
+  });
+}
+
+function matchingEntries(snapshot, filters) {
+  const topic = filters.topicId && snapshot.topics.find(item => item.id === filters.topicId);
+  if (filters.topicId) return (topic?.items ?? []).map(key => snapshot.entries[key])
+    .filter(entry => entry?.key && matchesFilter(entry, filters));
+  const rows = [];
+  for (const key in snapshot.entries) {
+    const entry = snapshot.entries[key];
+    if (matchesFilter(entry, filters)) rows.push(entry);
+  }
+  return rows;
+}
+
+// watchedAt 在入库时已经归一化为 ISO 时间，翻页时只需比较对应账号的值。
+function watchTime(entry, accountId) {
+  let latest = "";
+  for (const item of entry.sourceAccounts) {
+    if ((!accountId || item.accountId === accountId) && item.watchedAt && item.watchedAt > latest) latest = item.watchedAt;
+  }
+  return latest;
 }
 
 function entrySearchText(entry) {
-  return [entry.title, entry.body, entry.author, entry.authorId, entry.platform, entry.contentType, ...(entry.topics ?? []), ...(entry.materials ?? []).flatMap((item) => [item.title, item.text])].filter(Boolean).join(" ");
+  const fields = [entry.title, entry.body, entry.author, entry.authorId, entry.platform, entry.contentType, ...entry.topics];
+  for (const item of entry.materials) fields.push(item.title, item.text);
+  return fields.filter(Boolean).join(" ").normalize("NFKC").toLowerCase();
 }
 
-function scoreEntry(entry, query) {
+function searchTerms(query) {
   const terms = [...new Set(tokenize(query))];
+  const primary = new Set(terms.filter((term) => term.length > 1 || !/^[\u3400-\u9FFF]$/u.test(term)));
+  return { terms, primary };
+}
+
+function scoreEntry(entry, { terms, primary }, haystack) {
   if (!terms.length) return 0;
-  const haystack = entrySearchText(entry).normalize("NFKC").toLowerCase();
   let score = 0;
   let matchedPrimary = 0;
-  const primaryTerms = terms.filter((term) => term.length > 1 || !/^[\u3400-\u9FFF]$/u.test(term));
   for (const term of terms) {
     const at = haystack.indexOf(term);
     if (at < 0) continue;
     score += 1;
-    if (primaryTerms.includes(term)) matchedPrimary += 1;
+    if (primary.has(term)) matchedPrimary += 1;
     if (entry.title.toLowerCase().includes(term)) score += 4;
     if (entry.author?.toLowerCase().includes(term)) score += 2;
   }
-  return primaryTerms.length && matchedPrimary === 0 ? 0 : score;
+  return primary.size && matchedPrimary === 0 ? 0 : score;
+}
+
+function searchRows(rows, query, watched, cached) {
+  const tokens = searchTerms(query);
+  if (!tokens.terms.length) return [];
+  // 只缓存当前列表的短文本。逐字稿、笔记等按账号读取的内容随时会变。
+  const texts = cached && (cached.texts ??= new Array(rows.length));
+  const searchText = (entry, index) => {
+    if (!texts || entry !== cached.rows[index]) return entrySearchText(entry);
+    if (texts[index] !== undefined) return texts[index];
+    const value = entrySearchText(entry);
+    if (value.length <= 256) texts[index] = value;
+    return value;
+  };
+  // 观看历史按观看时间排列，只需判断是否命中，无需再按相关度打分和排序。
+  if (watched) {
+    const required = tokens.primary.size ? [...tokens.primary] : tokens.terms;
+    return rows.filter((entry, index) => {
+      const value = searchText(entry, index);
+      for (const term of required) if (value.includes(term)) return true;
+      return false;
+    });
+  }
+  const ranked = [];
+  rows.forEach((entry, index) => {
+    const score = scoreEntry(entry, tokens, searchText(entry, index));
+    if (score > 0) ranked.push({ entry, score });
+  });
+  ranked.sort((left, right) => right.score - left.score || compareEntries(left.entry, right.entry));
+  return ranked.map(item => item.entry);
 }
 
 function compareEntries(left, right) {
@@ -462,17 +522,23 @@ export class ContentLibraryStore {
     this.analysisRoot = analysisRoot;
     this.analysisRoots = new Map();
     this.snapshot = null;
+    this.lastList = null;
     this.queue = Promise.resolve();
   }
 
   enqueue(task) {
-    const run = this.queue.catch(() => undefined).then(task);
+    const run = this.queue.then(task).finally(() => { this.lastList = null; });
     this.queue = run.catch(() => undefined);
     return run;
   }
 
   async load() {
     if (this.snapshot) return this.snapshot;
+    this.loading ??= this.loadSnapshot().finally(() => { this.loading = null; });
+    return this.loading;
+  }
+
+  async loadSnapshot() {
     let parsed = null;
     let mainLoaded = false;
     try {
@@ -492,7 +558,7 @@ export class ContentLibraryStore {
         throw error;
       }
     }
-    this.snapshot = normalizeSnapshot(parsed ?? emptySnapshot());
+    const snapshot = normalizeSnapshot(parsed ?? emptySnapshot());
     // Topics, manually saved entries, and local Bilibili/Kuaishou watch
     // observations have their own recovery file. Only apply it when the
     // primary index is missing/damaged or strictly older by commit revision
@@ -501,7 +567,7 @@ export class ContentLibraryStore {
     const metadata = await readFile(this.metaFilePath, "utf8").then(value => JSON.parse(value)).catch(() => null);
     if (metadata && typeof metadata === "object" && !Array.isArray(metadata)) {
       const metaRevision = normalizeRevision(metadata.revision);
-      if (!mainLoaded || metaRevision > this.snapshot.revision) {
+      if (!mainLoaded || metaRevision > snapshot.revision) {
         const meta = normalizeSnapshot({
           revision: metaRevision,
           entries: metadata.recoveryEntries ?? metadata.manualEntries,
@@ -509,40 +575,46 @@ export class ContentLibraryStore {
           updatedAt: metadata.updatedAt,
         });
         for (const [key, entry] of Object.entries(meta.entries)) {
-          this.snapshot.entries[key] = this.snapshot.entries[key] ? mergeEntry(this.snapshot.entries[key], entry) : entry;
+          snapshot.entries[key] = snapshot.entries[key] ? mergeEntry(snapshot.entries[key], entry) : entry;
         }
-        if (Array.isArray(metadata.topics)) this.snapshot.topics = meta.topics;
-        this.snapshot.updatedAt ??= meta.updatedAt;
-        this.snapshot.revision = Math.max(this.snapshot.revision, meta.revision);
+        if (Array.isArray(metadata.topics)) snapshot.topics = meta.topics;
+        snapshot.updatedAt ??= meta.updatedAt;
+        snapshot.revision = Math.max(snapshot.revision, meta.revision);
       }
     }
-    return this.snapshot;
+    this.snapshot = snapshot;
+    return snapshot;
   }
 
   async read(filters = {}) {
+    await this.queue;
     const snapshot = await this.load();
-    const topicKeys = filters.topicId ? new Set(snapshot.topics.find((topic) => topic.id === filters.topicId)?.items ?? []) : null;
     const query = text(filters.query, MAX_SEARCH) ?? "";
-    let rows = Object.values(snapshot.entries).filter((entry) => matchesFilter(entry, { ...filters, topicKeys }));
-    if (filters.signal === "watched") {
-      rows = rows.map(entry => ({ ...entry, watchedAt: latestTimestamp(...entry.sourceAccounts
-        .filter(account => !filters.accountId || filters.accountId === account.accountId)
-        .map(account => account.watchedAt)) }));
-    }
+    const watched = filters.signal === "watched";
+    // 只留当前列表的有序引用。搜索还依赖磁盘上的解析结果，每次重新读取。
+    const key = JSON.stringify([filters.platform, filters.accountId, filters.signal, filters.contentType, filters.topicId]);
+    const cached = this.lastList?.snapshot === snapshot && this.lastList.key === key ? this.lastList : null;
+    let rows = cached?.rows ?? matchingEntries(snapshot, filters);
     if (query) {
-      rows = await mapConcurrent(rows, 8, async (entry) => ({ ...entry, materials: await this.materialsForEntry(entry, filters.accountId ?? null) }));
-      rows = rows.map((entry) => ({ entry, score: scoreEntry(entry, query) })).filter((item) => item.score > 0).sort((left, right) => right.score - left.score || compareEntries(left.entry, right.entry)).map((item) => item.entry);
+      const hydrated = await this.withMaterials(rows, filters.accountId, cached);
+      rows = searchRows(hydrated, query, watched, cached);
     }
-    if (filters.signal === "watched") {
-      rows.sort((left, right) => (right.watchedAt ?? "").localeCompare(left.watchedAt ?? "") || left.key.localeCompare(right.key));
-    } else if (!query) rows.sort(compareEntries);
+    if (watched && !cached) {
+      rows.sort((left, right) => watchTime(right, filters.accountId).localeCompare(watchTime(left, filters.accountId)) || left.key.localeCompare(right.key));
+    }
+    if (!query && !cached) {
+      if (!watched) rows.sort(compareEntries);
+      this.lastList = { key, snapshot, rows };
+    }
     const total = rows.length;
     const offset = Math.max(0, Number.isInteger(filters.offset) ? filters.offset : 0);
     const limit = Math.min(500, Math.max(1, Number.isInteger(filters.limit) ? filters.limit : 100));
-    const items = rows.slice(offset, offset + limit).map((entry) => publicEntry(
-      projectEntry(entry, filters.accountId, filters.accountId && query && filters.includeText === true ? entry.materials : undefined),
-      filters.includeText === true,
-    ));
+    const items = rows.slice(offset, offset + limit).map(entry => {
+      const projected = projectEntry(entry, filters.accountId, filters.accountId && query && filters.includeText === true ? entry.materials : undefined);
+      const item = publicEntry(projected, filters.includeText === true);
+      if (watched) item.watchedAt = watchTime(entry, filters.accountId) || null;
+      return item;
+    });
     return { schemaVersion: CONTENT_LIBRARY_SCHEMA_VERSION, updatedAt: snapshot.updatedAt, total, items };
   }
 
@@ -565,6 +637,35 @@ export class ContentLibraryStore {
       accountIds: accountId || accountIds.length ? accountIds : null,
     });
     return mergeMaterials(accountId ? localMaterials : [...(entry.materials ?? []), ...localMaterials], diskMaterials);
+  }
+
+  async withMaterials(rows, accountId = null, cached = null) {
+    // 观看列表通常有数万条，真正解析的只有少数。先列目录，仍由 materialsForEntry
+    // 按条目的账号关系读取，不能把同一作品在不同账号下的材料混在一起。
+    if (!rows.length) return [];
+    if (rows.length === 1) return [{ ...rows[0], materials: await this.materialsForEntry(rows[0], accountId) }];
+    const roots = accountId ? [this.analysisRoots.get(analysisAccountKey("douyin", accountId))].filter(Boolean)
+      : [this.analysisRoot, ...this.analysisRoots.values()];
+    const ids = (await mapConcurrent(new Set(roots), 8, root => this.analysisContentIdsFromRoot(root))).flat();
+    // 目录名均为数字。只有目录集合不变时才复用行号，材料正文每次重读。
+    const directories = cached && ids.join(",");
+    let pending = cached && cached.directories === directories ? cached.pending : null;
+    if (!pending) {
+      pending = [];
+      const available = new Set(ids);
+      rows.forEach((entry, index) => {
+        if ((entry.platform === "douyin" && available.has(entry.contentId)) || entry.materials.length
+          || entry.sourceAccounts.some(account => account.materials?.length)) pending.push(index);
+      });
+      if (cached) Object.assign(cached, { directories, pending });
+    }
+    if (!pending.length) return rows;
+    const hydrated = cached ? rows.slice() : rows;
+    await mapConcurrent(pending, 8, async index => {
+      const entry = rows[index];
+      hydrated[index] = { ...entry, materials: await this.materialsForEntry(entry, accountId) };
+    });
+    return hydrated;
   }
 
   registerAccountDirectory(accountId, directory, { platform = "douyin" } = {}) {
@@ -677,7 +778,7 @@ export class ContentLibraryStore {
         }
         const records = source.records?.records ?? source.records;
         const sourceTimestamp = source.updatedAt ?? source.exportedAt ?? source.fetchedAt ?? null;
-        const rows = [];
+        let recordCount = 0;
         const groups = [];
         for (const [type, values] of Object.entries(records && typeof records === "object" ? records : {})) {
           if (type === "lists" && values && typeof values === "object") {
@@ -693,21 +794,18 @@ export class ContentLibraryStore {
           if (!listSignal) continue;
           for (const record of values) {
             const item = recordToContent(record, platform, accountId, accountName, listSignal, sourceTimestamp);
-            if (item) rows.push(item);
-            else report.skipped += 1;
+            if (item) recordCount += 1;
+            const incoming = normalizeEntry(item);
+            if (!incoming) {
+              report.skipped += 1;
+              continue;
+            }
+            const old = snapshot.entries[incoming.key];
+            snapshot.entries[incoming.key] = old ? mergeEntry(old, incoming) : incoming;
+            if (old) report.updated += 1;
+            else report.added += 1;
+            before.delete(incoming.key);
           }
-        }
-        for (const value of rows) {
-          const incoming = normalizeEntry(value);
-          if (!incoming) {
-            report.skipped += 1;
-            continue;
-          }
-          const old = snapshot.entries[incoming.key];
-          snapshot.entries[incoming.key] = old ? mergeEntry(old, incoming) : incoming;
-          if (old) report.updated += 1;
-          else report.added += 1;
-          before.delete(incoming.key);
         }
         // Analysis results are account-local material too. A video may have
         // been analyzed before its platform sync record was imported, so make
@@ -739,9 +837,10 @@ export class ContentLibraryStore {
             before.delete(incoming.key);
           }
         }
-        report.accounts.push({ platform, accountId, records: rows.length, staleRelationsDetached: before.size });
+        report.accounts.push({ platform, accountId, records: recordCount, staleRelationsDetached: before.size });
       }
-      for (const [key, entry] of Object.entries(snapshot.entries)) {
+      for (const key in snapshot.entries) {
+        const entry = snapshot.entries[key];
         // Recalculate from current account events so an old index cannot keep a snapshot refresh as the latest activity.
         if (rebuildBilibili && entry.platform === "bilibili") {
           entry.lastSeenAt = latestTimestamp(entry.savedAt, ...entry.sourceAccounts.map(account => account.lastSeenAt)) ?? STABLE_PLATFORM_TIMESTAMP;
@@ -901,12 +1000,9 @@ export class ContentLibraryStore {
   }
 
   async readAnalysisMaterialsFromRoot(root, contentId) {
-    const directory = path.join(root, String(contentId), "results");
-    const files = await readdir(directory, { withFileTypes: true }).catch(() => []);
     const results = [];
-    for (const file of files) {
-      if (!file.isFile() || !file.name.endsWith(".json") || file.name.startsWith(".")) continue;
-      const value = await readFile(path.join(directory, file.name), "utf8").then(JSON.parse).catch(() => null);
+    for (const file of await analysisResultFiles(root, contentId)) {
+      const value = await readFile(file, "utf8").then(JSON.parse).catch(() => null);
       if (!value || !["transcript", "notes", "script"].includes(value.kind)) continue;
       const document = documentOf(String(contentId), value);
       if (!document?.text?.trim()) continue;
@@ -920,24 +1016,39 @@ export class ContentLibraryStore {
     return entries.filter(entry => entry.isDirectory() && /^\d{1,24}$/u.test(entry.name)).map(entry => entry.name);
   }
 
+  async analysisSourceFiles(root) {
+    const ids = await this.analysisContentIdsFromRoot(root);
+    const lists = await mapConcurrent(ids, 16, id => analysisResultFiles(root, id));
+    return lists.flat();
+  }
+
   async questionSources({ query, filterQuery = null, scope = "library", topicId = null, key = null, platform = null, accountId = null, signal = null, limit = 4 } = {}) {
     const snapshot = await this.load();
-    const topicKeys = topicId ? new Set(snapshot.topics.find((topic) => topic.id === topicId)?.items ?? []) : null;
-    const contentQuery = text(filterQuery, MAX_SEARCH) ?? "";
-    const questionQuery = text(query, MAX_SEARCH) ?? "";
-    const candidates = Object.values(snapshot.entries).filter((entry) => {
-      if (scope === "item" && (!key || entry.key !== key)) return false;
-      if (scope === "item" && topicId && (!topicKeys || !topicKeys.has(entry.key))) return false;
-      if (scope === "topic" && (!topicKeys || !topicKeys.has(entry.key))) return false;
-      return matchesFilter(entry, { platform, accountId, signal, topicKeys: topicId ? topicKeys : null });
-    });
-    const hydrated = await mapConcurrent(candidates, 8, async (entry) => ({ ...entry, materials: await this.materialsForEntry(entry, accountId) }));
+    const filters = { platform, accountId, signal, topicId: scope === "topic" ? topicId : null };
+    let candidates;
+    if (scope === "item") {
+      const entry = snapshot.entries[key];
+      if (!key || entry?.key !== key || !matchesFilter(entry, filters)) return [];
+      if (topicId && !snapshot.topics.find(topic => topic.id === topicId)?.items.includes(key)) return [];
+      candidates = [entry];
+    } else {
+      if (scope === "topic" && !topicId) return [];
+      candidates = matchingEntries(snapshot, filters);
+    }
+    const contentQuery = text(filterQuery, MAX_SEARCH);
+    const questionQuery = text(query, MAX_SEARCH);
+    const filterTerms = contentQuery && searchTerms(contentQuery);
+    const questionTerms = searchTerms(questionQuery);
+    const hydrated = await this.withMaterials(candidates, accountId);
     const requireQuestionMatch = scope === "library";
-    const ranked = hydrated.map((entry) => ({
-      entry,
-      score: scoreEntry(entry, questionQuery),
-      filterScore: contentQuery ? scoreEntry(entry, contentQuery) : 1,
-    })).filter((item) => (!contentQuery || item.filterScore > 0) && (!questionQuery || item.score > 0 || !requireQuestionMatch))
+    const ranked = hydrated.map((entry) => {
+      const haystack = entrySearchText(entry);
+      return {
+        entry,
+        score: scoreEntry(entry, questionTerms, haystack),
+        filterScore: filterTerms ? scoreEntry(entry, filterTerms, haystack) : 1,
+      };
+    }).filter((item) => (!contentQuery || item.filterScore > 0) && (!questionQuery || item.score > 0 || !requireQuestionMatch))
       .sort((left, right) => right.score - left.score || right.filterScore - left.filterScore || compareEntries(left.entry, right.entry))
       .slice(0, Math.min(20, Math.max(1, limit)));
     const sources = [];
@@ -968,9 +1079,13 @@ export class ContentLibraryStore {
     // Keep every entry needed to reopen a local topic or local watch history,
     // not just manually saved entries. The derived platform index may be
     // deleted/rebuilt later.
-    const recoveryEntries = Object.fromEntries(Object.entries(snapshot.entries).filter(([key, entry]) => topicKeys.has(key) || Boolean(entry.savedAt)
-      || entry.sourceAccounts.some((item) => item.signals.includes("manual")
-        || item.localWatch)));
+    const recoveryEntries = {};
+    for (const key in snapshot.entries) {
+      const entry = snapshot.entries[key];
+      if (topicKeys.has(key) || entry.savedAt || entry.sourceAccounts.some(item => item.signals.includes("manual") || item.localWatch)) {
+        recoveryEntries[key] = entry;
+      }
+    }
     const writeTemp = async (filePath, payload) => {
       const handle = await open(filePath, "w", 0o600);
       try {
@@ -993,6 +1108,13 @@ export class ContentLibraryStore {
       throw error;
     }
   }
+}
+
+async function analysisResultFiles(root, contentId) {
+  const directory = path.join(root, String(contentId), "results");
+  const files = await readdir(directory, { withFileTypes: true }).catch(() => []);
+  return files.filter(file => file.isFile() && file.name.endsWith(".json") && !file.name.startsWith("."))
+    .map(file => path.join(directory, file.name));
 }
 
 export function normalizeContentLibrarySnapshot(value) {

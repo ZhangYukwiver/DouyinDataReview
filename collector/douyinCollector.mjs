@@ -1800,12 +1800,19 @@ export class DouyinCollector {
     const api = await this.ensureDirectApi({ history: true });
     const { records } = normalizeDouyinResponse(matchDouyinEndpoint(DIRECT_HISTORY_ENDPOINT), await this.readDirectHistory(api, "0"));
     if (this.syncPromise) return;
-    const known = (snapshot) => new Set(snapshot.records.watch_history.map((item) => item.id));
+    // 只追踪本页尚未匹配的 ID。首屏没变化时，通常读到本地列表的前几十条就能结束。
+    const newRecords = (snapshot) => {
+      const pending = new Set(records.map(item => item.id));
+      for (const item of snapshot.records.watch_history) {
+        if (!pending.size) break;
+        pending.delete(item.id);
+      }
+      return records.filter(item => pending.has(item.id));
+    };
     const watched = [...(this.feedWatch ?? [])].filter(([, item]) => item.left);
-    if (!watched.length && !records.some((item) => !known(this.snapshot).has(item.id))) return;
+    if (!watched.length && !newRecords(this.snapshot).length) return;
     await this.saveSnapshot((snapshot) => {
-      const ids = known(snapshot);
-      const fresh = records.filter((item) => !ids.has(item.id));
+      const fresh = newRecords(snapshot);
       let list = [...fresh, ...snapshot.records.watch_history];
       for (const [videoId, item] of watched) {
         const at = (record) => Date.parse(record.occurredAt ?? "") || 0;

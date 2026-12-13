@@ -70,10 +70,9 @@ import type {
   AnnualReport,
   AnnualRhythmData,
 } from "../../domain/annualReport";
-import { countChatMessages } from "../../domain/chatRecords";
 import type { ChatConversationSummary, ChatMessage, ChatMessageType } from "../../domain/chatRecords";
 import type { LivingReport } from "../../domain/livingReport";
-import { deriveProfile, progressPercentOf, type ProfileMetrics, type ProfileTitle } from "../../domain/profile";
+import { deriveReportProfiles, progressPercentOf, type ProfileMetrics, type ProfileTitle } from "../../domain/profile";
 import { deriveSurpriseInsights } from "../../domain/surpriseInsights";
 import type {
   PersonalRecordCollection,
@@ -130,20 +129,18 @@ export function selectBookCoverUris(records: PersonalRecordCollection, privacy =
   if (privacy) return [];
   const seenKeys = new Set<string>();
   const seenUris = new Set<string>();
-  return BOOK_RECORD_TYPES
-    .flatMap((type, typeIndex) => records[type].map((record, recordIndex) => ({ record, order: typeIndex * 1_000_000 + recordIndex })))
-    .filter(({ record }) => Boolean(record.coverUrl?.trim()))
-    .sort((left, right) => time(right.record.occurredAt) - time(left.record.occurredAt) || left.order - right.order)
-    .filter(({ record }) => {
-      const uri = record.coverUrl!.trim();
-      const key = record.videoId?.trim() ? `video:${record.videoId.trim()}` : `cover:${uri}`;
-      if (seenKeys.has(key) || seenUris.has(uri)) return false;
-      seenKeys.add(key);
-      seenUris.add(uri);
-      return true;
-    })
-    .slice(0, BOOK_PAGE_COUNT)
-    .map(({ record }) => record.coverUrl!.trim());
+  const covers = BOOK_RECORD_TYPES.flatMap(type => records[type].filter(record => record.coverUrl?.trim())
+    .map(record => ({ record, at: time(record.occurredAt) })));
+  covers.sort((a, b) => b.at - a.at);
+  for (const { record } of covers) {
+    const uri = record.coverUrl!.trim();
+    const key = record.videoId?.trim() ? `video:${record.videoId.trim()}` : `cover:${uri}`;
+    if (seenKeys.has(key) || seenUris.has(uri)) continue;
+    seenKeys.add(key);
+    seenUris.add(uri);
+    if (seenUris.size === BOOK_PAGE_COUNT) break;
+  }
+  return [...seenUris];
 }
 
 const weekdays = ["一", "二", "三", "四", "五", "六", "日"];
@@ -2991,24 +2988,27 @@ export function buildReportModel(
 ): ReportModel {
   const groupIds = new Set(chatConversations.filter((conversation) => conversation.kind === "group").map((conversation) => conversation.id));
   const friendChats = chats.filter((message) => message.conversationType !== "group" && (!message.conversationId || !groupIds.has(message.conversationId)));
-  const chatTotal = countChatMessages(chats, chatConversations);
-  const profile = deriveProfile(records, chats, chatConversations);
-  // The profile/title is evaluated on its recent video window. Report-wide
-  // cards and charts intentionally keep their existing all-period scope.
-  const profileAll = deriveProfile(records, chats, chatConversations, { windowDays: null });
+  const { profile, profileAll } = deriveReportProfiles(records, chats, chatConversations);
+  const chatTotal = profile.metrics.chatMessages;
   const chatGroups = chatConversations.filter((conversation) => conversation.kind === "group");
   const chatGroupMessages = chatGroups.reduce((total, conversation) => total + conversation.messageCount, 0);
   const chatOwnGroupMessages = chatGroups.reduce((total, conversation) => total + conversation.ownMessageCount, 0);
-  const rows = (["watch_history", "liked_videos", "favorite_videos"] as const).flatMap((type) => records[type].map((record) => ({ record, type })));
-  const dated = rows.filter(({ record }) => validDate(record.occurredAt));
-  const reliable = dated.filter(({ record }) => record.occurredAtSource !== "unknown");
+  const rows = (["watch_history", "liked_videos", "favorite_videos"] as const).flatMap(type =>
+    records[type].map(record => ({ record, type, at: record.occurredAt ? new Date(record.occurredAt).getTime() : NaN })));
+  const reliable = rows.filter(({ record, at }) => Number.isFinite(at) && record.occurredAtSource !== "unknown");
   const heatmap = Array.from({ length: 168 }, () => 0);
   const hours = Array.from({ length: 24 }, () => 0);
   const chatHours = Array.from({ length: 24 }, () => 0);
   const months = Array.from({ length: 12 }, () => 0);
   const dayCounts = Array.from({ length: 12 }, () => Array.from({ length: 32 }, () => 0));
-  for (const { record, type } of reliable) {
-    const date = new Date(record.occurredAt!);
+  let firstTime = Infinity;
+  let lastTime = -Infinity;
+  const activeDates = new Set<string>();
+  for (const { at, type } of reliable) {
+    const date = new Date(at);
+    firstTime = Math.min(firstTime, at);
+    lastTime = Math.max(lastTime, at);
+    activeDates.add(isoDay(date));
     const hour = date.getHours();
     const heatIndex = ((date.getDay() + 6) % 7) * 24 + hour;
     if (type === "watch_history") { hours[hour] = (hours[hour] ?? 0) + 1; heatmap[heatIndex] = (heatmap[heatIndex] ?? 0) + 1; }
@@ -3032,25 +3032,23 @@ export function buildReportModel(
   if (rhythm?.heatmap.length) for (const cell of rhythm.heatmap) heatmap[cell.weekday * 24 + cell.hour] = cell.count;
   if (monthly?.months.some((month) => (month.liked ?? 0) + (month.favorite ?? 0) > 0)) monthly.months.forEach((month, index) => { months[index] = (month.liked ?? 0) + (month.favorite ?? 0); });
 
-  const topicCounts = count(rows.flatMap(({ record }) => record.topics ?? []));
   const creatorCounts = count(rows.map(({ record }) => record.author).filter((value): value is string => Boolean(value?.trim())));
   const formats = rankMap(count(rows.map(({ record }) => formatName(record.mediaType))));
   const durations = rankMap(count(rows.map(({ record }) => durationName(record.durationSeconds)).filter((value): value is string => value !== null)));
   const chatKinds = rankMap(count(friendChats.map((message) => chatTypes.find((item) => item.id === message.type)?.label ?? "其他")));
-  const topics = interest?.topics.length ? rank(interest.topics) : rankMap(topicCounts);
+  const topics = interest?.topics.length ? rank(interest.topics) : rankMap(count(rows.flatMap(({ record }) => record.topics ?? [])));
   const creators = creatorData?.top.length ? creatorData.top.map((item) => ({ name: item.name, count: item.count, share: item.share })) : rankMap(creatorCounts);
   const progress = records.watch_history.map(progressPercentOf).filter((value): value is number => value !== null);
   const completion = progress.length ? progress.reduce((sum, value) => sum + value, 0) / progress.length : null;
   const watchIds = records.watch_history.map((record) => record.videoId).filter((value): value is string => Boolean(value));
-  const computedIntersection = makeIntersection(records);
-  const intersection = kept ? { watchLiked: kept.pairwise.watchLiked, watchFavorite: kept.pairwise.watchFavorite, likedFavorite: kept.pairwise.likedFavorite, allThree: kept.allThree } : computedIntersection;
-  const unique = new Set(rows.map(({ record, type }) => record.videoId ?? record.url ?? `${type}:${record.id}`)).size;
-  const activeDays = new Set(reliable.map(({ record }) => dateKey(record.occurredAt!))).size;
+  const intersection = kept ? { watchLiked: kept.pairwise.watchLiked, watchFavorite: kept.pairwise.watchFavorite, likedFavorite: kept.pairwise.likedFavorite, allThree: kept.allThree } : makeIntersection(records);
+  const unique = overview?.counts.total ?? new Set(rows.map(({ record, type }) => record.videoId ?? record.url ?? `${type}:${record.id}`)).size;
+  const activeDays = activeDates.size;
   const dayTotals = weekdays.map((_, index) => heatmap.slice(index * 24, index * 24 + 24).reduce((sum, value) => sum + value, 0));
   const coverage = report?.coverage;
   const reliableRatio = coverage?.reliableDateRatio ?? (rows.length ? reliable.length / rows.length : 0);
   const status: ReportModel["status"] = rows.length || chatTotal ? (report?.status === "partial" || coverage?.partial ? "partial" : "ok") : "empty";
-  const span = spanDays(reliable.map(({ record }) => record.occurredAt!));
+  const span = reliable.length ? Math.ceil((lastTime - firstTime) / 86_400_000) + 1 : 0;
   const exploration = profileAll.metrics.explorationScore;
   const retention = profileAll.metrics.retentionScore;
   const social = profileAll.metrics.socialScore;
@@ -3086,10 +3084,11 @@ export function buildReportModel(
   for (const id of watchIds) (seenIds.has(id) ? replayIds : seenIds).add(id);
   const daily = new Map<string, { watch: number; chat: number; night: number; kept: number; depthSum: number; depthN: number; revisit: number }>();
   const dayOf = (value: string) => {
-    let dayRow = daily.get(dateKey(value));
+    const key = dateKey(value);
+    let dayRow = daily.get(key);
     if (!dayRow) {
       dayRow = { watch: 0, chat: 0, night: 0, kept: 0, depthSum: 0, depthN: 0, revisit: 0 };
-      daily.set(dateKey(value), dayRow);
+      daily.set(key, dayRow);
     }
     return dayRow;
   };
@@ -3192,14 +3191,11 @@ export function buildReportModel(
     const title = sum > monthAvg * 3 * 1.08 ? up : sum < monthAvg * 3 * 0.85 ? down : flat;
     return { title, sub: ["pattern found", "observed"] };
   });
-  const reliableTimes = reliable.map(({ record }) => time(record.occurredAt));
-  const firstTime = reliableTimes.length ? Math.min(...reliableTimes) : null;
-  const lastTime = reliableTimes.length ? Math.max(...reliableTimes) : null;
   const peakMonthValue = maxIndex(months);
   const peakHourValue = maxIndex(hours);
   // 里程碑文案是设计稿固定叙事; 数据只决定各节点是否点亮 (awaiting 态)
   const milestones: ReportModel["milestones"] = [
-    firstTime === null
+    !reliable.length
       ? { title: "观测启动\n待定位", sub: "awaiting" }
       : { title: "观测启动", sub: "pattern emerging" },
     peakMonthValue === null
@@ -3214,7 +3210,7 @@ export function buildReportModel(
     creators.length
       ? { title: "创作者关注\n提升", sub: "pattern found" }
       : { title: "创作者关注\n待观测", sub: "awaiting" },
-    lastTime === null
+    !reliable.length
       ? { title: "年末回顾\n待补充", sub: "awaiting" }
       : { title: "年末回顾", sub: "pattern reviewed" },
   ];
@@ -3232,7 +3228,7 @@ export function buildReportModel(
     year: modelYear,
     period: annual?.periodLabel ?? (report && "currentWindow" in report ? report.currentWindow.label : "当前样本"),
     total: rows.length,
-    unique: overview?.counts.total ?? unique,
+    unique,
     watch: records.watch_history.length,
     liked: records.liked_videos.length,
     favorite: records.favorite_videos.length,
@@ -3256,13 +3252,13 @@ export function buildReportModel(
     durations: interest?.durations.some((item) => item.count) ? rank(interest.durations.map((item) => ({ name: item.label, count: item.count }))) : durations,
     chatKinds,
     completion,
-    replays: watchIds.length - new Set(watchIds).size,
+    replays: watchIds.length - seenIds.size,
     intersection,
     peakHour: rhythm?.mostActiveHour?.hour ?? maxIndex(hours),
     peakDay: rhythm?.mostActiveWeekday?.weekday ?? maxIndex(dayTotals),
     peakMonth: monthly?.peakMonth ? monthly.peakMonth.month - 1 : maxIndex(months),
     overlap: overlap(hours, chatHours),
-    recent: rows.slice().sort((a, b) => time(b.record.occurredAt) - time(a.record.occurredAt)).slice(0, 12).map(({ record }) => ({ title: record.title || "未命名内容", author: record.author, time: record.occurredAt, url: record.url })),
+    recent: rows.sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, 12).map(({ record }) => ({ title: record.title || "未命名内容", author: record.author, time: record.occurredAt, url: record.url })),
     axes: [
       { label: "节奏", left: "偶发", right: "稳定", value: span ? Math.min(100, activeDays / span * 100) : null },
       { label: "注意力", left: "碎片", right: "深潜", value: completion },
@@ -3300,26 +3296,24 @@ export function buildReportModel(
  */
 function collapseWatchRuns(events: TimelineEventInput[]): ReportModel["events"] {
   const ordered = events
-    .filter((event) => validDate(event.at))
-    .map((event, index) => ({ event, index }))
-    .sort((left, right) => time(left.event.at) - time(right.event.at) || left.index - right.index);
-  const collapsed: TimelineEventInput[] = [];
-  let watchRun: TimelineEventInput[] = [];
+    .map(event => ({ ...event, at: event.at ? new Date(event.at).getTime() : NaN }))
+    .filter(event => Number.isFinite(event.at))
+    .sort((left, right) => left.at - right.at);
+  const collapsed: typeof ordered = [];
+  let first: typeof ordered[number] | undefined;
+  let last: typeof first;
 
   const flushWatchRun = () => {
-    if (watchRun.length === 0) return;
-    const first = watchRun[0]!;
+    if (!first) return;
     collapsed.push(first);
-    if (watchRun.length > 1) {
-      const last = watchRun[watchRun.length - 1]!;
-      collapsed.push(last);
-    }
-    watchRun = [];
+    if (last && last !== first) collapsed.push(last);
+    first = last = undefined;
   };
 
-  for (const { event } of ordered) {
+  for (const event of ordered) {
     if (event.kind === "watch") {
-      watchRun.push(event);
+      first ??= event;
+      last = event;
       continue;
     }
     if (event.kind === "chat") flushWatchRun();
@@ -3328,13 +3322,13 @@ function collapseWatchRuns(events: TimelineEventInput[]): ReportModel["events"] 
   flushWatchRun();
 
   return collapsed
-    .sort((left, right) => time(right.at) - time(left.at))
+    .sort((left, right) => right.at - left.at)
     .slice(0, 8)
     .map(({ at, kind, label, url }) => ({
       kind,
       label,
       url,
-      time: new Date(at!).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false }),
+      time: new Date(at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false }),
     }));
 }
 
@@ -3367,19 +3361,23 @@ function pearson(a: Array<number | null>, b: Array<number | null>): number | nul
 }
 
 function evidenceRow(total: number, dates: Array<string | null | undefined>, reliableRatio: number): EvidenceRow {
-  const valid = dates.filter((value) => validDate(value ?? null)).map((value) => new Date(value!));
   const buckets = Array.from({ length: 24 }, () => 0);
-  for (const date of valid) {
+  let first = Infinity;
+  let last = -Infinity;
+  for (const value of dates) {
+    if (!value) continue;
+    const date = new Date(value);
+    const timestamp = date.getTime();
+    if (!Number.isFinite(timestamp)) continue;
+    first = Math.min(first, timestamp);
+    last = Math.max(last, timestamp);
     const bucket = date.getMonth() * 2 + (date.getDate() > 15 ? 1 : 0);
     buckets[bucket] = (buckets[bucket] ?? 0) + 1;
   }
   const peak = Math.max(...buckets, 1);
   const months = buckets.map((count) => (count ? 0.45 + 0.55 * (count / peak) : 0));
   let range: [string, string] | null = null;
-  if (valid.length) {
-    const times = valid.map((date) => date.getTime());
-    range = [isoDay(new Date(Math.min(...times))), isoDay(new Date(Math.max(...times)))];
-  }
+  if (Number.isFinite(first)) range = [isoDay(new Date(first)), isoDay(new Date(last))];
   const thresholds = [1, 10, 50, 200, 1000];
   let dots = thresholds.filter((threshold) => total >= threshold).length;
   if (dots > 0 && dots < 5 && total >= Math.sqrt(thresholds[dots - 1]! * thresholds[dots]!)) dots += 0.5;
@@ -3418,7 +3416,6 @@ function overlap(left: number[], right: number[]): number | null { const union =
 function idSet(rows: PersonalVideoRecord[]): Set<string> { return new Set(rows.map((row) => row.videoId).filter((id): id is string => Boolean(id))); }
 function common(left: Set<string>, right: Set<string>): number { return [...left].filter((id) => right.has(id)).length; }
 function makeIntersection(records: PersonalRecordCollection): ReportModel["intersection"] { const watch = idSet(records.watch_history); const liked = idSet(records.liked_videos); const favorite = idSet(records.favorite_videos); return { watchLiked: common(watch, liked), watchFavorite: common(watch, favorite), likedFavorite: common(liked, favorite), allThree: [...watch].filter((id) => liked.has(id) && favorite.has(id)).length }; }
-function spanDays(values: string[]): number { if (!values.length) return 0; const times = values.map((value) => new Date(value).getTime()); return Math.max(1, Math.ceil((Math.max(...times) - Math.min(...times)) / 86_400_000) + 1); }
 function percent(value: number): string { return `${Math.round(Math.max(0, Math.min(1, value)) * 100)}%`; }
 function timePhrase(hour: number): string { return hour < 6 ? "深夜" : hour < 11 ? "上午" : hour < 14 ? "中午" : hour < 18 ? "下午" : hour < 23 ? "夜晚" : "深夜"; }
 

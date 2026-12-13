@@ -1,4 +1,4 @@
-import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -50,6 +50,30 @@ async function start(platforms = []) {
 }
 
 describe("content library HTTP routes", () => {
+  it("refreshes on analysis changes but ignores temporary media", async () => {
+    const { runtime, request } = await start();
+    const list = () => request("/v1/library?limit=40").then(reply => reply.body);
+    expect((await list()).total).toBe(1);
+    const revision = async () => (await runtime.contentLibrary.load()).revision;
+    const before = await revision();
+    const dir = path.join(runtime.dataDirectory, "video-analysis", "777", "results");
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, "..", "frame.jpg"), "frame");
+    await writeFile(path.join(dir, ".pending.json"), "{}");
+    expect((await list()).total).toBe(1);
+    expect(await revision()).toBe(before);
+    const result = path.join(dir, "transcript.json");
+    const save = text => writeFile(result, JSON.stringify({ kind: "transcript", key: "t", entries: [{ startMs: 0, text }] }));
+    await save("旧稿");
+    expect((await list()).total).toBe(2);
+    await save("新的逐字稿");
+    await list();
+    expect(await revision()).toBe(before + 2);
+    expect((await request("/v1/library?query=旧稿")).body.total).toBe(0);
+    await rm(result);
+    expect((await list()).total).toBe(1);
+  });
+
   it("rebuilds from records, saves mixed-platform content, and manages topics", async () => {
     const { runtime, request } = await start(["bilibili"]);
     const initial = await request("/v1/library?platform=douyin&limit=40");

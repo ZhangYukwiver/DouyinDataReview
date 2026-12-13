@@ -131,13 +131,25 @@ export function buildStoryData(model: ReportModel, input: StoryInput): StoryData
     else if (row.record.occurredAtSource === "archive_action") { timeSources.archive_action += 1; reliable.push({ row, time }); }
     else { timeSources.platform_action += 1; reliable.push({ row, time }); }
   }
-  const times = reliable.map((item) => item.time);
-  const range: StoryData["range"] = times.length ? [isoDay(Math.min(...times)), isoDay(Math.max(...times))] : null;
   const perDay = new Map<string, number>();
-  for (const { time } of reliable) perDay.set(isoDay(time), (perDay.get(isoDay(time)) ?? 0) + 1);
-  // 05:00 is the latest a night can run: 03:40 beats 23:50, 06:00 is the next morning
-  const nightKey = (time: number) => { const date = new Date(time); return (date.getHours() * 60 + date.getMinutes() + 1140) % 1440; };
-  const latest = times.length ? new Date(times.reduce((best, time) => (nightKey(time) > nightKey(best) ? time : best))).toISOString() : null;
+  let first = Infinity;
+  let last = -Infinity;
+  let latest: string | null = null;
+  let latestMinute = -1;
+  for (const { time } of reliable) {
+    first = Math.min(first, time);
+    last = Math.max(last, time);
+    const day = isoDay(time);
+    perDay.set(day, (perDay.get(day) ?? 0) + 1);
+    // 凌晨 5 点换日，03:40 比 23:50 更晚。
+    const date = new Date(time);
+    const minute = (date.getHours() * 60 + date.getMinutes() + 1140) % 1440;
+    if (minute > latestMinute) {
+      latestMinute = minute;
+      latest = date.toISOString();
+    }
+  }
+  const range: StoryData["range"] = reliable.length ? [isoDay(first), isoDay(last)] : null;
   const watchTimes = reliable.filter(({ row }) => row.type === "watch_history").map(({ time }) => time).sort((a, b) => a - b);
   const at = (i: number) => watchTimes[i] ?? 0;
   let run = { from: 0, to: 0 };
