@@ -1943,15 +1943,23 @@ export async function startCollectorServer({
       sendJson(response, started ? 202 : 200, { started, status: collector.getStatus() });
     } else if (request.method === "POST" && url.pathname === "/v1/chat/send") {
       sendJson(response, 403, { error: "chat_send_disabled", message: "私信发送功能已关闭。" });
-    } else if (request.method === "POST" && (url.pathname === "/v1/chat/voice/transcribe" || url.pathname === "/v1/chat/voice/audio")) {
+    } else if (request.method === "POST" && ["/v1/chat/voice/transcribe", "/v1/chat/voice/audio", "/v1/chat/image"].includes(url.pathname)) {
       if (rejectStaleAccount(response, url)) return;
       const audio = url.pathname.endsWith("/audio");
+      const image = url.pathname.endsWith("/image");
       const controller = new AbortController();
       const abort = () => controller.abort();
       response.once("close", abort);
       const timeout = setTimeout(abort, 35_000);
       try {
         const body = await readJsonBody(request, 2_048);
+        if (image) {
+          const { data, type } = await collector.chatImage(body, { signal: controller.signal });
+          controller.signal.throwIfAborted();
+          response.writeHead(200, { "Content-Type": type, "Content-Length": data.length, "Cache-Control": "no-store" });
+          response.end(data);
+          return;
+        }
         if (audio) {
           // 聊天页点语音播放：解好密的音频原样给，工作台转成 blob 放
           const data = await collector.chatVoiceAudio(body, { signal: controller.signal });
@@ -1970,23 +1978,29 @@ export async function startCollectorServer({
         const known = error instanceof ChatSendError || error instanceof DirectHistoryError;
         const malformed = error instanceof SyntaxError || error?.message === "body_too_large";
         if (!response.destroyed) sendJson(response, known ? error.status || 409 : malformed ? 400 : 500, {
-          error: known ? error.code : malformed ? "invalid_request" : audio ? "voice_audio_failed" : "voice_transcription_failed",
-          message: known ? error.message : malformed ? "语音请求无效。" : audio ? "语音没取到，请稍后重试。" : "语音转写失败，请稍后重试。",
+          error: known ? error.code : malformed ? "invalid_request" : image ? "chat_image_failed" : audio ? "voice_audio_failed" : "voice_transcription_failed",
+          message: known ? error.message : malformed ? "消息请求无效。" : image ? "图片没取到，请稍后重试。" : audio ? "语音没取到，请稍后重试。" : "语音转写失败，请稍后重试。",
         });
       } finally { clearTimeout(timeout); response.off("close", abort); }
     } else if ((request.method === "POST" && url.pathname === "/v1/chat/messages") || (request.method === "GET" && ["/v1/chat/streaks", "/v1/chat/stickers"].includes(url.pathname))) {
+      const controller = new AbortController();
+      const stop = () => controller.abort();
+      response.once("close", stop);
       try {
+        const input = request.method === "POST" ? await readJsonBody(request) : null;
+        if (request.method === "POST" && (rejectWhileSwitching(response) || rejectStaleAccount(response, url))) return;
         const result = url.pathname.endsWith("/streaks") ? await collector.readChatStreaks()
-          : url.pathname.endsWith("/stickers") ? await collector.readChatStickers() : await collector.readChatMessages(await readJsonBody(request));
-        sendJson(response, 200, result);
+          : url.pathname.endsWith("/stickers") ? await collector.readChatStickers() : await collector.readChatMessages(input, { signal: controller.signal });
+        if (!response.destroyed) sendJson(response, 200, result);
       } catch (error) {
+        if (response.destroyed) return;
         const known = error instanceof ChatSendError || error instanceof DirectHistoryError;
         const malformed = error instanceof SyntaxError || error?.message === "body_too_large";
         sendJson(response, known ? error.status || 409 : malformed ? 400 : 500, {
           error: known ? error.code : malformed ? "invalid_request" : "chat_read_failed",
           message: known ? error.message : malformed ? "请求无效，请重试。" : "暂时读不到，请稍后再试。",
         });
-      }
+      } finally { response.off("close", stop); }
     } else if (request.method === "POST" && url.pathname === "/v1/chat/observe/stop") {
       const stopped = await collector.stopChatObservation();
       sendJson(response, 200, { stopped, status: collector.getStatus() });

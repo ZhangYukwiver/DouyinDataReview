@@ -90,6 +90,21 @@ describe("collector accounts", () => {
       expect(transcribe).toHaveBeenCalledWith({ messageId: "123" }, { signal: expect.any(AbortSignal) });
     } finally { transcribe.mockRestore(); }
   });
+  it("serves chat image bytes only for the active account and prevents disk caching", async () => {
+    const data = Buffer.from("89504e470d0a1a0a", "hex");
+    const image = vi.spyOn(DouyinCollector.prototype, "chatImage").mockResolvedValue({ data, type: "image/png" });
+    try {
+      const { runtime, headers } = await startPaired("chat-image-");
+      const init = { method: "POST", headers, body: JSON.stringify({ messageId: "123", conversationId: "g", original: true }) };
+      expect((await fetch(`${runtime.baseUrl}/v1/chat/image?account=another-account`, init)).status).toBe(409);
+      expect(image).not.toHaveBeenCalled();
+      const response = await fetch(`${runtime.baseUrl}/v1/chat/image?account=default`, init);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-type")).toBe("image/png");
+      expect(response.headers.get("cache-control")).toContain("no-store");
+      expect(Buffer.from(await response.arrayBuffer())).toEqual(data);
+    } finally { image.mockRestore(); }
+  });
   it("serves a decrypted chat voice to the workspace and keeps the account check", async () => {
     const audio = vi.spyOn(DouyinCollector.prototype, "chatVoiceAudio").mockResolvedValue(Buffer.from("\0\0\0\x18ftypM4A "));
     try {

@@ -39,10 +39,12 @@ export interface ChatComment {
 export interface ChatMessage {
   id: string;
   conversationId: string | null;
-  /** 群聊正文不会落盘；该字段用于把群聊和好友对话分开。 */
+  /** 群聊正文由采集器按账号独立保存，通用快照只含好友正文。 */
   conversationType?: ChatConversationKind;
   conversationName: string | null;
   senderId: string | null;
+  /** 群内序号，用于区分还没有资料的成员。 */
+  senderNumber?: number;
   senderName: string | null;
   /** 联系人资料中的头像地址；可选，旧消息快照不会有该字段。 */
   senderAvatarUrl?: string | null;
@@ -59,6 +61,10 @@ export interface ChatMessage {
   comment?: ChatComment | null;
   /** 通话或语音的时长（秒）；接口未提供时保持 null，不从相邻消息时间推断。 */
   callDurationSeconds: number | null;
+}
+
+export function groupSenderName(message: Pick<ChatMessage, "senderName" | "senderNumber" | "senderId">) {
+  return message.senderName?.trim() || (message.senderNumber ? `群成员 #${message.senderNumber}` : message.senderId ? "群成员" : "未知成员");
 }
 
 export interface ChatConversationSummary {

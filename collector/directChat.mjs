@@ -7,6 +7,7 @@ import { signDirectRequest, parseDirectJson } from "./directWrites.mjs";
 import { decodeProto, encodeProto, protoNumber as n, protoString as s, protoMessage as m, protoMapEntry as kv,
   protoField, protoText, protoInteger, protoChild, protoChildren } from "./directProto.mjs";
 import { normalizeChatAvatarUrl, normalizeChatPayload, normalizeChatSocketPayload } from "./chatNormalizer.mjs";
+import { chatImageResource, fetchChatImage } from "./chatMedia.mjs";
 import { normalizeStreaks } from "./chatViewer.mjs";
 import { ChatSendError, validateChatSend } from "./chatSender.mjs";
 
@@ -28,8 +29,15 @@ export function parseDirectConversation(fields) {
   if (!/^[\w:.-]{1,200}$/u.test(id) || !/^\d{1,30}$/u.test(shortId || "") || ![1, 2].includes(type)) return null;
   const core = protoChild(fields, 50);
   const ext = Object.fromEntries(protoChildren(core, 11).map((entry) => [protoText(entry, 1), protoText(entry, 2)]));
+  const aliases = new Map();
+  if (type === 2) {
+    for (const member of [...protoChildren(protoChild(fields, 6), 1), ...protoChildren(fields, 20)]) {
+      const uid = protoInteger(member, 1);
+      if (uid) aliases.set(uid, profileName(protoText(member, 4)));
+    }
+  }
   return { id, shortId, type, ticket: protoText(fields, 4), kind: type === 1 ? "friend" : "group", name: protoText(core, 5) || null,
-    avatarUrl: normalizeChatAvatarUrl(protoText(core, 7)), ext };
+    avatarUrl: normalizeChatAvatarUrl(protoText(core, 7)), ext, ...(aliases.size ? { aliases } : {}) };
 }
 
 function conversationUserId(id, ownUid) {
@@ -49,6 +57,10 @@ export class DirectChatClient {
   constructor(api, { socketFactory = (url, options) => new WebSocket(url, ["binary", "base64", "pbbp2"], options) } = {}) {
     this.api = api; this.socketFactory = socketFactory; this.conversations = new Map(); this.messagePages = new Map();
     this.userProfiles = new Map(); this.profileRequests = new Map(); this.profileCheckedAt = new Map();
+    this.groupSenders = new Map();
+    this.imageResources = new Map();
+    this.profileSlots = 3;
+    this.profileWaiters = [];
     this.identity = null; this.socket = null; this.controller = null;
   }
   async userProfile(uid, { signal } = {}) {
@@ -56,7 +68,10 @@ export class DirectChatClient {
     if (Date.now() - (this.profileCheckedAt.get(uid) || 0) < PROFILE_CACHE_MS) return this.userProfiles.get(uid) || null;
     if (this.profileRequests.has(uid)) return this.profileRequests.get(uid);
     const work = (async () => {
+      if (this.profileSlots > 0) this.profileSlots--;
+      else await new Promise(resolve => this.profileWaiters.push(resolve));
       try {
+        signal?.throwIfAborted();
         const payload = await this.api.request("/aweme/v1/web/user/profile/other/", {
           query: { user_id: uid, publish_video_strategy_type: "2" }, signal,
         });
@@ -71,6 +86,10 @@ export class DirectChatClient {
         signal?.throwIfAborted();
         if (["login_required", "account_mismatch", "verification_required", "direct_session_missing", "write_credentials_missing"].includes(error.code)) throw error;
         // A deleted/unavailable contact must not prevent reading chat history.
+      } finally {
+        const next = this.profileWaiters.shift();
+        if (next) next();
+        else this.profileSlots++;
       }
       this.profileCheckedAt.set(uid, Date.now());
       return this.userProfiles.get(uid) || null;
@@ -200,28 +219,139 @@ export class DirectChatClient {
     }
     return refreshed;
   }
+  async loadGroupAliases(conversation, ids, senders, signal) {
+    const body = [s(1, conversation.id), n(2, conversation.shortId), n(3, 2), ...ids.map(uid => n(4, uid))];
+    const response = await this.request("/v1/conversation/mget_participants", 654, [m(654, body)], { signal });
+    for (const member of protoChildren(protoChild(response.body, 654), 1)) {
+      const uid = protoInteger(member, 1);
+      if (ids.includes(uid)) senders.get(uid).alias = profileName(protoText(member, 4));
+    }
+  }
+  // 群名片仅在本群生效。个人头像和昵称可复用好友资料缓存，群头像不能当作发言人头像。
+  groupProfile(conversation, uid, sender) {
+    const contact = this.userProfiles.get(uid);
+    const alias = conversation.aliases?.has(uid) ? conversation.aliases.get(uid) : sender.alias;
+    return { senderId: uid, senderNumber: sender.number,
+      senderName: alias || sender.name || contact?.name || null,
+      senderAvatarUrl: sender.avatarUrl || contact?.avatarUrl || null };
+  }
+  groupPage(conversation, messages, signal) {
+    const group = this.groupSenders.get(conversation.id) ?? { senders: new Map(), pending: 0 };
+    this.groupSenders.set(conversation.id, group);
+    const { senders } = group;
+    const ids = new Set();
+    for (const message of messages) {
+      const uid = message.senderId;
+      if (!uid || message.type === "system") continue;
+      const sender = senders.get(uid) ?? { number: senders.size + 1 };
+      sender.name ||= message.senderName;
+      sender.avatarUrl ||= message.senderAvatarUrl;
+      senders.set(uid, sender);
+      ids.add(uid);
+    }
+    // 首屏和翻页不等资料接口。只补这页实际发言的人，慢请求结束后界面只取本机缓存。
+    const pending = [];
+    const background = work => {
+      group.pending++;
+      pending.push(work.catch(error => {
+        if (!signal?.aborted && CHAT_TERMINAL_SESSION_ERRORS.has(error.code)) this.onSessionError?.(error);
+      }).finally(() => { group.pending--; }));
+    };
+    const missing = [];
+    for (const uid of ids) {
+      if (!/^[1-9]\d{0,19}$/u.test(uid)) continue;
+      const sender = senders.get(uid);
+      if (!conversation.aliases?.has(uid) && Date.now() - (sender.aliasRequestedAt ?? 0) >= PROFILE_CACHE_MS) {
+        sender.aliasRequestedAt = Date.now();
+        missing.push(uid);
+      }
+      const profile = this.groupProfile(conversation, uid, sender);
+      if (uid !== this.api.session.uid && (!profile.senderName || !profile.senderAvatarUrl)
+        && Date.now() - (this.profileCheckedAt.get(uid) ?? 0) >= PROFILE_CACHE_MS) {
+        background(this.userProfile(uid, { signal }));
+      }
+    }
+    for (let i = 0; i < missing.length; i += 50) {
+      background(this.loadGroupAliases(conversation, missing.slice(i, i + 50), senders, signal));
+    }
+    if (pending.length && this.onGroupProfiles) {
+      void Promise.all(pending).then(() => {
+        if (!signal?.aborted) this.onGroupProfiles?.(conversation.id,
+          [...ids].map(uid => this.groupProfile(conversation, uid, senders.get(uid))));
+      }).catch(error => this.onSessionError?.(error));
+    }
+    return messages.map(message => {
+      const sender = senders.get(message.senderId);
+      return { ...message, conversationType: "group", conversationName: conversation.name || message.conversationName,
+        ...(sender && message.type !== "system" ? this.groupProfile(conversation, message.senderId, sender) : {}) };
+    });
+  }
+  rememberImage(message, raw) {
+    const resource = chatImageResource(raw);
+    if (!resource) return;
+    this.imageResources.set(message.id, { conversationId: message.conversationId, resource });
+    if (this.imageResources.size > 2000) this.imageResources.delete(this.imageResources.keys().next().value);
+    return resource;
+  }
+  async chatImage(conversationId, messageId, { original, signal, local }) {
+    const cached = this.imageResources.get(messageId);
+    if (cached?.conversationId === conversationId) {
+      try { return await fetchChatImage(cached.resource, { original, signal }); }
+      catch (error) { if (error.code !== "chat_image_unavailable") throw error; }
+    }
+    // 旧版好友快照只有链接，签名也可能过期。只查询这条消息，不移动聊天翻页游标。
+    let conversation = this.conversations.get(conversationId);
+    if (!conversation && local) {
+      const info = await this.request("/v2/conversation/get_info_list", 610, [m(610, [m(1, [s(1, conversationId), n(3, 1)])])], { signal });
+      this.acceptConversations(protoChild(info.body, 610));
+      conversation = this.conversations.get(conversationId);
+    }
+    if (!conversation || conversation.type !== (local ? 1 : 2)) throw new ChatSendError("image_not_found", "找不到这条图片消息。", 404);
+    const response = await this.request("/v1/message/get_message_by_server_id", 211,
+      [m(211, [s(1, conversationId), n(2, conversation.type), n(3, conversation.shortId), n(4, messageId)])], { signal });
+    let resource;
+    normalizeChatPayload(response.buffer, { endpoint: { kind: "chat_messages", pathname: "/v1/message/get_by_id" },
+      onImage: (message, raw) => {
+        if (message.id === messageId && message.conversationId === conversationId) resource = this.rememberImage(message, raw);
+      } });
+    if (!resource) throw new ChatSendError("image_not_found", "图片已失效或暂时不可用。", 404);
+    return fetchChatImage(resource, { original, signal });
+  }
   /** before：调用方自己拿着的游标（上一页回的 cursor），按它翻、不动这里记的翻页位置；不给就按 older 走这里记的位置 */
   // known：会话目录里没有时（没在接收、只拿一页找某条消息）由调用方给出 { type, shortId }
-  async messages({ conversationId, older = false, before = null, known = null }, { signal } = {}) {
+  async messages({ conversationId, older = false, before = null, known = null, profilesOnly = false, forExport = false }, { signal } = {}) {
     let conversation = this.conversations.get(conversationId) ?? known;
     if (!conversation) throw new ChatSendError("conversation_unavailable", "当前账号找不到这个会话。", 410);
+    if (profilesOnly) {
+      const group = this.groupSenders.get(conversationId);
+      return { conversationId, profilesPending: Boolean(group?.pending), senderProfiles: group
+        ? [...group.senders].map(([uid, sender]) => this.groupProfile(conversation, uid, sender)) : [] };
+    }
     if (before !== null && !/^\d{1,30}$/u.test(String(before))) throw new ChatSendError("invalid_request", "翻页位置无效，请重新打开会话。", 400);
-    const previous = this.messagePages.get(conversationId);
+    const group = conversation.type === 2 && this.conversations.has(conversationId);
+    // 后台批量读取使用独立游标，不挪动实时查看的位置。
+    const exporting = group && forExport === true;
+    const previous = exporting ? undefined : this.messagePages.get(conversationId);
     if (before === null && older && previous?.hasMore === false) return { conversationId, messages: previous.messages, pageMessages: [], hasMore: false, cursor: null };
     const cursor = before !== null ? String(before) : older && previous ? previous.cursor : String(BigInt(Date.now()) * 1_000n);
     const response = await this.request("/v1/message/get_by_conversation", 301,
-      [m(301, [s(1, conversationId), n(2, conversation.type), n(3, conversation.shortId), n(4, 1), n(5, cursor), n(6, 50)])], { signal });
-    const normalized = await this.enrichPayload(normalizeChatPayload(response.buffer, { conversationId, conversationType: conversation.type,
-      endpoint: { kind: "chat_messages", pathname: "/v1/message/get_by_conversation" } }), { signal });
+      [m(301, [s(1, conversationId), n(2, conversation.type), n(3, conversation.shortId), n(4, 1), n(5, cursor), n(6, exporting ? 200 : 50)])], { signal });
+    const normalized = normalizeChatPayload(response.buffer, { conversationId, conversationType: conversation.type,
+      onImage: (message, raw) => { if (message.conversationId === conversationId) this.rememberImage(message, raw); },
+      endpoint: { kind: "chat_messages", pathname: "/v1/message/get_by_conversation" } });
     if (typeof normalized.hasMore !== "boolean") throw new DirectHistoryError("pagination_missing", "聊天历史缺少分页状态。");
     if (normalized.hasMore === true && (!/^\d{1,30}$/u.test(normalized.nextTimestamp || "") || normalized.nextTimestamp === cursor))
       throw new DirectHistoryError("pagination_stalled", "聊天历史分页游标无效，已保留当前消息。");
     const next = normalized.hasMore ? normalized.nextTimestamp : null;
-    if (before !== null) return { conversationId, messages: normalized.messages, pageMessages: normalized.messages, hasMore: normalized.hasMore, cursor: next };
-    const messages =[...new Map([...(older ? previous?.messages || [] : []), ...normalized.messages].map((message) => [message.id, message])).values()]
+    const pageMessages = group
+      ? this.groupPage(conversation, normalized.messages.filter(message => message.conversationId === conversationId), this.controller?.signal ?? signal)
+      : (await this.enrichPayload(normalized, { signal })).messages;
+    const page = { conversationId, pageMessages, hasMore: normalized.hasMore, cursor: next };
+    if (before !== null || exporting) return { ...page, messages: pageMessages };
+    const messages =[...new Map([...(older ? previous?.messages || [] : []), ...pageMessages].map((message) => [message.id, message])).values()]
       .sort((a, b) => (Date.parse(a.sentAt) || 0) - (Date.parse(b.sentAt) || 0)).slice(-1_000);
     this.messagePages.set(conversationId, { cursor: normalized.nextTimestamp, messages, hasMore: normalized.hasMore === true });
-    return { conversationId, messages, pageMessages: normalized.messages, hasMore: normalized.hasMore, cursor: next };
+    return { ...page, messages };
   }
   async streaks({ signal } = {}) {
     const rows = [];
@@ -352,6 +482,7 @@ export class DirectChatClient {
     }
   }
   async connect({ onPayload, onConnection, onError }) {
+    this.onSessionError = onError;
     this.controller = new AbortController(); const signal = this.controller.signal;
     const run = async () => {
       let backoff = 1_000;

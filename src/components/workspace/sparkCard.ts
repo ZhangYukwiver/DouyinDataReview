@@ -89,7 +89,7 @@ export function sparkCardLines(m: ChatMemorial): SparkCardLines {
 
   const latest = m.latest ? new Date(m.latest) : null;
   const sharedTotal = m.shares.mine + m.shares.theirs;
-  const sampleNote = group ? (m.sample ? `按最近读到的 ${n(m.sample)} 条算` : "群消息不存本机，打开群聊读到消息后才有") : "";
+  const sampleNote = group ? (m.sample ? `按最近读到的 ${n(m.sample)} 条算` : "打开群聊并加载消息后显示") : "";
   const run = m.longestRun;
   const runNote = !m.total ? "" : !m.hours ? "消息都没有记下时间，算不出是哪天" : !run ? "还没有两个人同一天都说话的时候" : run.days < 2 ? "还没有连着两天都互发过"
     // 抖音的火花比本机记录长时，说清楚这是本机记下的那一段
@@ -111,7 +111,7 @@ export function sparkCardLines(m: ChatMemorial): SparkCardLines {
 
   const footer = [
     `统计到 ${year} 年 ${at.getMonth() + 1} 月 ${at.getDate()} 日`,
-    group ? "群消息正文不存本机，总数是采集时数下来的" : "只算这台电脑上存下的聊天记录",
+    group ? "群聊总数按采集统计，详情按已加载的消息计算" : "只算这台电脑上存下的聊天记录",
     spark ? (spark.official ? "火花天数来自抖音" : "火花天数是按双方都发消息的日子估算的") : "",
   ].filter(Boolean).join("，") + "。";
 

@@ -33,6 +33,7 @@ import {
   normalizeChatAvatarUrl,
 } from "./chatNormalizer.mjs";
 import { normalizeDirectSyncState } from "./store.mjs";
+import { GroupHistory } from "./groupHistory.mjs";
 import {
   downloadDouyinVideo,
   resolveDouyinStream,
@@ -66,7 +67,6 @@ const PAGE_LABELS = { watch_history: "观看历史", liked_videos: "点赞", fav
 // 登录失效、限流、要验证这些是整个会话的问题，照旧停下
 const SKIPPABLE_LIST_ERRORS = new Set(["invalid_json", "schema_changed", "http_error", "pagination_stalled", "pagination_missing"]);
 const ENDPOINT_ACTIVATION_WAIT_MS = 8_000;
-const MAX_CHAT_MESSAGES = 100_000;
 // ponytail: bound a broken cursor chain while still allowing the 100k-message
 // local cap to be reached for a genuinely long friend conversation.
 const CHAT_FRIEND_HISTORY_PAGE_LIMIT = 2_000;
@@ -77,7 +77,7 @@ const CONTEXT_CLOSE_TIMEOUT_MS = 5_000;
 const DIRECT_CREDENTIAL_EXPORT_TIMEOUT_MS = 45_000;
 const LEGACY_CHAT_OBSERVATION_WARNING = "聊天监听模式：使用无头浏览器自动读取；群聊只保存群名和消息统计，好友对话保存已加载的完整消息内容。";
 const LEGACY_CHAT_SNAPSHOT_WARNING = "聊天读取（单次）：使用无头浏览器自动读取，完成后自动停止；群聊只保存群名和消息统计，好友对话保存已加载的完整消息内容。";
-const CHAT_OBSERVATION_WARNING = "聊天实时接收：整理历史后保持连接，新消息自动更新；暂停接收或关闭采集器后停止。群聊只保存群名和消息统计，好友对话保存已接收的内容。";
+const LEGACY_CHAT_RECEPTION_WARNING = "聊天实时接收：整理历史后保持连接，新消息自动更新；暂停接收或关闭采集器后停止。群聊只保存群名和消息统计，好友对话保存已接收的内容。";
 const DIRECT_COMPLETE_WARNING_PREFIX = "无界面读取完成：";
 const DOWNLOAD_JOB_RETENTION_MS = 30 * 60 * 1_000;
 const DOWNLOAD_JOB_LIMIT = 64;
@@ -86,6 +86,7 @@ const FOREGROUND_QUIET_MS = 5_000;
 
 function currentChatWarnings(warnings) {
   return (warnings ?? []).filter((warning) => warning !== LEGACY_CHAT_OBSERVATION_WARNING
+    && warning !== LEGACY_CHAT_RECEPTION_WARNING
     && warning !== LEGACY_CHAT_SNAPSHOT_WARNING
     && !warning.startsWith("本次聊天读取已启用已读回执拦截"));
 }
@@ -111,7 +112,7 @@ function recordCounts(records, chatMessages = [], chatConversations = []) {
     watch_history: records.watch_history?.length ?? 0,
     liked_videos: records.liked_videos?.length ?? 0,
     favorite_videos: records.favorite_videos?.length ?? 0,
-    chat_messages: Math.min(MAX_CHAT_MESSAGES, friendMessageCount + groupMessageCount),
+    chat_messages: Math.min(Number.MAX_SAFE_INTEGER, friendMessageCount + groupMessageCount),
   };
 }
 
@@ -451,6 +452,7 @@ export class DouyinCollector {
     this.dataDirectory = dataDirectory;
     this.signerDirectory = signerDirectory;
     this.store = store;
+    this.groupHistory = new GroupHistory(dataDirectory);
     // 内容库「我的评论」：读取流程和发评论都往这一份里写
     this.myComments = new MyCommentStore(dataDirectory);
     this.context = null;
@@ -551,6 +553,7 @@ export class DouyinCollector {
 
   // 聊天接收只写自己这份状态，顶层 chatConnection 留作旧字段的镜像
   updateChat(patch) {
+    if (patch.state) patch = { directoryReady: false, groupProgress: null, ...patch };
     if (patch.state && patch.state !== "error") patch = { code: null, ...patch };
     const chat = { ...this.status.chat, ...patch };
     this.updateStatus({ chat, chatConnection: chat.connection });
@@ -1511,11 +1514,16 @@ export class DouyinCollector {
     const chat = this.chat;
     if (!this.isChatReceiving() || chat.stopping || !chat.client)
       throw new ChatSendError("not_receiving", "先开始接收消息，才能看群消息和抖音上的火花。");
-    if (!chat.historyReady) throw new ChatSendError("collector_busy", "正在整理聊天历史，整理完就能看。");
+    if (!this.status.chat.directoryReady && !chat.historyReady) throw new ChatSendError("collector_busy", "正在读取会话列表，读完就能看。");
     return chat.client;
   }
 
-  async readChatMessages(input) {
+  async readChatMessages(input, options) {
+    if (input.local || input.forExport) {
+      this.assertReadPermission("chat");
+      options?.signal?.throwIfAborted();
+      return this.groupHistory.page(input.conversationId, input.before, input.forExport);
+    }
     const { pageMessages, ...result } = await this.chatClientForReading().messages(input);
     return result;
   }
@@ -1591,6 +1599,25 @@ export class DouyinCollector {
     }
   }
 
+  async chatImage({ conversationId, messageId, original } = {}, { signal } = {}) {
+    this.assertReadPermission("chat");
+    if (typeof messageId !== "string" || !/^[1-9]\d{0,19}$/u.test(messageId) || typeof conversationId !== "string" || !conversationId)
+      throw new ChatSendError("invalid_request", "图片消息标识无效。", 400);
+    const local = this.snapshot.chatMessages.some(item => item.id === messageId && item.conversationId === conversationId
+      && item.type === "image" && item.conversationType !== "group" && item.text !== "[仅看一次图片]");
+    let client = this.chat?.client;
+    if (local) {
+      if (!client) {
+        const api = await this.ensureDirectApi({ security: true, signal });
+        client = api.chatClient ||= new DirectChatClient(api);
+      }
+    } else {
+      client = this.chatClientForReading();
+      if (client.conversations.get(conversationId)?.type !== 2) throw new ChatSendError("image_not_found", "找不到这条群图片。", 404);
+    }
+    return client.chatImage(conversationId, messageId, { original: original === true, signal, local });
+  }
+
   async readChatStreaks() {
     return this.chatClientForReading().streaks();
   }
@@ -1623,6 +1650,100 @@ export class DouyinCollector {
     return this.runDirectChatObservation(runId, observation);
   }
 
+  async readFriendHistory(client, runId, signal, accept) {
+    const queue = [...client.conversations.values()].filter(c => c.type === 1)
+      .map(conversation => ({ conversation, pages: 0, before: null, readyAt: 0 }));
+    const total = queue.length;
+    let skipped = 0, completed = 0;
+    const progress = () => this.updateChat({ progress: { current: completed, total }, message: `正在读取聊天历史 ${completed}/${total}` });
+    // 先读每个好友的近期消息，旧页排到队尾。等同一好友翻页的间隔里可以读其他好友。
+    const readPages = async () => {
+      while (queue.length) {
+        const job = queue.shift();
+        const wait = job.readyAt - Date.now();
+        if (wait > 0) await delay(wait, undefined, { signal });
+        await this.yieldToForeground(() => signal.aborted || runId !== this.chatRunId);
+        signal.throwIfAborted();
+        this.assertChatActive(runId);
+        // 自己带游标，避免和聊天窗口共享翻页位置。
+        const before = job.before ?? String(BigInt(Date.now()) * 1_000n);
+        let page;
+        try {
+          page = await client.messages({ conversationId: job.conversation.id, before }, { signal });
+        } catch (error) {
+          if (signal.aborted || runId !== this.chatRunId || CHAT_ACCOUNT_ERRORS.has(error?.code)) throw error;
+          skipped++;
+        }
+        signal.throwIfAborted();
+        if (page) {
+          await accept({ messages: page.pageMessages, conversations: job.pages ? [] : [job.conversation] });
+          signal.throwIfAborted();
+          job.pages++;
+          if (page.hasMore && job.pages < this.chatHistoryPageLimit) {
+            job.before = page.cursor;
+            job.readyAt = Date.now() + 200;
+            queue.push(job);
+            continue;
+          }
+        }
+        completed++;
+        progress();
+      }
+    };
+    progress();
+    await Promise.all(Array.from({ length: Math.min(total, 3) }, readPages));
+    return skipped;
+  }
+
+  async readGroupHistory(client, runId, signal, onSaved) {
+    const queue = [...client.conversations.values()].filter(c => c.type === 2)
+      .map(conversation => ({ conversation, previous: this.groupHistory.checkpoint(conversation.id),
+        newer: true, newest: 0, before: null, retries: 0 }));
+    const total = queue.length;
+    let skipped = 0;
+    const report = () => this.updateChat({ groupProgress: { current: total - queue.length, total, skipped } });
+    if (total) report();
+    // 每个群先取最新一页，再轮流补早期记录。新消息补到上一次连续读到的位置，才推进 newest。
+    while (queue.length) {
+      await this.yieldToForeground(() => signal.aborted || runId !== this.chatRunId);
+      signal.throwIfAborted();
+      this.assertChatActive(runId);
+      const job = queue.shift();
+      const room = job.conversation.id;
+      let page;
+      try {
+        page = await client.messages({ conversationId: room, before: job.before, forExport: true }, { signal });
+      } catch (error) {
+        if (signal.aborted || runId !== this.chatRunId || CHAT_ACCOUNT_ERRORS.has(error.code)) throw error;
+        if (error.code === "request_failed" && job.retries++ < 2) {
+          await delay(1000 * job.retries, undefined, { signal });
+          queue.push(job);
+        } else { skipped++; report(); }
+        continue;
+      }
+      signal.throwIfAborted();
+      job.retries = 0;
+      const rows = page.messages.filter(m => m.conversationId === room);
+      const next = page.hasMore ? page.cursor : null;
+      let checkpoint;
+      if (job.newer) {
+        const times = rows.map(m => Date.parse(m.sentAt)).filter(Number.isFinite);
+        job.newest = Math.max(job.newest, ...times);
+        if (!job.previous || !next || times.some(ms => ms < job.previous.newest)) {
+          job.newer = false;
+          job.newest = Math.max(job.newest, job.previous?.newest ?? 0);
+          checkpoint = { newest: job.newest, older: job.previous ? job.previous.older : next };
+        }
+      } else checkpoint = { newest: job.newest, older: next };
+      this.groupHistory.save(room, rows, checkpoint);
+      await onSaved(job.conversation);
+      job.before = checkpoint ? checkpoint.older : next;
+      if (job.before) queue.push(job);
+      else report();
+      if (queue.length) await delay(200, undefined, { signal });
+    }
+  }
+
   async runDirectChatObservation(runId, observation) {
     const controller = new AbortController();
     const originalStop = observation.stop;
@@ -1640,6 +1761,8 @@ export class DouyinCollector {
     const initialGroups = new Map(this.snapshot.chatConversations.filter(c=>c.kind==="group").map(c=>[c.id,c]));
     const initialSnapshotTime = Date.parse(this.snapshot.updatedAt || "") || 0;
     const newGroupMessages = new Map();
+    const groupCounts = new Map();
+    const changedGroups = new Set();
     let processing = Promise.resolve();
     // 存一次就是整份 records.json 重写，读历史时一页存一次会让同进程的窗口一卡一卡：
     // 读历史期间按读取进度的间隔攒着存，读完、停止或出错时补存最后一批；实时消息来一条存一条
@@ -1649,13 +1772,17 @@ export class DouyinCollector {
       unsaved = false;
       lastSavedAt = Date.now();
       try {
+        for (const id of changedGroups) groupCounts.set(id, this.groupHistory.counts(id, api.session.uid));
+        changedGroups.clear();
         await this.saveSnapshot((snapshot) => [snapshot.records, currentChatWarnings(snapshot.warnings), { directSync: normalizeDirectSyncState(snapshot.directSync),
           chatMessages: messages.snapshot(), chatConversations: mergeChatConversationSnapshots(snapshot.chatConversations, conversations.snapshot().map(conversation=>{
+            if (conversation.kind !== "group") return conversation;
             const baseline = initialGroups.get(conversation.id), fresh = newGroupMessages.get(conversation.id);
-            return baseline && fresh ? { ...conversation,
-              messageCount: Math.max(conversation.messageCount, baseline.messageCount + fresh.size),
-              ownMessageCount: Math.max(conversation.ownMessageCount, baseline.ownMessageCount + [...fresh.values()].filter(sender=>sender===api.session.uid).length),
-            } : conversation;
+            const saved = groupCounts.get(conversation.id);
+            return { ...conversation,
+              messageCount: Math.max(conversation.messageCount, saved?.messageCount ?? 0, (baseline?.messageCount ?? 0) + (fresh?.size ?? 0)),
+              ownMessageCount: Math.max(conversation.ownMessageCount, saved?.ownMessageCount ?? 0, (baseline?.ownMessageCount ?? 0) + (fresh ? [...fresh.values()].filter(sender=>sender===api.session.uid).length : 0)),
+            };
           })) }]);
       } catch (error) {
         unsaved = true; // 没存上就还算没存，下一次存盘或停止时的补存会带上它
@@ -1673,11 +1800,20 @@ export class DouyinCollector {
         if (!observation.active || runId !== this.chatRunId) return;
         conversations.addConversations(payload.conversations || []);
         const normalized = (payload.messages || []).map(message=>({ ...message,
-          conversationType: message.conversationType === "unknown" ? client.conversations.get(message.conversationId)?.kind || "unknown" : message.conversationType }));
+          conversationType: client.conversations.get(message.conversationId)?.kind ?? message.conversationType }));
+        const groups = new Map();
         for (const message of normalized) {
-          if (message.conversationType !== "group" || !message.id || (Date.parse(message.sentAt || "") || 0) <= initialSnapshotTime) continue;
+          if (message.conversationType !== "group" || !message.conversationId || !message.id) continue;
+          const rows = groups.get(message.conversationId) ?? [];
+          rows.push(message);
+          groups.set(message.conversationId, rows);
+          if ((Date.parse(message.sentAt || "") || 0) <= initialSnapshotTime) continue;
           const fresh = newGroupMessages.get(message.conversationId) || new Map();
           fresh.set(message.id, message.senderId); newGroupMessages.set(message.conversationId, fresh);
+        }
+        for (const [room, rows] of groups) {
+          this.groupHistory.save(room, rows);
+          changedGroups.add(room);
         }
         conversations.addMessages(normalized.map(message=>message.conversationType === "group"
           ? { id: message.id, conversationId: message.conversationId, conversationType: "group", senderId: message.senderId } : message));
@@ -1689,6 +1825,7 @@ export class DouyinCollector {
       return work;
     };
     observation.acceptSent = message=>{ void accept({ messages: [message], conversations: [] }).catch(()=>{}); };
+    let groupWork;
     try {
       this.updateChat({ state: "observing", connection: "connecting", progress: { current: 0, total: 0 }, message: "正在通过接口读取聊天会话" });
       try {
@@ -1715,29 +1852,27 @@ export class DouyinCollector {
         }
         this.updateChat({ message: safeMessage(error, "实时消息暂不可用，正在重连") });
       } });
-      const friends = [...client.conversations.values()].filter(c=>c.type===1);
-      let skipped = 0;
-      for (const [index, conversation] of friends.entries()) {
-        await this.yieldToForeground(() => signal.aborted || runId !== this.chatRunId);
-        if (fatalError) throw fatalError;
-        signal.throwIfAborted(); this.assertChatActive(runId);
-        this.updateChat({ progress: { current: index + 1, total: friends.length }, message: `正在读取聊天历史 ${index + 1}/${friends.length}` });
-        // 一个好友读失败就跳过这个好友，别让整个接收停掉、下次又从头读；登录失效、限流这类整个账号的问题照旧停下。
-        // 翻到页数上限就停在那里，读到的都留着
-        try {
-          let page = await client.messages({ conversationId: conversation.id }, { signal });
-          await accept({ messages: page.pageMessages, conversations: [conversation] });
-          for (let count = 1; page.hasMore && count < this.chatHistoryPageLimit; count += 1) {
-            page = await client.messages({ conversationId: conversation.id, older: true }, { signal });
-            await accept({ messages: page.pageMessages, conversations: [] });
-            await delay(200, undefined, { signal });
-            await this.yieldToForeground(() => signal.aborted || runId !== this.chatRunId);
-          }
-        } catch (error) {
-          if (fatalError) throw fatalError;
-          if (signal.aborted || runId !== this.chatRunId || CHAT_ACCOUNT_ERRORS.has(error?.code)) throw error;
-          skipped += 1;
-        }
+      // 列表就绪即可进群、导出群消息，好友历史继续在后台读。
+      await flush();
+      signal.throwIfAborted();
+      this.updateChat({ directoryReady: true });
+      // 补群历史单独排队，不占用好友的三个读取位置，也不阻塞实时接收。
+      client.onGroupProfiles = (room, profiles) => {
+        if (!signal.aborted) this.groupHistory.saveProfiles(room, profiles);
+      };
+      groupWork = this.readGroupHistory(client, runId, signal, async conversation => {
+        conversations.addConversations([conversation]);
+        changedGroups.add(conversation.id);
+        unsaved = true;
+        if (Date.now() - lastSavedAt >= 15_000) await flush();
+      }).then(flush).catch(error => {
+        if (!signal.aborted) { fatalError = error; observation.stop(); }
+      });
+      let skipped;
+      try {
+        skipped = await this.readFriendHistory(client, runId, signal, accept);
+      } catch (error) {
+        throw fatalError ?? error;
       }
       await flush();
       if (fatalError) throw fatalError;
@@ -1751,6 +1886,8 @@ export class DouyinCollector {
       // 停止时 chatRunId 已经换了，这里不再认它：新的一轮要等这一轮的 promise 收尾才开得起来，补存不会盖掉别人。
       // 补存失败记在 observation 上，停止提示据此说明最后一批没存上
       controller.abort(); await client.close(); await flush().catch((error)=>{ observation.saveError = error; });
+      await groupWork;
+      client.onGroupProfiles = null;
     }
   }
 
@@ -2276,6 +2413,7 @@ export class DouyinCollector {
     for (const controller of this.videoDownloadControllers) controller.abort(new Error("collector_closed"));
     this.stopSync({ silent: true });
     await this.stopChatObservation({ silent: true });
+    this.groupHistory.close();
     await this.directApi?.chatClient?.close();
     await this.directApi?.close(); this.directApi = null;
     const context = this.context;

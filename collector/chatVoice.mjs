@@ -1,4 +1,4 @@
-import { createDecipheriv } from "node:crypto";
+import { decryptChatMedia } from "./chatMedia.mjs";
 import { DirectHistoryError } from "./directHistory.mjs";
 
 export const VOICE_MESSAGE_TYPES = new Set([17, 109, 501]);
@@ -27,18 +27,9 @@ export function normalizeVoiceResource(value) {
     ...(string(value.skey) ? { skey: string(value.skey) } : {}), ...(urls.length ? { urls } : {}) };
 }
 
-// 抖音网页的 EncryptedAudio 同款：skey 是十六进制密钥，文件是 AES-GCM，前 12 字节是 IV、末 16 字节是校验。
-// skey 里没有十六进制就是没加密，原样用。
 export function decryptVoiceAudio(data, skey) {
-  const hex = String(skey || "").match(/[\da-f]{2}/giu);
-  if (!hex) return data;
-  const key = Buffer.from(hex.join(""), "hex");
-  if (![16, 24, 32].includes(key.length) || data.length < 29) throw new DirectHistoryError("voice_audio_invalid", "这条语音的密钥不对，放不了。");
-  try {
-    const decipher = createDecipheriv(`aes-${key.length * 8}-gcm`, key, data.subarray(0, 12));
-    decipher.setAuthTag(data.subarray(-16));
-    return Buffer.concat([decipher.update(data.subarray(12, -16)), decipher.final()]);
-  } catch { throw new DirectHistoryError("voice_audio_invalid", "这条语音解不开，放不了。"); }
+  try { return decryptChatMedia(data, skey); }
+  catch { throw new DirectHistoryError("voice_audio_invalid", "这条语音解不开，放不了。"); }
 }
 
 const MAX_VOICE_BYTES = 20 * 1024 * 1024;
