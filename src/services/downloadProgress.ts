@@ -16,6 +16,9 @@ export function describeDownloadProgress(bytes?: number | null, totalBytes?: num
   return { fraction, text: `${Math.floor(fraction * 100)}% · ${megabytes(bytes)} / ${megabytes(totalBytes)} MB` };
 }
 
+/** 用户自己取消的不算失败：浮层显示「已取消」，卡片上的按钮回到「下载」。 */
+export const isDownloadCancelled = (code?: string | null) => code === "cancelled" || code === "download_aborted";
+
 const KNOWN_ERRORS: Record<string, string> = {
   timeout: "视频下载超时，请稍后重试。",
   unreachable: "连不上采集服务，请确认应用仍在运行。",

@@ -1089,6 +1089,17 @@ export class DouyinCollector {
     return true;
   }
 
+  /** 用户取消一条存盘下载：排队的直接结束，在跑的中断请求（半截的 .part 文件由下载函数自己删）。任务留着，页面还要读到「已取消」。 */
+  cancelVideoDownload(jobId) {
+    const job = this.videoDownloadJobs.get(jobId);
+    if (!job || job.playback || (job.status !== "queued" && job.status !== "running")) return false;
+    job.cancelled = true;
+    if (job.status === "queued") {
+      this.touchVideoDownloadJob(job, { status: "failed", errorCode: "cancelled", error: "视频下载已取消。", completedAt: new Date().toISOString() });
+    } else job.controller?.abort();
+    return true;
+  }
+
   /** 复用播放器的下载队列和账号权限；取消解析只影响它自己发起的下载。 */
   async downloadVideoForAnalysis(videoId, signal) {
     signal.throwIfAborted();
@@ -1247,8 +1258,9 @@ export class DouyinCollector {
           : "视频下载失败，请稍后重试。";
       this.touchVideoDownloadJob(job, {
         status: "failed",
-        errorCode: error?.code ?? "download_failed",
-        error: message,
+        // 取消可能落在任何一步（还没开始拉媒体时抛的是 AbortError），统一成一个代码和一句话
+        errorCode: job.cancelled ? "cancelled" : error?.code ?? "download_failed",
+        error: job.cancelled ? "视频下载已取消。" : message,
         completedAt: new Date().toISOString(),
       });
     } finally {

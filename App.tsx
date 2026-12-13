@@ -59,6 +59,7 @@ import {
   getCollectorRecords,
   getCollectorStatus,
   getCollectorVideoDownload,
+  cancelCollectorVideoDownload,
   getDefaultCollectorBaseUrl,
   importCollectorRecords,
   LocalCollectorError,
@@ -125,7 +126,7 @@ import { DataExportDialog } from "./src/components/workspace/DataExportDialog";
 import { READ_TYPE_NAMES } from "./src/components/workspace/ReadTypePicker";
 import { SingleDownloadDialog, type DownloadOptions } from "./src/components/workspace/DownloadOptionsPicker";
 import { zipVideoFiles } from "./src/services/batchVideoDownload";
-import { downloadErrorText } from "./src/services/downloadProgress";
+import { downloadErrorText, isDownloadCancelled } from "./src/services/downloadProgress";
 import { DownloadTray } from "./src/components/workspace/DownloadTray";
 import { countAchievement, noteAchievementWorks, syncDataAchievements, unlockAchievement } from "./src/components/workspace/achievements";
 import { buildDataExportWithVoice, type DataExportSelection } from "./src/services/exportData";
@@ -381,7 +382,7 @@ function AppContent() {
   const [downloadStates, setDownloadStates] = useState<Record<string, RecordDownloadState>>({});
   const [downloadJobs, setDownloadJobs] = useState<Record<string, VideoDownloadJob>>({});
   // 右下角下载浮层里的条目：标题和失败原因；进度取自上面两份状态
-  const [downloadNotes, setDownloadNotes] = useState<Record<string, { title: string; error?: string }>>({});
+  const [downloadNotes, setDownloadNotes] = useState<Record<string, { title: string; error?: string; cancelled?: boolean }>>({});
   const [downloadChoice, setDownloadChoice] = useState<{ record: PersonalVideoRecord; keepExplore: boolean } | null>(null);
   const [batchDownloadActive, setBatchDownloadActive] = useState(false);
   const [appStyle, setAppStyle] = useState<AppStyle>(() => (Platform.OS === "web" ? loadAppStyle() : "minimal"));
@@ -1856,6 +1857,13 @@ function AppContent() {
       }), 8_000);
     } catch (error) {
       if (downloadRequestRef.current !== requestId) return;
+      if (error instanceof LocalCollectorError && isDownloadCancelled(error.code)) {
+        // 自己取消的不算失败：按钮回到「下载」，浮层留一条「已取消」
+        markDownloadState(record.id, "idle");
+        setDownloadJobs(({ [record.id]: _cancelled, ...rest }) => rest);
+        setDownloadNotes((current) => ({ ...current, [record.id]: { ...note, cancelled: true } }));
+        return;
+      }
       markDownloadState(record.id, "failed");
       setDownloadJobs((current) => {
         const previous = current[record.id];
@@ -1877,6 +1885,13 @@ function AppContent() {
     } finally {
       downloadInFlightRef.current.delete(record.id);
     }
+  }
+
+  // 只发取消请求；状态由上面的轮询读到「已取消」后再改，避免两头各改一遍
+  function cancelDownload(recordId: string) {
+    const job = downloadJobs[recordId];
+    if (!job || !collectorToken) return;
+    void cancelCollectorVideoDownload(collectorUrl, collectorToken, job.id).catch(() => { /* 刚好下完就取消不了，照常完成 */ });
   }
 
   const workspaceRecords = displaySnapshot?.records ?? createEmptyPersonalRecords();
@@ -2700,9 +2715,10 @@ function AppContent() {
       </View> : null}
       {Platform.OS === "web" ? <DownloadTray
         items={Object.entries(downloadNotes).map(([id, note]) => ({
-          id, title: privacy ? "内容标题已隐藏" : note.title, state: downloadStates[id] ?? "queued",
+          id, title: privacy ? "内容标题已隐藏" : note.title, state: note.cancelled ? "cancelled" as const : downloadStates[id] ?? "queued",
           bytes: downloadJobs[id]?.bytes, totalBytes: downloadJobs[id]?.totalBytes, error: note.error,
         }))}
+        onCancel={cancelDownload}
         onDismiss={(id) => setDownloadNotes(({ [id]: _closed, ...rest }) => rest)} /> : null}
       {downloadChoice ? <SingleDownloadDialog title={privacy ? undefined : downloadChoice.record.title} onClose={() => setDownloadChoice(null)}
         onDownload={options => {

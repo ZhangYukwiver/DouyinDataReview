@@ -7,7 +7,7 @@ import { workspaceColors as color, workspaceFonts as font, workspaceRadii as rad
 export interface DownloadTrayItem {
   id: string;
   title: string;
-  state: "idle" | "queued" | "running" | "complete" | "failed";
+  state: "idle" | "queued" | "running" | "complete" | "failed" | "cancelled";
   bytes?: number | null;
   totalBytes?: number | null;
   error?: string;
@@ -15,8 +15,8 @@ export interface DownloadTrayItem {
 
 // 单条视频下载的进度浮层：挂在 body 右下角（AI 圆钮上方），不挡操作，盖得住播放器这类 Modal。
 // 状态都在 App 里，切页面不丢；这里只管画。
-// ponytail: 只有进度，没有取消/暂停；要加取消时调 DELETE /v1/downloads/:id（采集器已有）。
-export function DownloadTray({ items, onDismiss }: { items: DownloadTrayItem[]; onDismiss: (id: string) => void }) {
+// 颜色：进行中用主题色，完成用绿色，取消用中性色，红色只留给失败。
+export function DownloadTray({ items, onDismiss, onCancel }: { items: DownloadTrayItem[]; onDismiss: (id: string) => void; onCancel?: (id: string) => void }) {
   if (typeof document === "undefined" || !items.length) return null;
   const surface = `linear-gradient(${color.surface}, ${color.surface}) ${color.black}`;
   return createPortal(<div data-testid="download-tray" role="status" aria-live="polite" style={{
@@ -27,6 +27,7 @@ export function DownloadTray({ items, onDismiss }: { items: DownloadTrayItem[]; 
       const active = item.state === "queued" || item.state === "running";
       const progress = describeDownloadProgress(item.bytes, item.totalBytes);
       const text = item.state === "queued" ? "排队中…"
+        : item.state === "cancelled" ? "已取消"
         : item.state === "failed" ? `下载失败：${item.error ?? "请稍后重试。"}`
         : item.state === "complete" ? `下载完成${item.bytes ? ` · ${(item.bytes / 1024 / 1024).toFixed(1)} MB` : ""} · ${isDesktopApp() ? "已存到视频下载位置" : "已交给浏览器保存"}`
         : progress.text;
@@ -37,17 +38,19 @@ export function DownloadTray({ items, onDismiss }: { items: DownloadTrayItem[]; 
       }}>
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <div style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: color.text, fontSize: 13 }}>{item.title || "抖音视频"}</div>
-          {active ? null : <button type="button" aria-label="关闭这条下载提示" onClick={() => onDismiss(item.id)} style={{
+          {active ? onCancel ? <button type="button" data-testid="download-tray-cancel" onClick={() => onCancel(item.id)} style={{
+            border: `1px solid ${color.border}`, borderRadius: radius.small, background: "none", color: color.textSecondary, cursor: "pointer", fontFamily: "inherit", fontSize: 12, lineHeight: "18px", padding: "1px 8px",
+          }}>取消</button> : null : <button type="button" aria-label="关闭这条下载提示" onClick={() => onDismiss(item.id)} style={{
             border: 0, background: "none", color: color.textMuted, cursor: "pointer", fontSize: 16, lineHeight: 1, padding: 2,
           }}>×</button>}
         </div>
-        {item.state === "failed" ? null : <div role="progressbar" aria-label="下载进度" aria-valuemin={0} aria-valuemax={100}
+        {item.state === "failed" || item.state === "cancelled" ? null : <div role="progressbar" aria-label="下载进度" aria-valuemin={0} aria-valuemax={100}
           {...(fraction === null ? {} : { "aria-valuenow": Math.floor(fraction * 100) })}
           style={{ height: 4, borderRadius: 2, background: color.borderSoft, overflow: "hidden" }}>
           {fraction === null
             // 拿不到总大小：来回滑的一段，不编百分比
             ? <div data-motion="slide" data-testid="download-tray-indeterminate" style={{ width: "30%", height: 4, borderRadius: 2, background: color.cyan }} />
-            : <div style={{ width: `${fraction * 100}%`, height: 4, background: color.cyan, transition: "width .25s linear" }} />}
+            : <div style={{ width: `${fraction * 100}%`, height: 4, background: item.state === "complete" ? color.green : color.cyan, transition: "width .25s linear" }} />}
         </div>}
         <div data-testid="download-tray-text" style={{ color: item.state === "failed" ? color.danger : color.textSecondary, fontSize: 12, lineHeight: "18px" }}>{text}</div>
       </div>;

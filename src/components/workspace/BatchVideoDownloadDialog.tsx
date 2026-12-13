@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import type { PersonalVideoRecord } from "../../domain/personalRecords";
 import type { ExploreConnection } from "../../services/explorer";
 import { defaultDownloadOptions, DownloadOptionsPicker } from "./DownloadOptionsPicker";
@@ -116,7 +116,8 @@ export function BatchVideoDownloadDialog({ records, connection, onClose, privacy
         <Text style={styles.hint}>下载时会重新检查当前详情；公开且仍可访问的旧作品不受“发布后三小时”限制。约 3/24 小时是单条签名地址的估算有效期。详情拒绝时会停止，不复用旧地址；请确认自己有权保存和使用这些内容。</Text>
         <Text style={styles.hint}>ZIP 会附带脱敏的请求证据 `evidence.json`，不含签名 URL 或 Cookie；作品变为不可访问后的应急取回不在本功能范围内。</Text>
         <View accessibilityRole="progressbar" accessibilityLabel="本包下载进度" accessibilityValue={{ min: 0, max: items.length, now: complete + failed }} aria-valuemin={0} aria-valuemax={items.length} aria-valuenow={complete + failed} style={styles.progress}>
-          <View style={[styles.progressFill, { width: `${(complete + failed) / items.length * 100}%` }]} />
+          {/* 整包跑完后换成绿色：主题色在默认配色里是红的，满格的红条看着像出错 */}
+          <View style={[styles.progressFill, complete + failed === items.length && styles.progressDone, { width: `${(complete + failed) / items.length * 100}%` }]} />
         </View>
         {running && runningIndex >= 0 ? <View testID="batch-download-current" style={styles.current}>
           <Text accessibilityLiveRegion="polite" style={styles.meta}>第 {runningIndex + 1} / 共 {items.length} 个 · {currentProgress.text}</Text>
@@ -133,7 +134,6 @@ export function BatchVideoDownloadDialog({ records, connection, onClose, privacy
           {items.map((item, index) => <View key={item.record.id} style={styles.item}>
             <View style={styles.itemCopy}><Text numberOfLines={2} style={styles.itemTitle}>{index + 1}. {privacy ? "内容标题已隐藏" : item.record.title}</Text>
               {item.error ? <Text style={styles.error}>{item.error}</Text> : null}</View>
-            {item.status === "running" ? <ActivityIndicator size="small" color={color.cyan} /> : null}
             <Text style={styles.hint}>{item.code === "batch_size_limit" ? "待下一包" : ({ pending: "待下载", running: "下载中", complete: "已完成", failed: "失败" })[item.status]}</Text>
           </View>)}
         </ScrollView>
@@ -164,7 +164,7 @@ const styles = StyleSheet.create({
   title: { fontFamily: font.body, color: color.text, fontWeight: "600", fontSize: 20 },
   meta: { fontFamily: font.body, color: color.textSecondary, fontSize: 13, lineHeight: 21 },
   hint: { fontFamily: font.body, color: color.textMuted, fontSize: 12, lineHeight: 19 },
-  progress: { height: 5, backgroundColor: color.borderSoft, borderRadius: 3, overflow: "hidden" }, progressFill: { height: 5, backgroundColor: color.cyan },
+  progress: { height: 5, backgroundColor: color.borderSoft, borderRadius: 3, overflow: "hidden" }, progressFill: { height: 5, backgroundColor: color.cyan }, progressDone: { backgroundColor: color.green },
   current: { gap: 6 }, summary: { color: color.text, fontWeight: "600" },
   list: { maxHeight: 320, flexShrink: 1 }, item: { flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: color.borderSoft },
   itemCopy: { flex: 1, minWidth: 0, gap: 5 }, itemTitle: { fontFamily: font.body, color: color.text, fontSize: 13, lineHeight: 20 },

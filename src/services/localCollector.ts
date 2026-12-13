@@ -1155,6 +1155,12 @@ export async function getCollectorVideoDownload(
   return parseVideoDownloadJob(value.job);
 }
 
+/** 取消一条还在排队或下载中的任务；已经结束的会被采集服务拒掉（409）。 */
+export async function cancelCollectorVideoDownload(baseUrl: string, token: string, jobId: string): Promise<void> {
+  if (!/^[0-9a-f-]{20,}$/iu.test(jobId)) throw new LocalCollectorError("invalid_job", "下载任务编号无效。");
+  await requestJson(baseUrl, `/v1/downloads/${encodeURIComponent(jobId)}`, { method: "DELETE" }, token);
+}
+
 function fileNameFromContentDisposition(value: string | null): string | null {
   if (!value) return null;
   const encoded = value.match(/filename\*=(?:UTF-8'')?([^;]+)/iu)?.[1];

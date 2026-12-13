@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeDownloadProgress, downloadErrorText } from "./downloadProgress";
+import { describeDownloadProgress, downloadErrorText, isDownloadCancelled } from "./downloadProgress";
 
 const MB = 1024 * 1024;
 
@@ -27,5 +27,14 @@ describe("downloadErrorText", () => {
     expect(downloadErrorText("download_failed", "fetch failed")).toBe("视频下载失败，请稍后重试。");
     expect(downloadErrorText("timeout", "TimeoutError: aborted\n    at foo (bar.js:1:1)")).toBe("视频下载超时，请稍后重试。");
     expect(downloadErrorText(null, "出错了\n    at foo (bar.js:1:1)")).toBe("视频下载失败，请稍后重试。");
+  });
+});
+
+describe("isDownloadCancelled", () => {
+  it("treats a user cancel as cancelled, not as a failure", () => {
+    expect(isDownloadCancelled("cancelled")).toBe(true);
+    expect(isDownloadCancelled("download_aborted")).toBe(true);
+    expect(isDownloadCancelled("media_http_error")).toBe(false);
+    expect(isDownloadCancelled(null)).toBe(false);
   });
 });
