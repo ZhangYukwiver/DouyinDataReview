@@ -34,8 +34,8 @@
 .rv-album-dots button { flex: 1; height: 14px; padding: 5px 0; border-radius: 0; background: #ffffff4d content-box; }
 .rv-album-dots button.rv-on { background-color: #fff; }
 .rv-loading-cover { position: absolute; inset: 0 0 48px; width: 100%; height: calc(100% - 48px); object-fit: contain; pointer-events: none; }
-.rv-shade { position: absolute; inset: 0 0 48px; pointer-events: none; background: linear-gradient(180deg,rgba(0,0,0,.45),transparent 14%,transparent 60%,rgba(0,0,0,.62)); }
-.rv-topbar { position: absolute; inset: 12px 12px auto; display: flex; align-items: center; gap: 12px; text-shadow: 0 1px 8px #000; }
+.rv-topbar, .rv-caption { text-shadow: 0 1px 2px #000, 0 0 5px #000c; }
+.rv-topbar { position: absolute; inset: 12px 12px auto; display: flex; align-items: center; gap: 12px; }
 .rv-icon-button { width: 40px; height: 40px; flex-shrink: 0; padding: 0; border-radius: 50%; background: rgba(30,30,35,.5); }
 .rv-icon-button:hover:not(:disabled) { background: rgba(90,90,98,.6); }
 .rv-heading { flex: 1; font-size: 16px; font-weight: 700; }
@@ -56,13 +56,14 @@
 .rv-feed-status .rv-button { min-height: 32px; padding: 4px 14px; flex-shrink: 0; }
 /* 点赞收藏没成功时的提示，几秒后自己消失 */
 .rv-toast { position: absolute; left: 50%; top: 64px; transform: translateX(-50%); max-width: min(420px, 80%); margin: 0; padding: 8px 14px; border-radius: 8px; background: #000c; color: #fff; font-size: 13px; text-align: center; animation: rv-pop .16s ease-out; pointer-events: none; }
-.rv-caption { position: absolute; bottom: 66px; left: 24px; right: 110px; max-width: 640px; pointer-events: none; text-shadow: 0 1px 6px #0009; }
+.rv-caption { position: absolute; bottom: 66px; left: 24px; right: 110px; max-width: 640px; pointer-events: none; }
 .rv-caption strong { font-size: 16px; font-weight: 600; }
 .rv-caption strong small { color: #ffffffb3; font-size: 12px; font-weight: 400; }
 .rv-tag { color: #face15; }
 .rv-caption p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; margin: 6px 0; color: #ffffffe6; font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
 .rv-picked { display: inline-block; margin-top: 6px; padding: 2px 8px; border-radius: 4px; background: #ffffff26; color: #fff; font-size: 12px; }
 .rv-music { display: flex; align-items: center; gap: 6px; margin: 4px 0 0; color: #ffffffcc; font-size: 12px; }
+.rv-music svg { filter: drop-shadow(0 1px 2px #000); }
 .rv-music span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rv-controls { position: absolute; left: 0; right: 0; bottom: 0; height: 48px; background: #121216; }
 .rv-control-row { display: flex; align-items: center; gap: 14px; height: 100%; padding: 0 92px 0 12px; color: #e4e4e6; font-size: 13px; font-weight: 500; font-variant-numeric: tabular-nums; }
@@ -191,7 +192,7 @@
 .rv-library-analysis .rv-analysis-batch li p { color: var(--ws-text-muted); font-size: 11px; }
 .rv-analysis-batch li .rv-text-button { padding: 0 2px; font-size: 11px; }
 /* 清屏：只留画面、关闭按钮和控制栏 */
-.rv-clean .rv-caption, .rv-clean .rv-actions, .rv-clean .rv-shade, .rv-clean .rv-heading, .rv-clean .rv-position { display: none; }
+.rv-clean .rv-caption, .rv-clean .rv-actions, .rv-clean .rv-heading, .rv-clean .rv-position { display: none; }
 .rv-viewer:has(.rv-comments) { padding-right: 350px; }
 .rv-viewer:has(.rv-comments) .rv-navigation { right: 362px; }
 /* 画面窄到放不下整条控制栏（嵌在页面里又开着评论时）就先收起连播和清屏，别和上下切换叠在一起 */

@@ -559,7 +559,6 @@ function Playback({ active, record, source, onLoadVideo, volumeState, onToggleMu
         onError={() => { if (src) setError("视频无法播放"); }} />}
       {music ? <audio ref={audioRef} src={music} loop muted={isMuted} onLoadedMetadata={event => applyVolume(event.currentTarget)} preload="auto" /> : null}
       {(!readyToPlay || error) && record.coverUrl ? <img className="rv-loading-cover" src={record.coverUrl} alt="" referrerPolicy="no-referrer" /> : null}
-      {article ? null : <div className="rv-shade" aria-hidden="true" />}
       {!readyToPlay || error ? <div className="rv-message" role={error ? "alert" : "status"} aria-label={error ? undefined : "视频加载中"}>
         {error ? <><p>{error}</p><button className="rv-button" onClick={() => setAttempt((value) => value + 1)}>重试</button>
           {record.url && onOpenRecord ? <button className="rv-text-button" onClick={() => void onOpenRecord(record.url!)}>打开原视频</button> : null}</>
