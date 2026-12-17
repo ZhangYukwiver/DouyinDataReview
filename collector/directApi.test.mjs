@@ -279,6 +279,13 @@ describe("direct list pagination", () => {
     expect(await api.collectRecordPages("liked_videos", () => false)).toBe(1);
     expect(context.fetch).toHaveBeenCalledTimes(1); await api.close();
   });
+  it.each(["liked_videos", "favorite_videos"])("%s 缺少列表时拒绝提交空页", async type => {
+    const { api } = client(() => ({ status_code: 0, has_more: 0 }));
+    const onPage = vi.fn();
+    await expect(api.collectRecordPages(type, onPage)).rejects.toMatchObject({ code: "schema_changed" });
+    expect(onPage).not.toHaveBeenCalled();
+    await api.close();
+  });
   it("retries one bad page once and treats a null last page as the end", async () => {
     let calls = 0;
     const { api, context } = client(() => (++calls === 1 ? { status: 502, payload: {} } : { status_code: 0, aweme_list: null, has_more: 0, cursor: "0" }));

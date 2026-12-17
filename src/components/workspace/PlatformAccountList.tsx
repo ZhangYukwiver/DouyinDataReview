@@ -91,7 +91,7 @@ export interface SetupPlatforms {
   onCollect: (platform: CollectPlatform, full: boolean) => void;
   onStopCollect: (platform: CollectPlatform) => void;
   /** 刚登录好：接着采一次 */
-  onLoggedIn: (platform: CollectPlatform) => void;
+  onLoggedIn: (platform: CollectPlatform, jobId?: string) => void;
   prefs: Readonly<Record<CollectPlatform, CollectPrefs>>;
   onChangePrefs: (platform: CollectPlatform, change: Partial<CollectPrefs>) => void;
 }

@@ -3,11 +3,12 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { fakeProfileBrowser } from "./fixtures/kuaishouProfileBrowser.mjs";
+import { fakeProfileBrowser as profileBrowserFixture } from "./fixtures/kuaishouProfileBrowser.mjs";
 import { startCollectorServer } from "./server.mjs";
 import { installedPlatformPacks } from "./fixtures/installedPlatformPacks.mjs";
 
 const cleanups = [];
+const fakeProfileBrowser = (replies, options) => profileBrowserFixture(replies, { profile: { result: 1, eid: "3xself" }, ...options });
 afterEach(async () => {
   while (cleanups.length) {
     await cleanups.pop()().catch(() => {});
@@ -163,6 +164,10 @@ describe("collector server Kuaishou multi-platform integration", () => {
     const directoryNow = async () => (await (await fetch(`${server.baseUrl}/v1/platform-accounts/kuaishou`, { headers: auth })).json()).accounts[0];
     profileBrowser = fakeProfileBrowser({ likes: [{ result: 1, pcursor: "no_more", feeds: [sampleFeed] }] });
     expect(await background({ lists: ["likes"], full: false })).toMatchObject({ state: "done", message: "增量读完：喜欢新增 0 条" });
+    const lastSuccess = (await directoryNow()).lastSyncedAt;
+    profileBrowser = fakeProfileBrowser({ likes: [{ result: 1, feeds: [sampleFeed] }] });
+    expect((await background({ lists: ["likes"], full: true })).message).toContain("只读到部分记录");
+    expect((await directoryNow()).lastSyncedAt).toBe(lastSuccess);
     // 停下
     profileBrowser = fakeProfileBrowser({ likes: [{ result: 1, pcursor: "p2", feeds: [sampleFeed] }] }, { onPage: () => { void fetch(`${server.baseUrl}/v1/kuaishou/sync/cancel`, { method: "POST", headers: auth, body: JSON.stringify({ accountId: "default" }) }); } });
     expect(await background({ lists: ["likes"], full: true })).toMatchObject({ state: "cancelled" });

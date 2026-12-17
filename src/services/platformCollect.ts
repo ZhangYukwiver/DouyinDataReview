@@ -67,12 +67,15 @@ export function shouldAutoCollect({ platform, auto, loggedIn, busy, lastSyncedAt
 
 // ---------- 采集 ----------
 
-type Job = { type?: "login" | "sync"; state: string; message: string; full?: boolean } | null;
-const running = (job: Job) => job !== null && ["starting", "login", "syncing"].includes(job.state);
+type Job = { id: string; type?: "login" | "sync"; state: string; message: string; full?: boolean; verified?: boolean } | null;
+const running = (job: Job) => job != null && ["starting", "login", "syncing"].includes(job.state);
+const finished = (job: Job) => job != null && ["done", "failed", "cancelled"].includes(job.state);
+export interface CollectControl { stopRequested: boolean; onStopFailed?: (message: string) => void }
 const pause = (milliseconds: number) => new Promise<void>((resolve) => { setTimeout(resolve, milliseconds); });
 
 /** 采集一次，做完返回一句话；已经有一轮在跑就跟着它，不另起一轮。失败抛错。 */
-export async function collectPlatform(connection: ExploreConnection, platform: CollectPlatform, accountId: string, { lists, full }: { lists: readonly string[]; full: boolean },
+export async function collectPlatform(connection: ExploreConnection, platform: CollectPlatform, accountId: string,
+  { lists, full, jobId, control }: { lists: readonly string[]; full: boolean; jobId?: string; control?: CollectControl },
   onProgress: (message: string, full: boolean) => void, intervalMs = 1_200): Promise<string> {
   let read: () => Promise<{ job: Job }>;
   let start: () => Promise<{ job?: Job }>;
@@ -89,29 +92,52 @@ export async function collectPlatform(connection: ExploreConnection, platform: C
     read = () => api.getHeyboxJob(connection);
     start = () => api.postHeybox(connection, "sync", { lists, full });
   }
+  const unknown = () => new Error("无法确认本轮采集状态，任务可能已被替换，请刷新后检查。");
+  if (!jobId && control?.stopRequested) return "已停止，未启动采集。";
   let { job } = await read();
-  if (running(job) && job?.type === "login") throw new Error("请等待登录完成后再采集。");
-  if (!running(job)) job = (await start()).job ?? null;
-  while (running(job)) {
-    onProgress(job!.message, job!.full ?? full);
+  if (!jobId && (job === null || finished(job))) {
+    if (control?.stopRequested) return "已停止，未启动采集。";
+    job = (await start()).job ?? null;
+  }
+  const expected = jobId ?? job?.id;
+  let stopping = false;
+  while (true) {
+    if (!job || !expected || job.id !== expected) throw unknown();
+    if (finished(job)) {
+      if (job.state === "failed") throw new Error(job.message || "采集失败，请重试。");
+      return job.message || (job.state === "cancelled" ? "已停止采集。" : "采集完成。");
+    }
+    if (!running(job)) throw unknown();
+    if (job.type === "login" && !(platform === "heybox" && job.state === "syncing" && job.verified)) throw new Error("请等待登录完成后再采集。");
+    onProgress(job.message, job.full ?? full);
+    if (control?.stopRequested && !stopping) {
+      try {
+        await stopCollect(connection, platform, accountId, expected);
+        stopping = true;
+      } catch (error) {
+        if (!control.onStopFailed) throw error;
+        control.stopRequested = false;
+        control.onStopFailed(error instanceof Error ? error.message : "停止请求失败，请重试。");
+      }
+    }
     await pause(intervalMs);
     job = (await read()).job;
   }
-  if (job?.state === "failed") throw new Error(job.message || "采集失败，请重试。");
-  return job?.message || (job?.state === "cancelled" ? "已停止采集。" : "采集完成。");
 }
 
-export async function stopCollect(connection: ExploreConnection, platform: CollectPlatform, accountId: string): Promise<void> {
+export async function stopCollect(connection: ExploreConnection, platform: CollectPlatform, accountId: string, jobId: string): Promise<void> {
+  let result: { ok?: boolean };
   if (platform === "bilibili") {
     const { api } = await workspacePacks.bilibili();
-    await api.cancelBilibiliJob(connection, accountId);
+    result = await api.cancelBilibiliJob(connection, accountId, jobId);
   } else if (platform === "kuaishou") {
     const { api } = await workspacePacks.kuaishou();
-    await api.cancelKuaishouSync(connection, accountId);
+    result = await api.cancelKuaishouSync(connection, accountId, jobId);
   } else {
     const { api } = await workspacePacks.heybox();
-    await api.postHeybox(connection, "cancel");
+    result = await api.postHeybox(connection, "cancel", { jobId });
   }
+  if (result.ok !== true) throw new Error("采集器没有确认停止本轮任务，请检查采集进度。");
 }
 
 export type PlatformRecord = { id: string; title: string; author: string | null; occurredAt: string | null };

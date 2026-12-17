@@ -136,7 +136,7 @@ import { KnowledgeWorkspace } from "./src/components/workspace/KnowledgeWorkspac
 import { workspacePacks, useWorkspacePack } from "./src/platforms/workspacePacks";
 import { PlatformFeedWorkspace } from "./src/components/workspace/PlatformFeedWorkspace";
 import { createDouyinFeed } from "./src/services/douyinFeed";
-import { collectKey, collectPlatform, COLLECT_LISTS, COLLECT_PLATFORMS, loadCollectPrefs, saveCollectPrefs, shouldAutoCollect, stopCollect, type CollectPlatform, type CollectState } from "./src/services/platformCollect";
+import { collectKey, collectPlatform, COLLECT_LISTS, COLLECT_PLATFORMS, loadCollectPrefs, saveCollectPrefs, shouldAutoCollect, type CollectControl, type CollectPlatform, type CollectState } from "./src/services/platformCollect";
 import { CatalogWorkspace } from "./src/components/workspace/CatalogWorkspace";
 import { activeAccount, PlatformSwitcher, accountPath, type SetupPlatforms } from "./src/components/workspace/PlatformAccountList";
 import { LoginGate, useWorkspaceRead } from "./src/components/workspace/ContentWorkspaceControls";
@@ -354,7 +354,7 @@ function AppContent() {
   const [loginTarget, setLoginTarget] = useState<LoginPlatform | null>(null);
   const [collecting, setCollecting] = useState<Record<string, CollectState>>({});
   const [collectPrefs, setCollectPrefs] = useState(() => loadCollectPrefs());
-  const collectInFlightRef = useRef(new Set<string>());
+  const collectInFlightRef = useRef(new Map<string, CollectControl>());
   const collectTriedRef = useRef(new Map<string, number>());
   const autoCollectRef = useRef<() => void>(() => undefined);
   const [platformSelection, setPlatformSelection] = useState<{ platform: "bilibili" | "kuaishou"; connection: typeof workspaceConnection; previousId: string | null; group: AccountGroup }>();
@@ -2277,18 +2277,22 @@ function AppContent() {
   const browserConnection = collectorToken && !isDesktopApp() ? { baseUrl: collectorUrl, token: collectorToken, status: collectorStatus,
     onBusyChange: setSwitchingAccount, onChange: adoptBrowserLogin } : undefined;
   // B 站、快手、小黑盒各采各的；抖音的读取不再顺带它们
-  const collect = useCallback(async (platform: CollectPlatform, full = false) => {
+  const collect = useCallback(async (platform: CollectPlatform, full = false, jobId?: string) => {
     if (!workspaceConnection) return;
     const accountId = activeAccount(directory, platform)?.id ?? "default";
     const key = collectKey(platform, accountId);
     if (collectInFlightRef.current.has(key)) return;
-    collectInFlightRef.current.add(key);
+    const control: CollectControl = { stopRequested: false, onStopFailed: message => {
+      setCollecting(current => current[key]?.busy ? { ...current, [key]: { ...current[key], stopping: false } } : current);
+      showAlert("没能停下采集", message);
+    } };
+    collectInFlightRef.current.set(key, control);
     collectTriedRef.current.set(key, Date.now());
     // 点过「停止读取」后进度还会再来一两次，别把「正在停」冲掉
     const progress = (note: string | null, running: boolean) => setCollecting((current) => ({ ...current, [key]: { busy: true, full: running, stopping: current[key]?.busy === true && current[key].stopping === true, note } }));
     progress(null, full);
     try {
-      const note = await collectPlatform(workspaceConnection, platform, accountId, { lists: collectPrefs[platform].lists, full }, progress);
+      const note = await collectPlatform(workspaceConnection, platform, accountId, { lists: collectPrefs[platform].lists, full, jobId, control }, progress);
       setCollecting((current) => ({ ...current, [key]: { busy: false, full, note } }));
     } catch (error) {
       setCollecting((current) => ({ ...current, [key]: { busy: false, full, failed: true, note: error instanceof Error ? error.message : "采集失败，请重试。" } }));
@@ -2381,11 +2385,12 @@ function AppContent() {
       if (!workspaceConnection) return;
       const accountId = activeAccount(directory, platform)?.id ?? "default";
       const key = collectKey(platform, accountId);
-      const stopping = (value: boolean) => setCollecting((current) => (current[key]?.busy ? { ...current, [key]: { ...current[key], stopping: value } } : current));
-      stopping(true);
-      void stopCollect(workspaceConnection, platform, accountId).catch((e: Error) => { stopping(false); showAlert("没能停下采集", e.message); });
+      const control = collectInFlightRef.current.get(key);
+      if (!control) return;
+      control.stopRequested = true;
+      setCollecting(current => current[key]?.busy ? { ...current, [key]: { ...current[key], stopping: true } } : current);
     },
-    onLoggedIn: (platform) => void collect(platform),
+    onLoggedIn: (platform, jobId) => void collect(platform, false, jobId),
     prefs: collectPrefs,
     onChangePrefs: (platform, change) => setCollectPrefs((current) => {
       const next = { ...current, [platform]: { ...current[platform], ...change } };

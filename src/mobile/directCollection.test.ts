@@ -3,7 +3,7 @@ import { COLLECTION_TYPES, mergeCollectionPage, parseCollectionPage, type Collec
 
 const bridge = vi.hoisted(() => ({ prepare: vi.fn(), request: vi.fn() }));
 vi.mock("./nativeBridge", () => ({ nativeBridge: bridge }));
-import { syncAllContent } from "./directCollection";
+import { normalizeDirectPage, syncAllContent } from "./directCollection";
 
 const account = { id: "12345", nickname: "合成测试账号" };
 const makePage = (recordType: CollectionPage["recordType"]) => parseCollectionPage({
@@ -39,6 +39,25 @@ beforeEach(() => {
 });
 
 describe("native incremental collection", () => {
+  it("完整采集能跨过喜欢、收藏的 null 中间页，在 null 末页结束并保留本机存档", async () => {
+    const store = handlers(), request = bridge.request.getMockImplementation()!;
+    bridge.request.mockImplementation(async (value, body) => {
+      if (value.includes("history/read")) return JSON.stringify(content(false));
+      if (!/favorite\/|listcollection\//u.test(value)) return request(value, body);
+      const cursor = new URLSearchParams(body).get("cursor") ?? new URL(value).searchParams.get("max_cursor");
+      const page = { ...content(cursor === "0"), aweme_list: null };
+      return JSON.stringify(body ? { data: page } : page);
+    });
+    await syncAllContent("full", new AbortController().signal, store);
+    expect(contentCalls()).toHaveLength(5);
+    for (const { id } of COLLECTION_TYPES) {
+      expect(store.getSnapshot().collections[id].records).toHaveLength(1);
+      expect(store.getSnapshot().collections[id].incrementalReady).toBe(true);
+      expect(() => normalizeDirectPage({ has_more: 0 }, account, id, "0")).toThrow("format");
+      expect(() => normalizeDirectPage({ aweme_list: null }, account, id, "0")).toThrow("format");
+    }
+    expect(() => normalizeDirectPage({ aweme_list: null, has_more: 0 }, account, "watch_history", "0")).toThrow("format");
+  });
   it("updates all three types and stops each completed baseline at an existing event", async () => {
     const store = handlers();
     expect(await syncAllContent("incremental", new AbortController().signal, store)).toEqual({ watch_history: 0, liked_videos: 0, favorite_videos: 0 });

@@ -94,12 +94,12 @@ function normalizeKsJob(job: KuaishouLoginJob | null | undefined): UnifiedQrJob 
   };
 }
 
-// 小黑盒扫完码会在同一个任务里接着读记录：读起来了就算登录好了
+// 登录核验通过后交给采集面板跟踪同一个任务，首次读取可能已经结束。
 function normalizeHeyboxJob(job: HeyboxJob | null | undefined, qrDataUrl: (text: string) => string): UnifiedQrJob | null {
   if (!job || job.type !== "login") return null;
   return {
     id: job.id,
-    state: job.state === "syncing" ? "done" : job.state,
+    state: job.verified ? "done" : job.state === "syncing" ? "login" : job.state,
     qr: job.qr ? qrDataUrl(job.qr) : null,
     qrHint: "",
     interactive: false,
@@ -118,7 +118,7 @@ export interface PlatformQrLoginPanelProps {
   loggedIn?: boolean;
   accountName?: string | null;
   onClose: () => void;
-  onSuccess?: () => void | Promise<void>;
+  onSuccess?: (jobId?: string) => void | Promise<void>;
 }
 
 /**
@@ -153,7 +153,7 @@ export function PlatformQrLoginPanel({
   const notifiedSuccessRef = useRef(false);
   const autoStartedRef = useRef(false);
   // 采集器会留着上一次登录的任务（状态是「完成」）：只认这次打开后在跑的，不然一打开就当成登录成功关掉了
-  const ownJobRef = useRef(false);
+  const ownJobRef = useRef<string | null>(null);
   const activeJobRef = useRef<UnifiedQrJob | null>(null);
   activeJobRef.current = job;
 
@@ -161,18 +161,19 @@ export function PlatformQrLoginPanel({
     mountedRef.current = true;
     notifiedSuccessRef.current = false;
     autoStartedRef.current = false;
-    ownJobRef.current = false;
+    ownJobRef.current = null;
     return () => { mountedRef.current = false; };
   }, [platform, accountId, connection.baseUrl, connection.token]);
 
-  const notifySuccessOnce = useCallback(() => {
+  const notifySuccessOnce = useCallback((jobId?: string) => {
     if (notifiedSuccessRef.current) return;
     notifiedSuccessRef.current = true;
     setDone(true);
-    void onSuccess?.();
+    void onSuccess?.(jobId);
   }, [onSuccess]);
 
   const pollOnce = useCallback(async () => {
+    const pollingId = ownJobRef.current;
     let nextJob: UnifiedQrJob | null;
     let isNowLoggedIn: boolean;
     let name: string | null = null;
@@ -194,13 +195,18 @@ export function PlatformQrLoginPanel({
       isNowLoggedIn = nextJob?.state === "done" || loggedIn;
       name = accountName;
     }
-    if (!mountedRef.current) return null;
+    if (!mountedRef.current || pollingId !== ownJobRef.current) return null;
     setRemoteLoggedIn(isNowLoggedIn);
     setRemoteName(name);
-    if (isJobActive(nextJob)) ownJobRef.current = true;
+    if (!ownJobRef.current && nextJob && isJobActive(nextJob)) ownJobRef.current = nextJob.id;
     if (!ownJobRef.current) return null;
+    if (nextJob?.id !== ownJobRef.current) {
+      setError("登录任务已结束或被替换，请重新扫码。");
+      setJob(null);
+      return null;
+    }
     setJob(nextJob);
-    if (nextJob?.state === "done" && isNowLoggedIn) notifySuccessOnce();
+    if (nextJob.state === "done" && isNowLoggedIn) notifySuccessOnce(platform === "heybox" ? nextJob.id : undefined);
     else if (nextJob?.state === "failed" && nextJob.message) setError(nextJob.message);
     return nextJob;
   }, [accountId, accountName, connection, loggedIn, notifySuccessOnce, platform]);
@@ -214,15 +220,22 @@ export function PlatformQrLoginPanel({
       if (platform === "bilibili") {
         const { api } = await workspacePacks.bilibili();
         const res = await api.startBilibiliLogin(connection, accountId, { interactive, replace });
-        if (!mountedRef.current) return;
-        ownJobRef.current = true;
+        if (!mountedRef.current) {
+          if (!interactive) await api.cancelBilibiliJob(connection, accountId, res.job.id);
+          return;
+        }
+        ownJobRef.current = res.job.id;
         setJob(normalizeBiliJob(res.job));
       } else if (platform === "heybox") {
         const { api } = await workspacePacks.heybox();
-        if (replace) await api.postHeybox(connection, "cancel");
+        if (replace && ownJobRef.current) await api.postHeybox(connection, "cancel", { jobId: ownJobRef.current, loginOnly: true });
         const res = await api.postHeybox(connection, "login", { lists, full: false });
-        if (!mountedRef.current) return;
-        ownJobRef.current = true;
+        if (!res.job?.id) throw new Error("没有取得小黑盒登录任务，请重试。");
+        if (!mountedRef.current) {
+          await api.postHeybox(connection, "cancel", { jobId: res.job.id, loginOnly: true });
+          return;
+        }
+        ownJobRef.current = res.job.id;
         setJob(normalizeHeyboxJob(res.job, api.qrDataUrl));
       } else {
         const { api } = await workspacePacks.kuaishou();
@@ -231,8 +244,11 @@ export function PlatformQrLoginPanel({
           replace,
           fresh: remoteLoggedIn || replace,
         });
-        if (!mountedRef.current) return;
-        ownJobRef.current = true;
+        if (!mountedRef.current) {
+          if (!interactive) await api.cancelKuaishouLogin(connection, accountId, res.job.id);
+          return;
+        }
+        ownJobRef.current = res.job.id;
         setJob(normalizeKsJob(res.job));
       }
     } catch (reason) {
@@ -245,13 +261,15 @@ export function PlatformQrLoginPanel({
 
   const cancelLogin = useCallback(async () => {
     const current = activeJobRef.current;
+    if (!current) return;
     try {
       if (platform === "bilibili") {
         const { api } = await workspacePacks.bilibili();
         await api.cancelBilibiliJob(connection, accountId, current?.id);
       } else if (platform === "heybox") {
         const { api } = await workspacePacks.heybox();
-        await api.postHeybox(connection, "cancel");
+        const result = await api.postHeybox(connection, "cancel", { jobId: current.id, loginOnly: true });
+        if (!result.ok) return;
       } else {
         const { api } = await workspacePacks.kuaishou();
         await api.cancelKuaishouLogin(connection, accountId, current?.id);
@@ -260,17 +278,19 @@ export function PlatformQrLoginPanel({
       // 取消时忽略瞬时错误
     }
     if (!mountedRef.current) return;
+    ownJobRef.current = null;
     setJob(null);
     setError(null);
   }, [accountId, connection, platform]);
 
   // 打开就出码；后台已经有登录在跑就接着那一轮
   useEffect(() => {
+    if (autoStartedRef.current) return;
     let cancelled = false;
     void pollOnce().catch(() => null).then((current) => {
-      if (cancelled || !mountedRef.current || autoStartedRef.current || isJobActive(current)) return;
+      if (cancelled || !mountedRef.current || autoStartedRef.current) return;
       autoStartedRef.current = true;
-      void startLogin();
+      if (!isJobActive(current) && !notifiedSuccessRef.current) void startLogin();
     });
     return () => { cancelled = true; };
   }, [pollOnce, startLogin]);
@@ -385,7 +405,7 @@ export function PlatformQrLoginPanel({
           ) : active ? (
             <View style={styles.qrStateCenter}>
               <ActivityIndicator color={color.textMuted} size="small" />
-              <Text style={styles.qrStateHint}>正在获取二维码…</Text>
+              <Text style={styles.qrStateHint}>{job?.state === "login" ? job.message : "正在获取二维码…"}</Text>
             </View>
           ) : (
             <View style={styles.qrMask}>

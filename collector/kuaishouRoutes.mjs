@@ -127,6 +127,7 @@ export function createKuaishouRoutes({
   const service = createKuaishou({
     dataDirectory,
     resolveAccountDirectory: resolveDirectory,
+    getAccount: accountId => accountRegistry?.get?.(accountId),
     onAccountIdentity: updateIdentity,
     onSnapshot: updateLibrary,
     ...kuaishouOptions,
@@ -195,7 +196,7 @@ export function createKuaishouRoutes({
         return { status: 200, body: { job: service.syncJob(accountId) } };
       }
       if (method === "POST" && route === "/sync/cancel") {
-        return { status: 200, body: { ok: await service.cancelSync(accountId) } };
+        return { status: 200, body: { ok: await service.cancelSync(accountId, body?.jobId) } };
       }
       // async：在后台采，进度从 GET /sync 看；不带就等采完一起回
       if (method === "POST" && route === "/sync" && body?.async === true) {

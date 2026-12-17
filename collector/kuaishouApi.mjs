@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium, request as playwrightRequest } from "playwright-core";
@@ -459,16 +459,48 @@ export async function loadKuaishouSession(dataDirectory, { accountDirectory = nu
   return validateSession(raw);
 }
 
-export async function saveKuaishouSession(dataDirectory, value, { accountDirectory = null } = {}) {
+// userId 可能是数字 UID，也可能已经是主页 EID。两类编号只能各自比较。
+export function assertKuaishouIdentity(session, ...bindings) {
+  const ids = new Map();
+  const mismatch = () => { throw new KuaishouError("kuaishou_account_mismatch", "快手账号与本地记录不符，请登录原账号或添加新账号。"); };
+  const kind = (value) => /^\d+$/u.test(value) ? "uid" : "eid";
+  const cookieIds = (session.cookies ?? []).filter(c => c.name === "userId").map(c => c.value);
+  for (const id of [session.uid, session.eid, ...cookieIds]) {
+    if (!id) continue;
+    if (ids.has(kind(id)) && ids.get(kind(id)) !== String(id)) mismatch();
+    ids.set(kind(id), String(id));
+  }
+  for (const binding of bindings) {
+    const expected = [binding?.uid, binding?.eid].filter(Boolean);
+    if (expected.length && !expected.some(id => ids.has(kind(id)))) mismatch();
+    for (const id of expected) if (ids.has(kind(id)) && ids.get(kind(id)) !== String(id)) mismatch();
+  }
+}
+
+export function applyKuaishouOwnerId(session, value, ...bindings) {
+  const id = String(value ?? "").trim();
+  if (!/^[\w-]{1,64}$/u.test(id)) return;
+  const owner = /^\d+$/u.test(id) ? { uid: id } : { eid: id };
+  assertKuaishouIdentity({ ...session, ...owner }, session, ...bindings);
+  Object.assign(session, owner);
+  session.uid ??= id;
+}
+
+export async function saveKuaishouSession(dataDirectory, value, { accountDirectory = null, signal, onCommit } = {}) {
   const session = validateSession(value);
   const directory = resolveKuaishouDirectory(dataDirectory, accountDirectory);
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const destination = path.join(directory, SESSION_FILE);
   const temporary = `${destination}.${randomUUID()}.tmp`;
   const payload = { ...session, savedAt: new Date().toISOString() };
-  await writeFile(temporary, JSON.stringify(payload, null, 2), { mode: 0o600 });
-  await rename(temporary, destination);
-  await chmod(destination, 0o600);
+  try {
+    await writeFile(temporary, JSON.stringify(payload, null, 2), { mode: 0o600, signal });
+    signal?.throwIfAborted();
+    onCommit?.();
+    await rename(temporary, destination);
+  } finally {
+    await rm(temporary, { force: true });
+  }
   return payload;
 }
 
@@ -592,6 +624,8 @@ export class KuaishouApiClient {
     this.signer = signer;
     this.contextLease = null;
     this.retiredContexts = new Set();
+    this.closed = false;
+    this.pendingWrite = Promise.resolve();
   }
 
   cookie(name, host = "www.kuaishou.com") {
@@ -646,13 +680,16 @@ export class KuaishouApiClient {
   }
 
   async close() {
+    this.closed = true;
     this.retireCurrentContext();
-    await Promise.all([...this.retiredContexts].map((lease) => this.disposeContextLease(lease)));
+    await Promise.all([this.pendingWrite, ...[...this.retiredContexts].map((lease) => this.disposeContextLease(lease))]);
   }
 
   async persistSession() {
-    if (this.accountDirectory || this.dataDirectory) {
-      this.session = await saveKuaishouSession(this.dataDirectory, this.session, { accountDirectory: this.accountDirectory });
+    if (!this.closed && (this.accountDirectory || this.dataDirectory)) {
+      const write = this.pendingWrite.then(() => saveKuaishouSession(this.dataDirectory, this.session, { accountDirectory: this.accountDirectory }));
+      this.pendingWrite = write.catch(() => {});
+      this.session.savedAt = (await write).savedAt;
     }
   }
 
@@ -712,7 +749,7 @@ export class KuaishouApiClient {
       const status = response.status();
       if (!allowErrorStatus) {
         if (status === 401 || status === 403) {
-          throw new KuaishouError("kuaishou_login_required", `快手接口返回 HTTP ${status}，请重新登录或检查验证状态。`);
+          throw Object.assign(new KuaishouError("kuaishou_login_required", `快手接口返回 HTTP ${status}，请重新登录或检查验证状态。`), { sessionExpired: status === 401 });
         }
         if (status === 429) {
           throw new KuaishouError("rate_limited", "快手接口触发限流，请稍后再试。", 429);
@@ -730,13 +767,13 @@ export class KuaishouApiClient {
         throw new KuaishouError("response_too_large", "快手接口响应超过允许容量。", 502);
       }
       const state = await context.storageState();
-      if (this.session === requestSession && Array.isArray(state?.cookies) && state.cookies.length) {
+      signal?.throwIfAborted();
+      if (!this.closed && this.session === requestSession && Array.isArray(state?.cookies) && state.cookies.length) {
         const merged = kuaishouSessionCookies(state.cookies);
         if (hasKuaishouLoginCookie(merged)) {
+          assertKuaishouIdentity({ ...this.session, cookies: merged });
           this.session.cookies = merged;
-          if (this.accountDirectory || this.dataDirectory) {
-            await saveKuaishouSession(this.dataDirectory, this.session, { accountDirectory: this.accountDirectory }).catch(() => {});
-          }
+          await this.persistSession().catch(() => {});
         }
       }
       return { status, text: buffer.toString("utf8"), buffer, headers: responseHeaders };
@@ -776,11 +813,17 @@ export class KuaishouApiClient {
     if (Array.isArray(parsed?.errors) && parsed.errors.length) {
       const first = parsed.errors[0];
       const msg = String(first?.message ?? "快手 GraphQL 请求失败");
-      if (/login|auth|cookie|token|unauthenticated/iu.test(msg)) {
-        throw new KuaishouError("kuaishou_login_required", "快手登录已失效，请重新登录。");
-      }
-      if (/captcha|verify|risk|slide/iu.test(msg)) {
+      if (/captcha|verify|verification|risk|slide|验证/iu.test(msg)) {
         throw new KuaishouError("verification_required", "快手触发安全验证，请在浏览器完成验证后重试。");
+      }
+      if (/rate.?limit|too many requests|限流|频繁/iu.test(msg)) {
+        throw new KuaishouError("rate_limited", "快手接口触发限流，请稍后再试。", 429);
+      }
+      if (first?.extensions?.code === "UNAUTHENTICATED" || /login required|please log in|not logged in|unauthenticated|not authenticated|(?:cookie|token).*?(?:expired|invalid)|未登录|请先登录|登录已?失效/iu.test(msg)) {
+        throw Object.assign(new KuaishouError("kuaishou_login_required", "快手登录已失效，请重新登录。"), { sessionExpired: true });
+      }
+      if (/login|log in|auth|cookie|token/iu.test(msg)) {
+        throw new KuaishouError("kuaishou_login_required", "快手未能确认登录状态，请检查登录或验证状态。");
       }
       throw new KuaishouError("kuaishou_graphql_error", msg, 502);
     }
@@ -877,10 +920,7 @@ export class KuaishouApiClient {
       const owner = ownerPayload?.visionOwnerInfo;
       if (owner && (owner.id || owner.name)) {
         ownerVerified = true;
-        if (typeof owner.id === "string" && /^[\w-]{4,64}$/u.test(owner.id)) {
-          this.session.eid = owner.id;
-          if (!this.session.uid) this.session.uid = owner.id;
-        }
+        applyKuaishouOwnerId(this.session, owner.id);
         if (typeof owner.name === "string" && owner.name.trim()) {
           this.session.nickname = owner.name.trim().slice(0, 120);
         }
@@ -888,8 +928,9 @@ export class KuaishouApiClient {
           this.session.avatar = owner.avatar.replace(/^http:\/\//iu, "https://").slice(0, 2048);
         }
       }
-    } catch {
-      // 回退到 visionProfileUserList 探活（兼容单测与旧版接口）
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (!["schema_changed", "kuaishou_graphql_error", "http_error"].includes(error?.code)) throw error;
     }
 
     if (!ownerVerified) {
@@ -911,10 +952,13 @@ export class KuaishouApiClient {
         if (typeof profile?.headurl === "string" && /^https?:\/\//iu.test(profile.headurl) && !this.session.avatar) {
           this.session.avatar = profile.headurl.replace(/^http:\/\//iu, "https://").slice(0, 2048);
         }
-      } catch {
+      } catch (error) {
+        if (error?.sessionExpired || error?.code === "kuaishou_account_mismatch") throw error;
         // 资料接口失败不影响已通过探活的会话校验
       }
     }
+    signal?.throwIfAborted();
+    assertKuaishouIdentity(this.session);
     await this.persistSession();
     return {
       loggedIn: true,
@@ -1067,6 +1111,7 @@ export async function loginKuaishouWithBrowser({
   interactive = false,
   fresh = false,
   onQr = null,
+  checkIdentity, onCommit,
 } = {}) {
   const directory = resolveKuaishouDirectory(dataDirectory, accountDirectory);
   await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -1128,24 +1173,9 @@ export async function loginKuaishouWithBrowser({
       await page.goto(KUAISHOU_CREATOR_ORIGIN, { waitUntil: "domcontentloaded", timeout: 12_000 });
       await delay(800, undefined, { signal });
       cookies = kuaishouSessionCookies(await context.cookies());
-    } catch { /* 创作者后台同步失败不影响主站直连 */ }
+    } catch { signal?.throwIfAborted(); /* 创作者后台同步失败不影响主站直连 */ }
     const userAgent = validateKuaishouUserAgent(await page.evaluate(() => navigator.userAgent).catch(() => DEFAULT_KUAISHOU_USER_AGENT));
-    const saved = await saveKuaishouSession(dataDirectory, { version: 1, userAgent, cookies }, { accountDirectory: directory });
-    const client = new KuaishouApiClient(saved, { dataDirectory, accountDirectory: directory, requestFactory });
-    try {
-      return await client.verifySession({ signal });
-    } catch {
-      return {
-        loggedIn: true,
-        uid: saved.uid,
-        nickname: saved.nickname,
-        avatar: saved.avatar,
-        hasCreatorSession: hasKuaishouCreatorCookie(saved.cookies),
-        savedAt: saved.savedAt,
-      };
-    } finally {
-      await client.close();
-    }
+    return await commitLogin({ dataDirectory, directory, cookies, userAgent, requestFactory, signal, checkIdentity, onCommit, verify: true });
   } finally {
     signal?.removeEventListener("abort", close);
     await close();
@@ -1160,30 +1190,36 @@ export async function importKuaishouCookieSession({
   verify = true,
   requestFactory = playwrightRequest,
   signal,
+  checkIdentity, onCommit,
 } = {}) {
   const directory = resolveKuaishouDirectory(dataDirectory, accountDirectory);
   const cookies = parseCookieHeader(cookie);
   if (!hasKuaishouLoginCookie(cookies)) {
     throw new KuaishouError("invalid_request", "Cookie 中未找到有效的快手登录凭据（如 kuaishou.server.web_st / passToken / userId）。", 400);
   }
-  const saved = await saveKuaishouSession(dataDirectory, {
-    version: 1,
-    userAgent: validateKuaishouUserAgent(userAgent),
-    cookies,
-  }, { accountDirectory: directory });
-  if (!verify) {
+  return commitLogin({ dataDirectory, directory, cookies, userAgent, requestFactory, signal, checkIdentity, onCommit, verify });
+}
+
+async function commitLogin({ dataDirectory, directory, cookies, userAgent, requestFactory, signal, checkIdentity, onCommit, verify }) {
+  signal?.throwIfAborted();
+  // 校验过程中刷新到的 Cookie 也只留在内存里。
+  const client = new KuaishouApiClient({ version: 1, userAgent, cookies }, { requestFactory });
+  try {
+    if (verify) await client.verifySession({ signal });
+    const current = await readKuaishouStatus(dataDirectory, { accountDirectory: directory });
+    assertKuaishouIdentity(client.session, current);
+    await checkIdentity?.(client.session);
+    signal?.throwIfAborted();
+    const saved = await saveKuaishouSession(dataDirectory, client.session, { accountDirectory: directory, signal, onCommit });
     return {
       loggedIn: true,
       uid: saved.uid,
+      eid: saved.eid,
       nickname: saved.nickname,
       avatar: saved.avatar,
       hasCreatorSession: hasKuaishouCreatorCookie(saved.cookies),
       savedAt: saved.savedAt,
     };
-  }
-  const client = new KuaishouApiClient(saved, { dataDirectory, accountDirectory: directory, requestFactory });
-  try {
-    return await client.verifySession({ signal });
   } finally {
     await client.close();
   }

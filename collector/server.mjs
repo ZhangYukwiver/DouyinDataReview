@@ -586,6 +586,7 @@ export async function startCollectorServer({
   // 正在登录或导入凭据的那个连接：工作台问它有没有弹出验证、要它把验证窗口亮出来
   let activeBrowserConnection = null;
   let pendingBrowser = null;
+  const verificationConnection = () => activeBrowserConnection ?? pendingBrowser?.connection;
   const clearPendingBrowser = async (id) => {
     if (!pendingBrowser || (id && pendingBrowser.id !== id)) return;
     const pending = pendingBrowser; pendingBrowser = null;
@@ -1062,7 +1063,7 @@ export async function startCollectorServer({
     }
 
     let heyboxBody;
-    if (heybox && request.method === "POST" && ["/v1/heybox/login", "/v1/heybox/sync"].includes(url.pathname)) {
+    if (heybox && request.method === "POST" && ["/v1/heybox/login", "/v1/heybox/sync", "/v1/heybox/cancel"].includes(url.pathname)) {
       try { heyboxBody = await readJsonBody(request); }
       catch { sendJson(response, 400, { error: "invalid_request", message: "请求格式无效。" }); return; }
     }
@@ -1309,7 +1310,7 @@ export async function startCollectorServer({
           return;
         }
         if (request.method === "GET" && url.pathname === "/v1/browser/verification") {
-          const state = await activeBrowserConnection?.verification?.().catch(() => null);
+          const state = await verificationConnection()?.verification?.().catch(() => null);
           sendJson(response, 200, { verifying: state?.verifying === true, sms: state?.verifying ? state.sms ?? null : null });
           return;
         }
@@ -1318,13 +1319,16 @@ export async function startCollectorServer({
           const body = await readJsonBody(request);
           if (!["choose", "send", "submit"].includes(body.action) || (body.action === "submit" && !/^\d{4,8}$/u.test(String(body.code ?? ""))))
             throw new BrowserConnectionError("verification_invalid", "验证码要填 4 到 8 位数字。", 400);
-          if (typeof activeBrowserConnection?.smsVerify !== "function") throw new BrowserConnectionError("browser_login_not_running", "现在没有在等验证。");
-          sendJson(response, 200, { ok: await activeBrowserConnection.smsVerify(body.action, String(body.code ?? "")) });
+          const connection = verificationConnection();
+          if (typeof connection?.smsVerify !== "function") throw new BrowserConnectionError("browser_login_not_running", "现在没有在等验证。");
+          sendJson(response, 200, { ok: await connection.smsVerify(body.action, String(body.code ?? "")) });
           return;
         }
         if (request.method === "POST" && url.pathname === "/v1/browser/login-window") {
-          if (typeof activeBrowserConnection?.revealVerification === "function") await activeBrowserConnection.revealVerification();
-          else if (typeof browserLoginPage?.reveal === "function") browserLoginPage.reveal();
+          const connection = verificationConnection();
+          const page = browserLoginPage ?? pendingBrowser?.page;
+          if (typeof connection?.revealVerification === "function") await connection.revealVerification();
+          else if (typeof page?.reveal === "function") page.reveal();
           else throw new BrowserConnectionError("browser_login_not_running", "现在没有在等登录，请重新点扫码登录。");
           sendJson(response, 200, {});
           return;
@@ -1419,6 +1423,7 @@ export async function startCollectorServer({
               return;
             }
             activeBrowserConnection = pending.connection;
+            browserLoginPage = pending.page;
             const identity = await browserIdentity(pending.connection, pending.page);
             if (identity.uid !== pending.identity.uid) { await clearPendingBrowser(); throw new BrowserConnectionError("account_mismatch", "浏览器里的账号已经变化，请重新连接并确认。"); }
             // Transfer ownership out of the pending slot before switching. The

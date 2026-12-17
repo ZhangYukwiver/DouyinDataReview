@@ -22,7 +22,7 @@ function fakeServer(state) {
     const expected = signHeybox(url.pathname, Number(url.searchParams.get("_time")), url.searchParams.get("nonce"));
     const reply = body => new Response(JSON.stringify(body), { status: 200 });
     if (url.searchParams.get("hkey") !== expected) return reply({ status: "failed", msg: "非法请求" });
-    const failure = state.fail?.(url, calls);
+    const failure = await state.fail?.(url, calls);
     if (failure) return reply(failure);
     const offset = Number(url.searchParams.get("offset"));
     const limit = Number(url.searchParams.get("limit"));
@@ -50,6 +50,50 @@ const create = state => {
 const run = async (heybox, type) => { heybox.start(type); await heybox.idle(); return heybox.status(); };
 
 describe("小黑盒", () => {
+  it("登录核验通过前不覆盖旧账号，失败时保留原会话", async () => {
+    const state = { id: "42", qr: ["ok"], history: [], favorites: [] };
+    const { heybox } = create(state);
+    const previous = await run(heybox, "login");
+    const restoring = Promise.withResolvers(), reply = Promise.withResolvers();
+    Object.assign(state, { id: "77", qr: ["ok"], fail: url => {
+      if (url.pathname === "/account/restore_login") { restoring.resolve(); return reply.promise; }
+    } });
+    heybox.start("login");
+    await restoring.promise;
+    expect(await heybox.status()).toMatchObject({ account: previous.account, job: { state: "login", verified: false, qr: null } });
+    reply.resolve({ status: "relogin" });
+    await heybox.idle();
+    expect(await heybox.status()).toMatchObject({ account: previous.account, job: { state: "failed", verified: false } });
+  });
+
+  it("登录任务完成核验后可以按原 ID 停止读取，过时的扫码取消不会误停", async () => {
+    const entered = Promise.withResolvers(), release = Promise.withResolvers();
+    const { heybox } = create({ id: "42", qr: ["ok"], history: [], favorites: [], fail: url => {
+      if (url.pathname.endsWith("/history/visit")) { entered.resolve(); return release.promise; }
+    } });
+    const { id } = heybox.start("login");
+    await entered.promise;
+    expect(await heybox.status()).toMatchObject({ account: { id: "42" }, job: { id, type: "login", verified: true, state: "syncing" } });
+    const cancel = body => heybox.handle({ method: "POST", pathname: "/v1/heybox/cancel", loopback: true, body });
+    expect((await cancel({ jobId: "old" })).body.ok).toBe(false);
+    expect((await cancel({ jobId: id, loginOnly: true })).body.ok).toBe(false);
+    const cancelling = cancel({ jobId: id });
+    release.resolve(null);
+    expect((await cancelling).body.ok).toBe(true);
+    expect((await heybox.status()).job).toMatchObject({ id, state: "cancelled" });
+  });
+
+  it.each([{ links: [], has_next: 1 }, { links: [{}], has_next: 0 }])("收藏有空白中间页或整页无法识别时，保留全部 31 条及上次成功时间 %j", async page => {
+    const state = { id: "42", qr: ["ok"], history: [], favorites: Array.from({ length: 31 }, (_, i) => favorite(i + 1)) };
+    const { heybox } = create(state);
+    const original = await run(heybox, "login");
+    state.fail = url => url.pathname.endsWith("/v2/links") && url.searchParams.get("offset") === "30" ? { status: "ok", result: page } : null;
+    heybox.start("sync", { lists: ["favorites"], full: true });
+    await heybox.idle();
+    const result = await heybox.status();
+    expect(result.job).toMatchObject({ state: "failed", error: "heybox_pagination_incomplete" });
+    expect(result.snapshot).toEqual(original.snapshot);
+  });
   it("签名对得上真实网页抓到的值", () => {
     expect(signHeybox("/bbs/app/feeds", 1775022418, "0EA78E147DF3177C810D8AA032566199")).toBe("XTII792");
     expect(signHeybox("/bbs/app/feeds/", 1775022418, "0EA78E147DF3177C810D8AA032566199")).toBe("XTII792");
