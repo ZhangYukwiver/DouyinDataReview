@@ -6,6 +6,7 @@ import { saveVideoCopies } from "../desktop/videoDownloads.mjs";
 import {
   KuaishouApiClient,
   KuaishouError,
+  assertKuaishouIdentity,
   clearKuaishouSession,
   importKuaishouCookieSession,
   loadKuaishouSession,
@@ -35,7 +36,8 @@ export { KuaishouError };
 export function syncSummary({ added, lists, warnings }, full) {
   const labels = { likes: "喜欢", favorites: "收藏" };
   const counts = Object.keys(added).map((key) => `${labels[key]}${full ? ` ${lists[key].count}` : `新增 ${added[key]}`} 条`);
-  return [`${full ? "读完了" : "增量读完"}：${counts.join("、")}`, ...warnings].join("。");
+  const summary = warnings.length ? "只读到部分记录" : full ? "读完了" : "增量读完";
+  return [`${summary}：${counts.join("、")}`, ...warnings].join("。");
 }
 
 export class KuaishouRuntime {
@@ -43,6 +45,7 @@ export class KuaishouRuntime {
     dataDirectory,
     accountDirectory = null,
     accountId = "default",
+    getAccount = () => null,
     requestFactory = playwrightRequest,
     openLoginContext,
     signer = undefined,
@@ -55,6 +58,8 @@ export class KuaishouRuntime {
     this.dataDirectory = dataDirectory;
     this.accountDirectory = resolveKuaishouDirectory(dataDirectory, accountDirectory);
     this.accountId = accountId;
+    this.getAccount = () => getAccount(accountId);
+    this.changingSession = false;
     this.requestFactory = requestFactory;
     this.openLoginContext = openLoginContext;
     this.configuredSigner = signer;
@@ -87,7 +92,16 @@ export class KuaishouRuntime {
   }
 
   isBusy() {
-    return Boolean(this.loginController || this.exportController || this.syncJob?.state === "syncing" || this.downloader.hasActive());
+    return Boolean(this.changingSession || this.loginController || this.exportController || this.syncJob?.state === "syncing" || this.downloader.hasActive());
+  }
+
+  requireIdle() {
+    if (this.isBusy()) throw new KuaishouError("kuaishou_busy", "快手任务正在进行，请先完成或停止当前任务。");
+  }
+
+  async checkIdentity(session) {
+    const snapshot = await readKuaishouSnapshot(this.accountDirectory);
+    assertKuaishouIdentity(session, this.getAccount(), snapshot?.account);
   }
 
   async resolveSigner() {
@@ -99,22 +113,32 @@ export class KuaishouRuntime {
   }
 
   async getApi() {
-    if (this.api) return this.api;
+    if (this.changingSession || this.loginController) throw new KuaishouError("kuaishou_busy", "正在更新快手登录状态，请稍候。");
+    if (!this.api) {
+      const pending = this.openApi();
+      this.api = pending;
+      pending.catch(() => { if (this.api === pending) this.api = null; });
+    }
+    return this.api;
+  }
+
+  async openApi() {
     const session = await loadKuaishouSession(this.dataDirectory, { accountDirectory: this.accountDirectory });
+    if (session.expiredAt) throw Object.assign(new KuaishouError("kuaishou_login_required", "快手登录已失效，请重新登录。"), { sessionExpired: true });
+    assertKuaishouIdentity(session, this.getAccount());
     const signer = await this.resolveSigner();
-    this.api = new KuaishouApiClient(session, {
+    return new KuaishouApiClient(session, {
       dataDirectory: this.dataDirectory,
       accountDirectory: this.accountDirectory,
       requestFactory: this.requestFactory,
       signer,
     });
-    return this.api;
   }
 
   async resetApi() {
     const current = this.api;
     this.api = null;
-    await current?.close().catch(() => {});
+    await current?.then(api => api.close()).catch(() => {});
   }
 
   async status() {
@@ -134,17 +158,16 @@ export class KuaishouRuntime {
     };
   }
 
-  async login({ signal, interactive = false, fresh = false, onQr = null } = {}) {
-    if (this.loginController) {
-      throw new KuaishouError("kuaishou_busy", "快手登录任务正在进行中，请先完成或取消当前登录。");
-    }
+  async login({ signal, interactive = false, fresh = false, onQr = null, onComplete } = {}) {
+    this.requireIdle();
+    signal?.throwIfAborted();
     const controller = new AbortController();
     this.loginController = controller;
     const abort = () => controller.abort();
     signal?.addEventListener("abort", abort, { once: true });
     try {
       await this.resetApi();
-      return await loginKuaishouWithBrowser({
+      const account = await loginKuaishouWithBrowser({
         dataDirectory: this.dataDirectory,
         accountDirectory: this.accountDirectory,
         signal: controller.signal,
@@ -153,17 +176,20 @@ export class KuaishouRuntime {
         interactive,
         fresh,
         onQr,
+        checkIdentity: session => this.checkIdentity(session),
+        onCommit: () => { this.committingLogin = true; },
       });
+      await onComplete?.(account);
+      return account;
     } finally {
+      this.committingLogin = false;
       signal?.removeEventListener("abort", abort);
       if (this.loginController === controller) this.loginController = null;
     }
   }
 
   startLoginJob({ interactive = false, fresh = false, onComplete = null } = {}) {
-    if (this.loginController) {
-      throw new KuaishouError("kuaishou_busy", "快手登录任务正在进行中，请先完成或取消当前登录。", 409);
-    }
+    this.requireIdle();
     const controller = new AbortController();
     this.loginController = controller;
     const job = {
@@ -192,6 +218,8 @@ export class KuaishouRuntime {
           requestFactory: this.requestFactory,
           interactive,
           fresh,
+          checkIdentity: session => this.checkIdentity(session),
+          onCommit: () => { this.committingLogin = true; },
           onQr: (qrState) => {
             if (!qrState || controller.signal.aborted) return;
             job.state = "login";
@@ -205,9 +233,9 @@ export class KuaishouRuntime {
         });
         job.qr = null;
         job.qrHint = "";
+        await onComplete?.(account);
         job.state = "done";
         job.message = account?.nickname ? `已登录快手：${account.nickname}` : "快手登录成功。";
-        await onComplete?.(account);
       } catch (error) {
         job.qr = null;
         job.qrHint = "";
@@ -217,6 +245,7 @@ export class KuaishouRuntime {
         job.message = aborted ? "已取消快手登录。" : (error instanceof Error ? error.message : "快手登录失败，请重试。");
       } finally {
         job.finishedAt = new Date().toISOString();
+        this.committingLogin = false;
         if (this.loginController === controller) this.loginController = null;
         if (this.loginPromise === run) this.loginPromise = null;
       }
@@ -228,31 +257,45 @@ export class KuaishouRuntime {
 
   async cancelLogin(jobId = null) {
     if (jobId && this.loginJob && this.loginJob.id !== jobId) return false;
-    if (!this.loginController) return false;
+    if (!this.loginController || this.committingLogin) return false;
     const pending = this.loginPromise;
     this.loginController.abort();
     if (pending) await pending.catch(() => {});
     return true;
   }
 
-  async importSession({ cookie, userAgent, verify = true } = {}, { signal } = {}) {
-    await this.resetApi();
-    return importKuaishouCookieSession({
+  async changeSession(work, onComplete) {
+    this.requireIdle();
+    this.changingSession = true;
+    try {
+      await this.resetApi();
+      const result = await work();
+      await onComplete?.(result);
+      return result;
+    } finally {
+      this.changingSession = false;
+    }
+  }
+
+  async importSession({ cookie, userAgent, verify = true } = {}, { signal, onComplete } = {}) {
+    return this.changeSession(() => importKuaishouCookieSession({
       dataDirectory: this.dataDirectory,
       accountDirectory: this.accountDirectory,
       cookie,
       userAgent,
       verify,
+      checkIdentity: session => this.checkIdentity(session),
       requestFactory: this.requestFactory,
       signal,
-    });
+    }), onComplete);
   }
 
-  async logout() {
-    await this.liveRooms.closeAll();
-    await this.resetApi();
-    await clearKuaishouSession(this.dataDirectory, { accountDirectory: this.accountDirectory });
-    return { loggedIn: false, accountId: this.accountId };
+  async logout(onComplete) {
+    return this.changeSession(async () => {
+      await this.liveRooms.closeAll();
+      await clearKuaishouSession(this.dataDirectory, { accountDirectory: this.accountDirectory });
+      return { loggedIn: false, accountId: this.accountId };
+    }, onComplete);
   }
 
   async feed(options = {}, { signal } = {}) {
@@ -280,17 +323,19 @@ export class KuaishouRuntime {
     return readKuaishouProfile(api, options, { signal });
   }
 
-  async syncRecords(options = {}, { signal } = {}) {
-    if (this.exportController) {
+  async syncRecords(options = {}, { signal, onComplete, onExpired } = {}) {
+    if (this.exportController || this.loginController || this.changingSession || (this.syncJob?.state === "syncing" && signal !== this.syncController.signal)) {
       throw new KuaishouError("kuaishou_busy", "正在采集快手记录，请稍候。", 409);
     }
+    signal?.throwIfAborted();
     const controller = new AbortController();
     this.exportController = controller;
     const abort = () => controller.abort();
     signal?.addEventListener("abort", abort, { once: true });
     try {
       const api = await this.getApi();
-      return await exportKuaishouRecords(api, {
+      const result = await exportKuaishouRecords(api, {
+        boundAccount: this.getAccount(),
         dataDirectory: this.dataDirectory,
         accountDirectory: this.accountDirectory,
         accountId: this.accountId,
@@ -304,8 +349,13 @@ export class KuaishouRuntime {
         pace: this.recordsPace,
         signal: controller.signal,
       });
+      await onComplete?.(result);
+      return result;
     } catch (error) {
-      if (error?.sessionExpired) await this.markSessionExpired().catch(() => {});
+      if (error?.sessionExpired) {
+        await this.markSessionExpired().catch(() => {});
+        await onExpired?.();
+      }
       throw error;
     } finally {
       signal?.removeEventListener("abort", abort);
@@ -315,9 +365,14 @@ export class KuaishouRuntime {
 
   // 登录资料留着（主页编号等还要用），只记下它已经失效；重新扫码会写一份新的
   async markSessionExpired() {
-    const session = await loadKuaishouSession(this.dataDirectory, { accountDirectory: this.accountDirectory });
-    await saveKuaishouSession(this.dataDirectory, { ...session, expiredAt: new Date().toISOString() }, { accountDirectory: this.accountDirectory });
-    await this.resetApi();
+    this.changingSession = true;
+    try {
+      await this.resetApi();
+      const session = await loadKuaishouSession(this.dataDirectory, { accountDirectory: this.accountDirectory });
+      if (!session.expiredAt) await saveKuaishouSession(this.dataDirectory, { ...session, expiredAt: new Date().toISOString() }, { accountDirectory: this.accountDirectory });
+    } finally {
+      this.changingSession = false;
+    }
   }
 
   readSyncJob() {
@@ -326,7 +381,7 @@ export class KuaishouRuntime {
 
   /** 后台采集：run 是真正去读的那一步（service 传进来，读完还要更新账号和内容库） */
   startSyncJob(full, run) {
-    if (this.syncJob?.state === "syncing" || this.exportController) throw new KuaishouError("kuaishou_busy", "正在采集快手记录，请稍候。", 409);
+    this.requireIdle();
     const controller = new AbortController();
     const job = {
       id: randomUUID(), accountId: this.accountId, type: "sync", full, state: "syncing",
@@ -350,8 +405,8 @@ export class KuaishouRuntime {
     return { ...job };
   }
 
-  async cancelSync() {
-    if (this.syncJob?.state !== "syncing") return false;
+  async cancelSync(jobId) {
+    if (this.syncJob?.state !== "syncing" || (jobId && jobId !== this.syncJob.id)) return false;
     this.syncController.abort();
     await this.syncPromise;
     return true;
@@ -374,6 +429,7 @@ export class KuaishouRuntime {
       } catch { /* fall back to saving the supplied metadata */ }
     }
     const account = await readKuaishouStatus(this.dataDirectory, { accountDirectory: this.accountDirectory });
+    if (account.uid) assertKuaishouIdentity(account, this.getAccount());
     return saveManualKuaishouItem(this.accountDirectory, {
       accountId: this.accountId,
       account,
@@ -419,7 +475,7 @@ export class KuaishouRuntime {
     this.loginController?.abort();
     this.syncController?.abort();
     this.exportController?.abort();
-    await this.syncPromise;
+    await Promise.all([this.loginPromise, this.syncPromise]);
     await this.liveRooms.closeAll().catch(() => {});
     await this.downloader.close().catch(() => {});
     await this.resetApi();
@@ -465,8 +521,7 @@ export function createKuaishou({
 
     async login(accountId = "default", options = {}) {
       const { runtime } = runtimeFor(accountId);
-      const account = await runtime.login(options);
-      await onAccountIdentity({ accountId, account, loggedIn: true });
+      const account = await runtime.login({ ...options, onComplete: account => onAccountIdentity({ accountId, account, loggedIn: true }) });
       return { ...account, accountId };
     },
 
@@ -491,43 +546,26 @@ export function createKuaishou({
 
     async importSession(accountId = "default", payload = {}, options = {}) {
       const { runtime } = runtimeFor(accountId);
-      const account = await runtime.importSession(payload, options);
-      await onAccountIdentity({ accountId, account, loggedIn: true });
+      const account = await runtime.importSession(payload, { ...options, onComplete: account => onAccountIdentity({ accountId, account, loggedIn: true }) });
       return { ...account, accountId };
     },
 
     async logout(accountId = "default") {
       const { runtime } = runtimeFor(accountId);
-      const result = await runtime.logout();
-      await onAccountIdentity({ accountId, loggedIn: false });
-      return result;
+      return runtime.logout(() => onAccountIdentity({ accountId, loggedIn: false }));
     },
 
     async sync(accountId = "default", payload = {}, options = {}) {
       const { runtime, directory } = runtimeFor(accountId);
-      let result;
-      try {
-        result = await runtime.syncRecords(payload, options);
-      } catch (error) {
-        if (error?.sessionExpired) await onAccountIdentity({ accountId, loggedIn: false });
-        throw error;
-      }
-      await onAccountIdentity({
-        accountId,
-        account: result.account,
-        loggedIn: true,
-        ...(result.aborted ? {} : { lastSyncedAt: result.exported_at }),
+      return runtime.syncRecords(payload, {
+        ...options,
+        onExpired: () => onAccountIdentity({ accountId, loggedIn: false }),
+        onComplete: async (result) => {
+          await onAccountIdentity({ accountId, account: result.account, loggedIn: true,
+            ...(result.aborted || result.warnings.length ? {} : { lastSyncedAt: result.exported_at }) });
+          if (result.snapshot) await onSnapshot({ accountId, account: result.account, snapshot: result.snapshot, directory, reason: "sync" });
+        },
       });
-      if (result.snapshot) {
-        await onSnapshot({
-          accountId,
-          account: result.account,
-          snapshot: result.snapshot,
-          directory,
-          reason: "sync",
-        });
-      }
-      return result;
     },
 
     startSync(accountId = "default", { lists, full } = {}) {
@@ -539,8 +577,8 @@ export function createKuaishou({
       return runtimeFor(accountId).runtime.readSyncJob();
     },
 
-    async cancelSync(accountId = "default") {
-      return runtimeFor(accountId).runtime.cancelSync();
+    async cancelSync(accountId = "default", jobId) {
+      return runtimeFor(accountId).runtime.cancelSync(jobId);
     },
 
     async exportRecords(accountId = "default", payload = {}, options = {}) {

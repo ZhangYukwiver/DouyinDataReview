@@ -184,6 +184,31 @@ const fakeApi = (likes) => {
 const idsOf = (snapshot, source) => snapshot.items.filter((item) => item.sources.includes(source)).map((item) => item.photo_id).sort();
 
 describe("exportKuaishouRecords", () => {
+  it("按游标跨过中间空页，缺游标时保留旧记录，换号拒绝合并", async () => {
+    const dataDirectory = await makeTempDir();
+    const options = { dataDirectory, pace: 0, lists: ["likes"], writeExportFile: false };
+    const full = await exportKuaishouRecords(fakeApi([pageOf(["a"], "p2"), pageOf([], "p3"), pageOf(["c"])]), options);
+    expect(idsOf(full.snapshot, "likes")).toEqual(["a", "c"]);
+    const broken = await exportKuaishouRecords(fakeApi([{ ...pageOf(["d"]), pcursor: undefined }]), options);
+    expect(broken.snapshot.complete.likes).toBe(false);
+    expect(broken.snapshot.fetchedAt).toBe(full.snapshot.fetchedAt);
+    expect(idsOf(broken.snapshot, "likes")).toEqual(["a", "c", "d"]);
+    const unreadable = await exportKuaishouRecords(fakeApi([{ ...pageOf([]), feeds: [{}] }]), options);
+    expect(unreadable.snapshot.complete.likes).toBe(false);
+    expect(idsOf(unreadable.snapshot, "likes")).toEqual(["a", "c", "d"]);
+    const other = fakeApi([pageOf(["b"])]);
+    other.session.uid = "200";
+    await expect(exportKuaishouRecords(other, { ...options, incremental: true })).rejects.toMatchObject({ code: "kuaishou_account_mismatch" });
+  });
+  it("补全昵称时不能覆盖已经绑定的快手主页编号", async () => {
+    const api = fakeApi();
+    api.usesDefaultRequestFactory = true;
+    api.session.nickname = null;
+    api.graphql = async () => ({ visionOwnerInfo: { id: "3xother", name: "其他账号" } });
+    await expect(exportKuaishouRecords(api, { dataDirectory: await makeTempDir(), lists: ["likes"] }))
+      .rejects.toMatchObject({ code: "kuaishou_account_mismatch" });
+    expect(api.session).toMatchObject({ uid: "100", eid: "3xme", nickname: null });
+  });
   it("完整读取翻到底后整份替换，取消的会消失；老页面多带的观看历史跳过", async () => {
     const dir = await makeTempDir();
     const run = (replies) => exportKuaishouRecords(fakeApi(), { dataDirectory: dir, pace: 0.02, lists: ["likes", "favorites", "history"], ...fakeProfileBrowser(replies) });

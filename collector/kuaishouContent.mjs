@@ -5,6 +5,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import {
   KUAISHOU_ORIGIN,
   KuaishouError,
+  applyKuaishouOwnerId,
+  assertKuaishouIdentity,
   launchKuaishouHeadlessBrowser,
   parseKuaishouUserTarget,
   resolveKuaishouDirectory,
@@ -500,6 +502,7 @@ export function normalizeKuaishouSnapshot(raw) {
       ? {
         accountId: typeof raw.account.accountId === "string" ? raw.account.accountId : "default",
         uid: raw.account.uid ?? null,
+        eid: raw.account.eid ?? null,
         nickname: raw.account.nickname ?? null,
         avatar: raw.account.avatar ?? null,
       }
@@ -605,10 +608,11 @@ export function mergeKuaishouSnapshot(existing, {
 
 export async function saveManualKuaishouItem(accountDirectory, { accountId = "default", account = null, video }) {
   const existing = await readKuaishouSnapshot(accountDirectory);
+  if (account?.uid) assertKuaishouIdentity(account, existing?.account);
   const now = new Date().toISOString();
   const { snapshot, savedManual } = mergeKuaishouSnapshot(existing, {
-    account: account
-      ? { accountId, uid: account.uid ?? null, nickname: account.nickname ?? null, avatar: account.avatar ?? null }
+    account: account?.uid
+      ? { accountId, uid: account.uid, eid: account.eid ?? null, nickname: account.nickname ?? null, avatar: account.avatar ?? null }
       : existing?.account ?? { accountId, uid: null, nickname: null, avatar: null },
     fetchedAt: existing?.fetchedAt ?? now,
     manualItem: { ...video, savedAt: now },
@@ -675,11 +679,13 @@ function takePage(state, feeds, pcursor, known) {
   const videos = feeds.map(normalizeKuaishouVideo).filter(Boolean);
   for (const video of videos) state.videos.set(video.photo_id, video);
   state.seen = true;
-  state.pcursor = typeof pcursor === "string" ? pcursor : "no_more";
+  // 非空页里一个作品都解析不出时，不能相信末页标记并清空原列表。
+  const unreadable = feeds.length > 0 && !videos.length;
+  state.pcursor = !unreadable && typeof pcursor === "string" && pcursor.trim() ? pcursor : null;
   state.pages += 1;
   state.allKnown = videos.length > 0 && videos.every((video) => known?.has(video.photo_id));
 }
-const reachedEnd = (state) => state.allKnown || !state.pcursor || state.pcursor === "no_more";
+const reachedEnd = (state) => state.allKnown || state.pcursor === "no_more";
 
 /** 直接请求读喜欢，不开浏览器。第一页就读不到或是空的（没登录也可能是空的）就不算数，交给页面那条路去读 */
 async function collectKuaishouLikesViaApi(api, { maxPages, known, sink, onProgress, wait, signal }) {
@@ -696,9 +702,10 @@ async function collectKuaishouLikesViaApi(api, { maxPages, known, sink, onProgre
     if (!Array.isArray(section?.feeds) || (!state.pages && !section.feeds.length)) {
       throw new KuaishouError("schema_changed", "快手喜欢列表没有返回数据。", 502);
     }
-    takePage(state, section.feeds, section.feeds.length ? section.pcursor : "no_more", known);
+    takePage(state, section.feeds, section.pcursor, known);
     onProgress(`正在读取喜欢，已读 ${state.videos.size} 条`);
     if (reachedEnd(state)) { state.finished = true; return; }
+    if (!state.pcursor) break;
     await wait(600);
   }
 }
@@ -791,7 +798,7 @@ export async function collectKuaishouRecordsViaBrowser(api, {
       if (!state.seen) continue;
 
       // 滚动翻页，直到没有更多、碰到整页都见过的，或者到页数上限
-      while (!refused && !reachedEnd(state) && state.pages < maxPages) {
+      while (!refused && state.pcursor && !reachedEnd(state) && state.pages < maxPages) {
         signal?.throwIfAborted();
         const beforePages = state.pages;
         await page.evaluate(() => {
@@ -826,6 +833,7 @@ export async function collectKuaishouRecordsViaBrowser(api, {
  */
 export async function exportKuaishouRecords(api, {
   dataDirectory,
+  boundAccount,
   accountDirectory = null,
   accountId = "default",
   lists,
@@ -841,13 +849,15 @@ export async function exportKuaishouRecords(api, {
   const selected = validateKuaishouExportLists(lists);
   const directory = resolveKuaishouDirectory(dataDirectory, accountDirectory);
   const existing = await readKuaishouSnapshot(directory);
+  const checkIdentity = session => assertKuaishouIdentity(session, boundAccount, existing?.account);
+  checkIdentity(api.session);
 
   // 先补全真实 3x... eid、昵称与头像；补不到也能接着读
   if (api.usesDefaultRequestFactory && (!api.session.eid || !api.session.nickname)) {
     try {
       const owner = (await api.graphql("visionOwnerInfo", {}, { signal }))?.visionOwnerInfo;
       if (owner) {
-        if (typeof owner.id === "string" && owner.id.trim()) api.session.eid = owner.id.trim();
+        applyKuaishouOwnerId(api.session, owner.id, boundAccount, existing?.account);
         if (typeof owner.name === "string" && owner.name.trim()) api.session.nickname = owner.name.trim().slice(0, 120);
         if (typeof owner.avatar === "string" && /^https?:\/\//iu.test(owner.avatar)) {
           api.session.avatar = owner.avatar.replace(/^http:\/\//iu, "https://").slice(0, 2048);
@@ -902,6 +912,7 @@ export async function exportKuaishouRecords(api, {
   const read = selected.filter((key) => sink.lists[key].seen);
   if (!read.length) throw new KuaishouError("kuaishou_records_unavailable", "没有读到快手的喜欢和收藏：个人主页上没出现这两个页签，请过一会儿再试。", 502);
   if (sink.profile) {
+    if (sink.profile.eid) assertKuaishouIdentity({ ...api.session, eid: sink.profile.eid }, api.session, boundAccount, existing?.account);
     let dirty = false;
     for (const field of ["eid", "nickname", "avatar"]) {
       if (sink.profile[field] && !api.session[field]) { api.session[field] = sink.profile[field]; dirty = true; }
@@ -938,9 +949,10 @@ export async function exportKuaishouRecords(api, {
 
   let snapshot = null;
   if (writeSnapshot) {
+    checkIdentity(api.session);
     const merged = mergeKuaishouSnapshot(existing, {
-      account: { accountId, uid: output.account.uid, nickname: output.account.nickname, avatar: output.account.avatar },
-      fetchedAt: aborted ? existing?.fetchedAt ?? null : exportedAt,
+      account: { accountId, uid: output.account.uid, eid: output.account.eid, nickname: output.account.nickname, avatar: output.account.avatar },
+      fetchedAt: aborted || warnings.length ? existing?.fetchedAt ?? null : exportedAt,
       syncedLists: Object.fromEntries(read.map((key) => [key, output.lists[key]])),
       // 没读到底就不能当成全部：只并进去，不替换
       replacedSources: incremental ? [] : read.filter((key) => sink.lists[key].finished),

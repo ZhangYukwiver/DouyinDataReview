@@ -2,6 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createKuaishou } from "./kuaishou.mjs";
 import {
   KuaishouApiClient,
   KuaishouError,
@@ -118,6 +119,88 @@ describe("kuaishouApi cookies, session & targets", () => {
 });
 
 describe("KuaishouApiClient HTTP GraphQL, REST V2, signer and login", () => {
+  it("拒绝错号、401 和取消的扫码，原会话保持不变", async () => {
+    const dataDirectory = await makeTempDir();
+    const cookie = (uid) => `userId=${uid}; kuaishou.server.web_st=synthetic`;
+    const owner = (id) => createMockRequestFactory(() => ({ body: { data: { visionOwnerInfo: { id, name: "合成账号" } } } }));
+    const denied = createMockRequestFactory(() => ({ status: 401 }));
+    await importKuaishouCookieSession({ dataDirectory, cookie: cookie("12345"), requestFactory: owner("3xself") });
+    const original = await loadKuaishouSession(dataDirectory);
+    expect(original).toMatchObject({ uid: "12345", eid: "3xself" });
+    for (const [uid, requestFactory, code] of [
+      ["67890", denied, "kuaishou_login_required"], ["67890", owner("3xother"), "kuaishou_account_mismatch"],
+      ["3xself", owner("3xother"), "kuaishou_account_mismatch"], ["12345", owner(987), "kuaishou_account_mismatch"],
+    ]) {
+      await expect(importKuaishouCookieSession({ dataDirectory, cookie: cookie(uid), requestFactory })).rejects.toMatchObject({ code });
+      expect(await loadKuaishouSession(dataDirectory)).toEqual(original);
+    }
+    const controller = new AbortController();
+    let cancel = false;
+    const page = { isClosed: () => false, evaluate: async () => "", goto: async url => {
+      if (url.includes("cp.kuaishou")) { if (cancel) controller.abort(); throw new Error("无创作者资料"); }
+    } };
+    const openContext = async () => ({ pages: () => [page], cookies: async () => parseCookieHeader(cookie("12345")), close: async () => {} });
+    const login = () => loginKuaishouWithBrowser({ dataDirectory, openContext, requestFactory: denied, signal: controller.signal });
+    await expect(login()).rejects.toMatchObject({ sessionExpired: true });
+    cancel = true;
+    await expect(login()).rejects.toMatchObject({ name: "AbortError" });
+    expect(denied.calls).toHaveLength(2);
+    expect(await loadKuaishouSession(dataDirectory)).toEqual(original);
+  });
+
+  it.each([
+    [{ status: 403 }, "kuaishou_login_required", true],
+    [{ body: { errors: [{ message: "login verification required" }] } }, "verification_required", true],
+    [{ body: { errors: [{ message: "登录操作频繁" }] } }, "rate_limited", true],
+    [{ body: { errors: [{ message: "auth failed" }] } }, "kuaishou_login_required", true],
+    [{ body: { errors: [{ extensions: { code: "UNAUTHENTICATED" } }] } }, "kuaishou_login_required", false],
+  ])("只在明确未登录时标记失效 %j", async (response, code, loggedIn) => {
+    const dataDirectory = await makeTempDir();
+    const service = createKuaishou({ dataDirectory, requestFactory: createMockRequestFactory(() => response) });
+    try {
+      await service.importSession("default", { cookie: "userId=3xself; kuaishou.server.web_st=test", verify: false });
+      await expect(service.sync("default", { lists: ["likes"] })).rejects.toMatchObject({ code });
+      expect((await service.status()).loggedIn).toBe(loggedIn);
+    } finally { await service.close(); }
+  });
+
+  it("采集期间拒绝退出和换号，登录失效同时更新目录与磁盘，退出后仍校验已绑定账号", async () => {
+    const dataDirectory = await makeTempDir();
+    const started = Promise.withResolvers(), response = Promise.withResolvers();
+    const onAccountIdentity = vi.fn();
+    const service = createKuaishou({ dataDirectory, getAccount: () => ({ uid: "3xself" }), onAccountIdentity,
+      requestFactory: createMockRequestFactory(() => { started.resolve(); return response.promise; }) });
+    const login = (uid) => service.importSession("default", { cookie: `userId=${uid}; kuaishou.server.web_st=test`, verify: false });
+    await login("3xself");
+    const work = service.sync("default", { lists: ["likes"] });
+    await started.promise;
+    await expect(service.logout()).rejects.toMatchObject({ code: "kuaishou_busy" });
+    await expect(login("3xother")).rejects.toMatchObject({ code: "kuaishou_busy" });
+    response.resolve({ status: 401 });
+    await expect(work).rejects.toMatchObject({ sessionExpired: true });
+    expect(onAccountIdentity).toHaveBeenLastCalledWith({ accountId: "default", loggedIn: false });
+    expect(await service.status()).toMatchObject({ loggedIn: false });
+    await expect(service.sync()).rejects.toMatchObject({ code: "kuaishou_login_required" });
+    await service.logout();
+    await expect(login("3xother")).rejects.toMatchObject({ code: "kuaishou_account_mismatch" });
+    expect(await service.status()).toMatchObject({ loggedIn: false, uid: null });
+    await service.close();
+  });
+
+  it("退出完成后返回的旧请求不能恢复 Cookie", async () => {
+    const dataDirectory = await makeTempDir();
+    const started = Promise.withResolvers(), response = Promise.withResolvers();
+    const service = createKuaishou({ dataDirectory, requestFactory: createMockRequestFactory(() => { started.resolve(); return response.promise; }) });
+    await service.importSession("default", { cookie: "userId=3xself; kuaishou.server.web_st=test", verify: false });
+    const work = service.feed("default", {}, { signal: new AbortController().signal });
+    await started.promise;
+    await service.logout();
+    response.resolve({ body: { data: { brilliantTypeData: { pcursor: "no_more", feeds: [] } } } });
+    await work;
+    expect(await service.status()).toMatchObject({ loggedIn: false, uid: null });
+    await service.close();
+  });
+
   it("resolves short URLs, queries GraphQL, and calls REST V2 with optional signer", async () => {
     const dir = await makeTempDir();
     const factory = createMockRequestFactory((url, init) => {
