@@ -58,6 +58,33 @@ describe("B 站登录资料", () => {
     expect(await saveBilibiliSession(directory, { cookies: [cookie("bili_jct")], userAgent: "UA" })).toBe(false);
   });
 
+  it("重新扫码每次使用干净目录，错号、无凭据都不覆盖旧会话或采集时间", async () => {
+    const previous = { account: { mid: "5", isLogin: true }, items: [], fetchedAt: "2026-12-01T00:00:00.000Z" };
+    await writeFile(path.join(directory, "snapshot.json"), JSON.stringify(previous));
+    await saveBilibiliSession(directory, { cookies: [cookie("SESSDATA", "old")], userAgent: "UA" });
+    const profiles = [];
+    let mid = 6, cookies = [];
+    const page = { goto: async () => {}, evaluate: async () => ({ code: 0, data: { isLogin: true, mid, uname: "扫码账号" } }) };
+    const service = createBilibili({ dataDirectory: directory, resolveAccountDirectory: () => directory, openContext: async profile => {
+      profiles.push(profile);
+      return { pages: () => [page], cookies: async () => cookies, close: async () => {} };
+    } });
+    const login = async () => {
+      const job = service.startLogin("default", { expectedMid: "5" });
+      await service.jobs.get(job.id).promise;
+      return service.status();
+    };
+    expect(await login()).toMatchObject({ job: { error: "bilibili_account_mismatch" }, snapshot: previous });
+    mid = 5;
+    expect(await login()).toMatchObject({ job: { error: "bilibili_login_required" }, snapshot: previous });
+    expect((await saved()).cookies[0].value).toBe("old");
+    cookies = [cookie("SESSDATA", "new")];
+    expect(await login()).toMatchObject({ job: { state: "done" }, snapshot: { fetchedAt: previous.fetchedAt } });
+    expect(new Set(profiles).size).toBe(3);
+    for (const profile of profiles) await expect(stat(profile)).rejects.toMatchObject({ code: "ENOENT" });
+    await service.close();
+  });
+
   it("扫码登录好就存下 Cookie，退出登录一起删掉", async () => {
     const page = { isClosed: () => false, goto: async () => {}, evaluate: async (_callback, target) => typeof target === "string" ? { code: 0, data: { isLogin: true, mid: 5, uname: "新登录" } } : null };
     const service = createBilibili({ dataDirectory: directory, resolveAccountDirectory: () => directory, openContext: async () => ({ pages: () => [page], cookies: async () => [cookie("SESSDATA", "fresh")], close: async () => {} }) });

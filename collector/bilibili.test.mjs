@@ -157,6 +157,88 @@ async function waitForJob(service, accountId, id) {
 }
 
 describe("bilibili sync safety", () => {
+  it("全量读取拒绝缺少列表、分页或资源的成功响应，允许确认过的空列表", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "bilibili-invalid-"));
+    let context = fakeContext({ favoritePageOne: 1, favoritePageTwo: 0, historyRows: 1 });
+    const service = createBilibili({ dataDirectory: directory, requestDelayMs: 0, openApi: async () => apiOf(context) });
+    const sync = lists => waitForJob(service, "default", service.startSync("default", { lists }).id);
+    try {
+      const original = (await sync()).snapshot;
+      expect(original.items).toHaveLength(2);
+      const responses = {
+        "/x/web-interface/nav": { isLogin: true, mid: 123, uname: "测试" },
+        "/x/v3/fav/folder/created/list-all": { list: [{ id: 10, media_count: 0 }] },
+        "/x/v3/fav/resource/list": { medias: null, has_more: false },
+        "/x/v2/history": [],
+      };
+      context = { pages: () => [{ evaluate: async (_, url) => ({ status: 200, body: { code: 0, data: responses[new URL(url).pathname] } }) }] };
+      for (const [endpoint, malformed] of [
+        ["/x/v2/history", {}], ["/x/v2/history", [{}]], ["/x/v3/fav/folder/created/list-all", {}],
+        ["/x/v3/fav/resource/list", { has_more: false }], ["/x/v3/fav/resource/list", { medias: [] }],
+        ["/x/v3/fav/resource/list", { medias: [{}], has_more: false }],
+      ]) {
+        const saved = responses[endpoint];
+        responses[endpoint] = malformed;
+        const result = await sync([endpoint.includes("history") ? "history" : "favorites"]);
+        expect(result.job).toMatchObject({ state: "failed", error: "bilibili_pagination_incomplete" });
+        expect(result.snapshot).toEqual(original);
+        responses[endpoint] = saved;
+      }
+      expect(await sync()).toMatchObject({ job: { state: "done" }, snapshot: { items: [] } });
+    } finally { await service.close(); await rm(directory, { recursive: true, force: true }); }
+  });
+
+  it("跨过 100 个收藏夹、100 页和一万条后，完整读取到末页，增量仍能保存新记录", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "bilibili-large-"));
+    const video = n => ({ bvid: `BV1${String(n).padStart(9, "0")}` });
+    const folders = Array.from({ length: 101 }, (_, i) => ({ id: i + 1, media_count: i ? 1 : 10_001 }));
+    const favorites = Array.from({ length: 10_001 }, (_, i) => video(i));
+    const history = Array.from({ length: 10_001 }, (_, i) => video(i + 10_100));
+    let favoritePage, historyPage;
+    const context = { pages: () => [{ evaluate: async (_, target) => {
+      const { pathname, searchParams } = new URL(target);
+      const page = Number(searchParams.get("pn"));
+      const ok = data => ({ status: 200, body: { code: 0, data } });
+      if (pathname.endsWith("/nav")) return ok({ isLogin: true, mid: 123, uname: "测试账号" });
+      if (pathname.endsWith("/list-all")) return ok({ count: folders.length, list: folders });
+      if (pathname.endsWith("/resource/list")) {
+        const folder = Number(searchParams.get("media_id"));
+        if (folder !== 1) return ok({ medias: [video(9999 + folder)], has_more: false });
+        favoritePage = page;
+        const size = Number(searchParams.get("ps"));
+        return ok({ medias: favorites.slice((page - 1) * size, page * size), has_more: page * size < favorites.length });
+      }
+      if (pathname.endsWith("/history")) {
+        historyPage = page;
+        return ok(history.slice((page - 1) * 20, page * 20));
+      }
+      throw new Error(`unexpected ${target}`);
+    } }] };
+    const service = createBilibili({ dataDirectory: directory, requestDelayMs: 0, openApi: async () => apiOf(context) });
+    const sync = async full => {
+      const job = service.startSync("default", { full });
+      await service.jobs.get(job.id).promise;
+      const result = await service.status();
+      expect(result.job.state).toBe("done");
+      return result.snapshot;
+    };
+    try {
+      const snapshot = await sync(true);
+      expect([favoritePage, historyPage]).toEqual([251, 501]);
+      expect(snapshot.folders).toHaveLength(101);
+      expect(snapshot.complete).toEqual({ favorites: true, history: true });
+      expect(snapshot.items).toHaveLength(20_101);
+      expect(snapshot.items.find(item => item.bvid === video(10_100).bvid)).toMatchObject({ folderIds: ["101"], sources: ["favorite", "history"] });
+      expect(snapshot.items.at(-1)).toMatchObject(video(20_100));
+      history.unshift(video(20_101));
+      const updated = await sync(false);
+      expect([favoritePage, historyPage]).toEqual([1, 2]);
+      expect(updated.items).toHaveLength(20_102);
+      expect(updated.items.at(-1)).toMatchObject(video(20_101));
+      expect(await service.save("default", video(20_102))).toMatchObject({ sources: ["manual"] });
+      expect((await service.readSnapshot("default")).items).toHaveLength(20_103);
+    } finally { await service.close(); await rm(directory, { recursive: true, force: true }); }
+  });
   it("counts completed history with unknown duration after a favorites-only sync", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "bilibili-watch-progress-"));
     const history = [
@@ -447,7 +529,7 @@ describe("bilibili sync safety", () => {
         return { qr: qrDataUrl, hint: "打开哔哩哔哩 App，点扫一扫并在手机上确认。", expired: false, scanned: false };
       },
     };
-    const context = { pages: () => [page], newPage: async () => page, close: async () => {} };
+    const context = { pages: () => [page], newPage: async () => page, cookies: async () => [{ name: "SESSDATA", value: "test", domain: ".bilibili.com" }], close: async () => {} };
     try {
       const service = createBilibili({
         dataDirectory: directory,
@@ -468,6 +550,7 @@ describe("bilibili sync safety", () => {
       expect(done.job.state).toBe("done");
       expect(done.job.qr).toBeNull();
       expect(done.account).toMatchObject({ mid: "777", uname: "扫码B站用户", isLogin: true });
+      expect(done.snapshot.fetchedAt).toBeNull();
     } finally { await rm(directory, { recursive: true, force: true }); }
   });
 
@@ -488,7 +571,7 @@ describe("bilibili sync safety", () => {
         return null;
       },
     };
-    const context = { pages: () => [page], newPage: async () => page, close: async () => {} };
+    const context = { pages: () => [page], newPage: async () => page, cookies: async () => [{ name: "SESSDATA", value: "test", domain: ".bilibili.com" }], close: async () => {} };
     try {
       const service = createBilibili({ dataDirectory: directory, openContext: async () => context });
       const started = service.startLogin("default", { pollIntervalMs: 15 });
