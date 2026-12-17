@@ -1,9 +1,11 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { DESKTOP_USER_AGENT } from "./desktopClient.mjs";
+import { DouyinCollector } from "./douyinCollector.mjs";
 import { startCollectorServer } from "./server.mjs";
+import { CollectorStore } from "./store.mjs";
 
 const cleanup = [];
 afterEach(async () => { for (const work of cleanup.splice(0).reverse()) await work(); });
@@ -59,6 +61,37 @@ it("identifies the desktop account and waits for confirmation like a browser imp
   const cancelled = await fetch(`${runtime.baseUrl}/v1/browser/pending`, { method: "DELETE", headers,
     body: JSON.stringify({ id: connected.body.candidate.id }) });
   expect(cancelled.status).toBe(200);
+});
+
+it("桌面端导入核验失败时回滚候选账号，重试成功才发布身份和登录状态", async () => {
+  const dataDirectory = await mkdtemp(path.join(tmpdir(), "dy-desktop-import-"));
+  cleanup.push(() => rm(dataDirectory, { recursive: true, force: true }));
+  const onAccountIdentity = vi.fn();
+  const collector = new DouyinCollector({ dataDirectory, account: { id: "default" }, onAccountIdentity, store: new CollectorStore(dataDirectory) });
+  cleanup.push(() => collector.close());
+  const candidate = { identity: { uid: "123456", nickname: "合成账号" }, directory: dataDirectory,
+    webid: "7272714522396821031", userAgent: DESKTOP_USER_AGENT,
+    cookies: ["sessionid", "s_v_web_id", "UIFID"].map(name => ({ name, value: "synthetic-value", domain: ".douyin.com", path: "/" })) };
+  let fail = true;
+  collector.ensureDirectApi = async () => {
+    expect(collector.getStatus().browserSource.credentials).toBe("exporting");
+    expect(collector.accountUid).toBe(candidate.identity.uid);
+    await collector.applyAccountIdentity({ uid: collector.accountUid, nickname: "核验后的昵称" });
+    expect(onAccountIdentity).not.toHaveBeenCalled();
+    if (fail) {
+      collector.accountMismatch = true;
+      throw new Error("核验失败");
+    }
+  };
+  await expect(collector.attachDesktopClient(candidate)).rejects.toThrow("核验失败");
+  expect(collector).toMatchObject({ accountUid: null, accountMismatch: false });
+  expect(collector.getStatus()).toMatchObject({ account: { uid: null }, browserSource: { credentials: "reconnect_required" } });
+  expect(onAccountIdentity).not.toHaveBeenCalled();
+  await expect(readFile(path.join(dataDirectory, "direct-session.json"))).rejects.toMatchObject({ code: "ENOENT" });
+  fail = false;
+  await collector.attachDesktopClient(candidate);
+  expect(onAccountIdentity).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ uid: "123456", nickname: "核验后的昵称" }));
+  expect(collector.getStatus()).toMatchObject({ account: { uid: "123456" }, browserSource: { credentials: "ready" } });
 });
 
 it("reports a readable message when the desktop client has no login data", async () => {

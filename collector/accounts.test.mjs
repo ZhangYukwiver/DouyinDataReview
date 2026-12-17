@@ -21,6 +21,14 @@ const exists = (target) => access(target).then(() => true, () => false);
 const readRegistry = async (root) => JSON.parse(await readFile(path.join(root, "accounts.json"), "utf8"));
 
 describe("AccountRegistry", () => {
+  it("只有导入来源文件时保留原有绑定但不标记已登录", async () => {
+    const root = await makeRoot();
+    const registry = new AccountRegistry(root);
+    await registry.load();
+    await registry.updateIdentity("default", { uid: "12345" });
+    await writeFile(path.join(root, "external-browser.json"), JSON.stringify({ browser: "app" }));
+    expect((await new AccountRegistry(root).load()).accounts[0]).toMatchObject({ uid: "12345", loggedIn: false });
+  });
   it("starts with the existing data as the default account and saves the list privately", async () => {
     const root = await makeRoot();
     await writeFile(path.join(root, "records.json"), "{}");

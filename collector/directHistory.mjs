@@ -175,7 +175,7 @@ export async function retryBadPage(ask, signal, { waits = RATE_LIMIT_WAITS_MS, s
 // 这时 has_more=1，后面还有内容，要用它给的游标接着往后翻
 export function fillEmptyPage(payload) {
   const data = payload && typeof payload === "object" && "has_more" in payload ? payload : payload?.data;
-  if (data && typeof data === "object" && data.aweme_list == null && [0, 1, "0", "1", false, true].includes(data.has_more)) data.aweme_list = [];
+  if (data && typeof data === "object" && data.aweme_list === null && [0, 1, "0", "1", false, true].includes(data.has_more)) data.aweme_list = [];
   return payload;
 }
 

@@ -614,17 +614,35 @@ export class DouyinCollector {
     await connection?.disconnect();
   }
 
+  // 导入期间仍按候选 UID 校验浏览器和直连请求，全部通过之后再更新账号目录。
+  beginAccountImport(identity) {
+    const previous = { accountUid: this.accountUid, accountMismatch: this.accountMismatch, reconnectCause: this.reconnectCause,
+      externalSource: this.externalSource, externalSessionState: this.externalSessionState };
+    this.pendingIdentity = identity;
+    this.accountUid = identity.uid;
+    this.accountMismatch = false;
+    return previous;
+  }
+
+  async commitAccountImport() {
+    const identity = this.pendingIdentity;
+    this.pendingIdentity = null;
+    this.externalSessionState = "ready";
+    this.reconnectCause = null;
+    await this.applyAccountIdentity(identity, { force: true });
+  }
+
   async attachExternalBrowser(connection, identity, page, readPermissions = this.getReadPermissions()) {
     readPermissions = parseReadPermissions(readPermissions);
     if (!connection.connected || !identity?.uid) throw new BrowserConnectionError("browser_login_required", "请先在浏览器里登录抖音，再重新连接。");
     if (this.accountUid && this.accountUid !== identity.uid) throw accountMismatchError(identity.nickname);
     await this.close();
     const files = ["direct-session.json", "direct-history-template.json", "external-browser.json"];
-    const previous = { source: this.externalSource, state: this.externalSessionState };
     const backups = await Promise.all(files.map(async name => {
       try { return await readFile(path.join(this.dataDirectory, name)); }
       catch (error) { if (error.code === "ENOENT") return null; throw error; }
     }));
+    const previous = this.beginAccountImport(identity);
     // Bootstrap the complete HTTP session while attached. A failed refresh
     // restores the previous import instead of destroying usable credentials.
     try {
@@ -643,28 +661,27 @@ export class DouyinCollector {
         this.contextHeadless = null;
         this.updateStatus({ browserOpen: false });
       });
-      this.accountMismatch = false;
-      await this.applyAccountIdentity(identity);
       await this.cacheDirectSession(connection.context, page, identity);
       await this.ensureDirectApi({ history: readPermissions.videos, security: true });
       const imported = await loadDirectSession(this.dataDirectory, identity.uid);
       if (readPermissions.videos) await loadDirectHistoryTemplate(this.dataDirectory);
       requireDirectCredentials(imported);
-      this.externalSessionState = "ready";
-      this.reconnectCause = null;
       await this.detachExternalBrowser();
+      await this.commitAccountImport();
       this.updateStatus({ state: "idle", phase: null, progress: null, browserOpen: false,
         message: connection.browser === "app"
           ? `已导入「${identity.nickname || "抖音账号"}」的登录凭据；凭据失效后再到「账号与采集」里扫码登录。`
           : `已导入 ${connection.label} 中「${identity.nickname || "抖音账号"}」的登录凭据，可以关闭浏览器；凭据失效后再重新连接。` });
     } catch (error) {
       await this.close();
+      Object.assign(this, previous, { pendingIdentity: null });
       await Promise.all(files.map((name, index) => backups[index] === null
         ? rm(path.join(this.dataDirectory, name), { force: true })
         : writeFile(path.join(this.dataDirectory, name), backups[index], { mode: 0o600 })));
-      this.externalSource = previous.source ?? { browser: connection.browser };
-      this.externalSessionState = previous.state;
-      if (!previous.source) await writeFile(path.join(this.dataDirectory, "external-browser.json"), `${JSON.stringify(this.externalSource)}\n`, { mode: 0o600 });
+      if (!this.externalSource) {
+        this.externalSource = { browser: connection.browser };
+        await writeFile(path.join(this.dataDirectory, "external-browser.json"), `${JSON.stringify(this.externalSource)}\n`, { mode: 0o600 });
+      }
       this.updateStatus({ state: "error", phase: null, progress: null, browserOpen: false,
         message: safeMessage(error, "登录凭据导入未完成，请重新连接后重试。") });
       throw error;
@@ -678,38 +695,35 @@ export class DouyinCollector {
     if (this.accountUid && this.accountUid !== identity.uid) throw accountMismatchError(identity.nickname);
     await this.close();
     const files = ["direct-session.json", "direct-history-template.json", "external-browser.json"];
-    const previous = { source: this.externalSource, state: this.externalSessionState };
     const backups = await Promise.all(files.map(async (name) => {
       try { return await readFile(path.join(this.dataDirectory, name)); }
       catch (error) { if (error.code === "ENOENT") return null; throw error; }
     }));
+    const previous = this.beginAccountImport(identity);
     try {
       this.externalSource = { browser: "desktop", readPermissions };
       this.externalSessionState = "exporting";
       await writeFile(path.join(this.dataDirectory, "external-browser.json"), `${JSON.stringify(this.externalSource)}\n`, { mode: 0o600 });
       this.updateStatus({ state: "idle", phase: null, progress: null, browserOpen: false, message: "正在读取抖音桌面端的登录凭据。" });
-      this.accountMismatch = false;
-      await this.applyAccountIdentity(identity);
       await writeDesktopTemplate(this.dataDirectory, { cookies, webid, userAgent });
       const template = await loadDirectHistoryTemplate(this.dataDirectory);
       // 客户端里同一套 ticket-guard 材料也能用：取到就一起导入，聊天和需要签名的操作都走它
       const security = await readDesktopSecurity({ directory, cookies, uid: identity.uid, userAgent }).catch(() => null);
       await saveDirectSession(this.dataDirectory, { version: 1, uid: identity.uid, secUid: identity.secUid ?? null,
         userAgent, values: template.values, requestHeaders: template.headers, cookies, ...(security ? { security } : {}) });
-      this.externalSessionState = "ready";
-      this.reconnectCause = null;
       await this.ensureDirectApi({ history: readPermissions.videos, security: Boolean(security) });
+      await this.commitAccountImport();
       this.updateStatus({ state: "idle", phase: null, progress: null, browserOpen: false,
         message: security
           ? `已导入抖音桌面端里「${identity.nickname || "抖音账号"}」的登录凭据和操作证书，聊天与读取都不需要再打开客户端。`
           : `已导入抖音桌面端里「${identity.nickname || "抖音账号"}」的登录凭据，之后不打开客户端也能继续读取；聊天还需要客户端的操作证书，下次打开客户端再导入一次即可。` });
     } catch (error) {
       await this.close();
+      Object.assign(this, previous, { pendingIdentity: null });
       await Promise.all(files.map((name, index) => backups[index] === null
         ? rm(path.join(this.dataDirectory, name), { force: true })
         : writeFile(path.join(this.dataDirectory, name), backups[index], { mode: 0o600 })));
-      this.externalSource = previous.source ?? null;
-      this.externalSessionState = previous.state;
+      this.updateStatus({ state: "error", message: safeMessage(error, "抖音桌面端凭据导入未完成，请重试。") });
       throw error;
     }
   }
@@ -913,13 +927,18 @@ export class DouyinCollector {
   }
 
   // 昵称头像和已知的不一样才报；名单先落盘再推状态，前端收到新昵称会马上去拉名单
-  async applyAccountIdentity(identity) {
+  async applyAccountIdentity(identity, { force = false } = {}) {
+    if (this.pendingIdentity) {
+      this.pendingIdentity = { ...this.pendingIdentity, nickname: identity.nickname ?? this.pendingIdentity.nickname,
+        avatar: identity.avatar ?? this.pendingIdentity.avatar };
+      return;
+    }
     const current = this.status.account;
     if (!current) return;
     const nickname = identity.nickname ?? current.nickname;
     const avatar = identity.avatar ?? current.avatar;
     const uid = identity.uid ?? this.accountUid;
-    if (nickname === current.nickname && avatar === current.avatar && uid === this.accountUid) return;
+    if (!force && nickname === current.nickname && avatar === current.avatar && uid === this.accountUid) return;
     this.accountUid = uid;
     try {
       await this.onAccountIdentity?.(identity);

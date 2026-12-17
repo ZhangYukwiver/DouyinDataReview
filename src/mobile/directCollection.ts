@@ -19,11 +19,12 @@ function bounded(value: unknown, max = 86400): number | null {
   return Number.isFinite(numeric) && numeric >= 0 && numeric <= max ? numeric : null;
 }
 export function normalizeDirectPage(raw: unknown, account: CollectionPage["account"], type: PersonalRecordType, cursor: string): CollectionPage {
-  const response = object(raw), data = Array.isArray(response.aweme_list) ? response : object(response.data);
-  if (!Array.isArray(data.aweme_list) || ![0, 1, false, true, "0", "1"].includes(data.has_more)) throw new Error("format");
+  const response = object(raw), data = "aweme_list" in response ? response : object(response.data);
+  const items = data.aweme_list === null && type !== "watch_history" ? [] : data.aweme_list;
+  if (!Array.isArray(items) || ![0, 1, false, true, "0", "1"].includes(data.has_more)) throw new Error("format");
   return parseCollectionPage({ account, recordType: type, cursor, hasMore: [1, "1", true].includes(data.has_more),
     nextCursor: String(data[type === "favorite_videos" ? "cursor" : "max_cursor"] ?? response[type === "favorite_videos" ? "cursor" : "max_cursor"] ?? ""),
-    records: data.aweme_list.map((item: Record<string, any>) => {
+    records: items.map((item: Record<string, any>) => {
       const id = String(item.aweme_id ?? ""), history = item.history_info ?? {};
       const watchedAt = type === "watch_history" ? [(data.aweme_date ?? response.aweme_date ?? {})[id], history.view_time, history.watch_time,
         history.history_time, item.view_time, item.watch_time, item.history_time, item.last_view_time].map(timestamp).find(Boolean) ?? null : null;

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { startCollectorServer } from "./server.mjs";
+import { AccountRegistry } from "./accounts.mjs";
 import { DouyinCollector } from "./douyinCollector.mjs";
 import { saveDirectSession } from "./directApi.mjs";
 import { DIRECT_SIGNER_COMMIT, DirectHistoryError } from "./directHistory.mjs";
@@ -224,7 +225,13 @@ describe("browser login HTTP handshake", () => {
     expect(connections[0].disconnect).not.toHaveBeenCalled();
     expect((await call("/v1/browser/login-qrcode")).body).toEqual({ qrcode: null });
     expect(page.conceal).toHaveBeenCalledOnce();
+    expect((await call("/v1/browser/verification")).body.verifying).toBe(true);
+    expect((await call("/v1/browser/verification", "POST", { action: "choose" })).body.ok).toBe(true);
+    expect((await call("/v1/browser/login-window", "POST", {})).status).toBe(200);
+    expect(connections[0].revealVerification).toHaveBeenCalledTimes(2);
     await call("/v1/browser/pending", "DELETE", { id: inspected.body.candidate.id });
+    expect((await call("/v1/browser/verification")).body.verifying).toBe(false);
+    expect((await call("/v1/browser/login-window", "POST", {})).status).toBe(409);
     expect(connections[0].disconnect).toHaveBeenCalledOnce();
     expect(readRecords).not.toHaveBeenCalled();
   });
@@ -320,10 +327,15 @@ describe("browser login HTTP handshake", () => {
   it("reports a failed first export as requiring reconnection and never reports imported credentials", async () => {
     const { call, dataDirectory, connections, bootstrap, readRecords } = await fixture();
     const inspected = await call("/v1/browser/connect", "POST", { browser: "chrome" });
-    bootstrap.mockRejectedValueOnce(new Error("export failed"));
+    bootstrap.mockImplementationOnce(async function () {
+      await this.applyAccountIdentity({ uid: this.accountUid, nickname: "合成账号" });
+      throw new Error("export failed");
+    });
     const result = await call("/v1/browser/confirm", "POST", { id: inspected.body.candidate.id });
     expect(result.status).toBe(500);
     expect((await call("/v1/status")).body.browserSource).toMatchObject({ credentials: "reconnect_required", connected: false });
+    expect((await call("/v1/accounts")).body.accounts[0]).toMatchObject({ uid: null, loggedIn: false });
+    expect((await new AccountRegistry(dataDirectory).load()).accounts[0]).toMatchObject({ uid: null, loggedIn: false });
     expect(await readFile(path.join(dataDirectory, "direct-session.json"), "utf8").catch(() => null)).toBeNull();
     expect(connections[0].disconnect).toHaveBeenCalled();
     expect(readRecords).not.toHaveBeenCalled();

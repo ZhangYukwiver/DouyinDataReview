@@ -59,12 +59,8 @@ async function createdAtOf(directory) {
 }
 
 async function loginStateOf(directory) {
-  // A browser profile may be left behind by an interrupted login. Persisted
-  // credential markers are the reliable account-local login signal.
-  return Promise.any([
-    stat(path.join(directory, "direct-session.json")),
-    stat(path.join(directory, "external-browser.json")),
-  ]).then(() => true, () => false);
+  // 首次导入失败也会留下浏览器来源，只有实际会话才表示保存过登录凭据。
+  return stat(path.join(directory, "direct-session.json")).then(info => info.isFile(), () => false);
 }
 
 async function storedUidOf(directory) {
