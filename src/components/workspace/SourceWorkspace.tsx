@@ -250,7 +250,7 @@ function LoginModal({ browserLogin, platforms }: Pick<SetupWorkspaceProps, "brow
   const account = activeAccount(directory, loginTarget);
   return <PlatformQrLoginPanel accountId={account?.id ?? "default"} accountName={account?.nickname ?? null} connection={connection} key={`${loginTarget}-${account?.id}`}
     lists={platforms.prefs[loginTarget].lists} loggedIn={Boolean(account?.loggedIn)} onClose={close}
-    onSuccess={() => { close(); if (loginTarget !== "heybox") platforms.onLoggedIn(loginTarget); }} platform={loginTarget} />;
+    onSuccess={jobId => { close(); platforms.onLoggedIn(loginTarget, jobId); }} platform={loginTarget} />;
 }
 
 function SketchSetupWorkspace({

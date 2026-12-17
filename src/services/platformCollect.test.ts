@@ -11,22 +11,86 @@ const connection = { baseUrl: "http://127.0.0.1:4765", token: "local-test-token"
 const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
 afterEach(() => vi.unstubAllGlobals());
 
-type Job = { state: string; message: string; full?: boolean } | null;
+type Job = { id?: string; type?: string; verified?: boolean; state: string; message: string; full?: boolean } | null;
 /** 按顺序给出每次读到的任务；POST 记下来 */
-function fakeCollector(jobs: Job[], started: Job = { state: "starting", message: "正在准备" }) {
+function fakeCollector(jobs: Job[], started: Job = { state: "starting", message: "正在准备" }, cancelOk = true) {
   const posts: Array<{ path: string; body: unknown }> = [];
+  const withId = (job: Job | undefined) => job && { id: "original", ...job };
   vi.stubGlobal("fetch", vi.fn(async (input: string, init: RequestInit = {}) => {
     const path = new URL(String(input)).pathname;
     if (init.method === "POST") {
       posts.push({ path, body: typeof init.body === "string" ? JSON.parse(init.body) : null });
-      return json({ job: started });
+      return json(path.endsWith("/cancel") ? { ok: cancelOk } : { job: withId(started) });
     }
-    return json({ account: null, snapshot: null, job: jobs.length > 1 ? jobs.shift() : jobs[0] });
+    return json({ account: null, snapshot: null, job: withId(jobs.length > 1 ? jobs.shift() : jobs[0]) });
   }));
   return posts;
 }
 
 describe("collectPlatform", () => {
+  it("小黑盒核验前等待，核验后跟踪原登录任务，包括已经完成和读取失败", async () => {
+    const login = { type: "login", state: "login", message: "正在核对登录" };
+    const sync = { ...login, state: "syncing", verified: true, message: "读取中" };
+    const done = { ...sync, state: "done", message: "读取结束" };
+    const track = (jobId?: string) => collectPlatform(connection, "heybox", "42", { lists: ["favorites"], full: false, jobId }, () => {}, 0);
+    fakeCollector([login]);
+    await expect(track()).rejects.toThrow("等待登录");
+    for (const jobs of [[sync, done], [done]]) {
+      const posts = fakeCollector(jobs);
+      await expect(track("original")).resolves.toBe("读取结束");
+      expect(posts).toHaveLength(0);
+    }
+    fakeCollector([{ ...sync, state: "failed", message: "收藏读取失败" }]);
+    await expect(track("original")).rejects.toThrow("收藏读取失败");
+  });
+
+  it.each(["bilibili", "kuaishou", "heybox"] as const)("%s 记住启动前的停止，启动后按原任务 ID 取消", async platform => {
+    const control = { stopRequested: false };
+    const run = () => collectPlatform(connection, platform, "default", { lists: ["favorites"], full: false, control }, () => { control.stopRequested = true; }, 0);
+    const early = fakeCollector([null]);
+    const work = run();
+    control.stopRequested = true;
+    await expect(work).resolves.toContain("未启动");
+    expect(early).toHaveLength(0);
+    control.stopRequested = false;
+    const posts = fakeCollector([null, { state: "cancelled", message: "已停止" }]);
+    await expect(run()).resolves.toBe("已停止");
+    expect(posts).toHaveLength(2);
+    expect(posts[1]).toMatchObject({ path: expect.stringMatching(/\/cancel$/u), body: { jobId: "original" } });
+    control.stopRequested = false;
+    fakeCollector([null], undefined, false);
+    await expect(run()).rejects.toThrow("没有确认停止");
+  });
+
+  it("任务丢失、替换、未知状态或启动未返回任务都不能报完成", async () => {
+    const run = () => collectPlatform(connection, "kuaishou", "default", { lists: ["likes"], full: false }, () => {}, 0);
+    for (const end of [null, { id: "other", state: "done", message: "另一轮" }, { state: "unknown", message: "" }]) {
+      fakeCollector([null, end]);
+      await expect(run()).rejects.toThrow("无法确认");
+    }
+    fakeCollector([null], null);
+    await expect(run()).rejects.toThrow("无法确认");
+  });
+
+  it.each([true, false])("查询或启动期间要求停止，取得原任务编号后取消，后台已有任务 %s", async alreadyRunning => {
+    const control = { stopRequested: false };
+    const posts: unknown[] = [];
+    let cancelled = false;
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
+      if (init.method === "POST") posts.push(JSON.parse(String(init.body)));
+      if (url.endsWith("/cancel")) {
+        cancelled = true;
+        return json({ ok: true });
+      }
+      if (!alreadyRunning && !posts.length) return json({ job: null });
+      control.stopRequested = true;
+      return json({ job: { id: "pending", state: cancelled ? "cancelled" : "syncing", message: cancelled ? "已停止" : "读取中" } });
+    });
+    await expect(collectPlatform(connection, "kuaishou", "default", { lists: ["likes"], full: true, control }, () => {}, 0)).resolves.toBe("已停止");
+    expect(posts).toHaveLength(alreadyRunning ? 1 : 2);
+    expect(posts.at(-1)).toMatchObject({ jobId: "pending" });
+  });
+
   it("三个平台都按勾选的类别发起，带上增量还是完整", async () => {
     const done: Job[] = [null, { state: "done", message: "读完了" }];
     let posts = fakeCollector([...done]);

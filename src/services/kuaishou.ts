@@ -287,8 +287,8 @@ export const startKuaishouSync = (connection: ExploreConnection, accountId: stri
   workspaceRequest<{ job: KuaishouSyncJob }>(connection, `${prefix}/sync`, { method: "POST", body: { accountId, lists, full, async: true } });
 export const getKuaishouSyncJob = (connection: ExploreConnection, accountId: string) =>
   workspaceRequest<{ job: KuaishouSyncJob | null }>(connection, `${prefix}/sync?account=${encodeURIComponent(accountId)}`);
-export const cancelKuaishouSync = (connection: ExploreConnection, accountId: string) =>
-  workspaceRequest<{ ok: boolean }>(connection, `${prefix}/sync/cancel`, { method: "POST", body: { accountId } });
+export const cancelKuaishouSync = (connection: ExploreConnection, accountId: string, jobId?: string) =>
+  workspaceRequest<{ ok: boolean }>(connection, `${prefix}/sync/cancel`, { method: "POST", body: { accountId, jobId } });
 
 export function exportKuaishou(
   connection: ExploreConnection,

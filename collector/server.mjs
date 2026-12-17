@@ -1063,7 +1063,7 @@ export async function startCollectorServer({
     }
 
     let heyboxBody;
-    if (heybox && request.method === "POST" && ["/v1/heybox/login", "/v1/heybox/sync"].includes(url.pathname)) {
+    if (heybox && request.method === "POST" && ["/v1/heybox/login", "/v1/heybox/sync", "/v1/heybox/cancel"].includes(url.pathname)) {
       try { heyboxBody = await readJsonBody(request); }
       catch { sendJson(response, 400, { error: "invalid_request", message: "请求格式无效。" }); return; }
     }

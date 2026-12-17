@@ -100,11 +100,12 @@ async function readJson(file) {
   });
 }
 
-async function writeJson(file, value) {
+async function writeJson(file, value, signal) {
   await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
   const temporary = `${file}.${randomUUID()}.tmp`;
   try {
-    await writeFile(temporary, JSON.stringify(value), { mode: 0o600 });
+    await writeFile(temporary, JSON.stringify(value), { mode: 0o600, signal });
+    signal?.throwIfAborted();
     await rename(temporary, file);
   } catch (error) {
     await rm(temporary, { force: true }).catch(() => undefined);
@@ -200,7 +201,6 @@ export function createHeybox({ dataDirectory, fetch: request = fetch, pageDelayM
           Object.assign(session.cookies, { heybox_id: id, user_heybox_id: id, pkey: key, user_pkey: key });
           session.account = { id, name: text(result.nickname) ?? text(result.profile?.nickname), avatar: image(result.avatar ?? result.profile?.avatar) };
           signal.throwIfAborted();
-          await writeJson(sessionFile, session);
           current.qr = null;
           return session;
         } else if (state !== "wait") break; // 过期或作废：换一张
@@ -261,14 +261,15 @@ export function createHeybox({ dataDirectory, fetch: request = fetch, pageDelayM
   // full：完整读取，浏览历史从头翻到底；否则增量，碰到整页都没变就停。lists 里没有的那类不动
   async function sync(current, session, signal, { full, lists = LISTS } = {}) {
     const { id } = session.account;
-    current.state = "syncing";
     current.message = "正在核对登录";
     const { result: who } = await call(session, "/account/restore_login", {}, signal);
     if (text(who?.account_detail?.userid ?? who?.profile?.heybox_id) !== id) throw new HeyboxError("heybox_login_required", "小黑盒登录失效了，请重新扫码。", 401);
     const key = text(who.pkey);
     if (key) Object.assign(session.cookies, { pkey: key, user_pkey: key });
     session.account = { id, name: text(who.account_detail?.username) ?? session.account.name, avatar: image(who.account_detail?.avatar) ?? session.account.avatar };
-    await writeJson(sessionFile, session);
+    await writeJson(sessionFile, session, signal);
+    signal.throwIfAborted();
+    Object.assign(current, { verified: true, state: "syncing", message: "正在读取小黑盒记录" });
 
     const previous = await loadSnapshot(id) ?? { schemaVersion: 1, history: [], favorites: [], historyComplete: false, fetchedAt: null };
     const next = { ...previous, account: session.account };
@@ -298,9 +299,16 @@ export function createHeybox({ dataDirectory, fetch: request = fetch, pageDelayM
       const byId = new Map(previous.favorites.map(item => [item.contentId, item]));
       const favorites = await pages(current, "收藏", async offset => {
         const { result } = await call(session, "/bbs/app/profile/fav/folder/v2/links", { enable_new_style_collect: 1, dw: 604, no_more: "false", offset, limit: PAGE_SIZE }, signal);
-        return { rows: result?.links, more: Number(result?.has_next) === 1 };
+        const more = Number(result?.has_next) === 1;
+        if (![0, 1, "0", "1", false, true].includes(result?.has_next) || (more && result?.links?.length === 0)) {
+          throw new HeyboxError("heybox_pagination_incomplete", "小黑盒收藏分页异常，没有读完，已保留原收藏。", 502);
+        }
+        return { rows: result?.links, more };
       }, (rows, items) => {
         const found = rows.map(favoriteItem).filter(Boolean);
+        if (!found.length && rows.some(row => Number(row?.is_deleted) !== 1)) {
+          throw new HeyboxError("heybox_pagination_incomplete", "无法识别小黑盒收藏，已保留原收藏。", 502);
+        }
         items.push(...found);
         return full === false && found.length > 0 && found.every(item => byId.has(item.contentId));
       }, signal);
@@ -323,7 +331,7 @@ export function createHeybox({ dataDirectory, fetch: request = fetch, pageDelayM
 
   function start(type, { full, lists = LISTS } = {}) {
     if (job && ACTIVE_STATES.has(job.state)) throw new HeyboxError("heybox_busy", "小黑盒正在登录或读取，请等它结束。", 409);
-    const current = { id: randomUUID(), type, full, state: "starting", message: "正在准备", qr: null, error: null, startedAt: new Date().toISOString(), finishedAt: null };
+    const current = { id: randomUUID(), type, full, verified: false, state: "starting", message: "正在准备", qr: null, error: null, startedAt: new Date().toISOString(), finishedAt: null };
     const own = new AbortController();
     job = current;
     controller = own;
@@ -334,11 +342,15 @@ export function createHeybox({ dataDirectory, fetch: request = fetch, pageDelayM
         let session = type === "login" ? await login(current, own.signal) : await loadSession();
         if (!session) throw new HeyboxError("heybox_login_required", "还没登录小黑盒。", 401);
         await sync(current, session, own.signal, { full, lists });
+        own.signal.throwIfAborted();
         current.state = "done";
       } catch (error) {
-        if (own.signal.aborted) return;
+        if (own.signal.aborted) {
+          Object.assign(current, { state: "cancelled", message: type === "sync" || current.verified ? "已停止采集。" : "已取消登录。" });
+          return;
+        }
         // 登录被服务器作废：清掉登录资料，读到的记录留着
-        if (error.code === "heybox_login_required") await rm(sessionFile, { force: true }).catch(() => undefined);
+        if (error.code === "heybox_login_required" && (type === "sync" || current.verified)) await rm(sessionFile, { force: true }).catch(() => undefined);
         if (!(error instanceof HeyboxError)) console.warn("[heybox]", error);
         Object.assign(current, { state: "failed", error: error.code ?? "heybox_failed", message: error instanceof HeyboxError ? error.message : "小黑盒读取中断，请稍后重试。" });
       } finally {
@@ -349,12 +361,12 @@ export function createHeybox({ dataDirectory, fetch: request = fetch, pageDelayM
     return { ...current };
   }
 
-  async function cancel() {
-    if (job && ACTIVE_STATES.has(job.state)) {
-      Object.assign(job, { state: "cancelled", message: job.type === "sync" ? "已停止，读到的已存好。" : "已取消", qr: null, finishedAt: new Date().toISOString() });
-      controller?.abort();
-    }
+  async function cancel(jobId, loginOnly = false) {
+    if (!job || !ACTIVE_STATES.has(job.state) || (jobId && job.id !== jobId)) return false;
+    if (loginOnly && (job.type !== "login" || job.verified)) return false;
+    controller.abort();
     await running;
+    return true;
   }
 
   // 登录资料没了也要能看本机已读到的：退回最近更新的那份快照
@@ -409,7 +421,7 @@ export function createHeybox({ dataDirectory, fetch: request = fetch, pageDelayM
         if (!lists.length) throw new HeyboxError("invalid_request", "至少选浏览历史或收藏中的一类。", 400);
         return { status: 202, body: { job: start(route === "POST /login" ? "login" : "sync", { full: body?.full, lists }) } };
       }
-      if (route === "POST /cancel") { await cancel(); return { status: 200, body: { ok: true } }; }
+      if (route === "POST /cancel") return { status: 200, body: { ok: await cancel(body?.jobId, body?.loginOnly === true) } };
       if (route === "POST /logout") { await cancel(); await rm(sessionFile, { force: true }); job = null; return { status: 200, body: { ok: true } }; }
       return { status: 404, body: { error: "not_found" } };
     } catch (error) {

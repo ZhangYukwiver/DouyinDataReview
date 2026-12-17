@@ -68,7 +68,11 @@ export function HeyboxWorkspace({ connection: given, onOpenSettings, onOpen, onA
   const act = async (action: "sync" | "cancel") => {
     const own = generation.current;
     setBusy(true); setError("");
-    try { await postHeybox(connection, action); await reload(); }
+    try {
+      const result = await postHeybox(connection, action, action === "cancel" ? { jobId: job?.id } : undefined);
+      await reload();
+      if (action === "cancel" && !result.ok) throw new Error("原任务已结束或被替换，请检查当前进度。");
+    }
     catch (cause) { if (own === generation.current) setError(message(cause)); }
     finally { if (own === generation.current) setBusy(false); }
   };
