@@ -17,7 +17,7 @@ import {
 } from "../../services/localCollector";
 import { ease, revealFrom, ws } from "./motion";
 import { RELEASE_NOTES } from "./releaseNotes";
-import { platformLabels, workspaceRequest, type ContentPlatform } from "../../services/contentWorkspace";
+import { platformLabels, workspaceRequest, type LoginPlatform } from "../../services/contentWorkspace";
 import { useWorkspaceRead } from "./ContentWorkspaceControls";
 import { appUpdateAction, diagnosticText } from "./setupModel";
 import { alpha, palettes, workspaceColors as color, workspaceFonts as font, workspaceRadii as radius } from "./workspaceTheme";
@@ -202,8 +202,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
 
 // ---------- 各节 ----------
 
-// 小红书只剩内容库里已存的笔记，不再能下载
-type PackId = Exclude<ContentPlatform, "douyin" | "xiaohongshu">;
+type PackId = Exclude<LoginPlatform, "douyin">;
 type Pack = { id: PackId; status: "available" | "installing" | "installed" | "update" | "removing"; downloadable: boolean };
 const packDetails: Record<PackId, string> = {
   bilibili: "观看历史、收藏夹和推荐视频", kuaishou: "观看历史、喜欢、收藏和推荐视频",

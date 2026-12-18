@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { isSameOriginUrl, isStoryUrl } from "./windowPolicy.mjs";
+import { isSameOriginUrl, isStoryUrl, openExternalUrl } from "./windowPolicy.mjs";
 
 const appUrl = "http://127.0.0.1:42123";
 
@@ -29,5 +29,38 @@ describe("desktop window policy", () => {
     "http://user:password@127.0.0.1:42123/story/story-entry.html",
   ])("does not allow %s in a story window", (value) => {
     expect(isStoryUrl(value, appUrl)).toBe(false);
+  });
+});
+
+describe("desktop external links", () => {
+  it.each([
+    "https://workbench.example.test/custom",
+    "http://127.0.0.1:8080/custom",
+    "http://localhost:8080/custom",
+    "http://[::1]:8080/custom",
+  ])("opens %s through the shell", (url) => {
+    const shell = { openExternal: vi.fn() };
+    openExternalUrl(url, shell);
+    expect(shell.openExternal).toHaveBeenCalledExactlyOnceWith(url);
+  });
+
+  it.each([
+    "http://workbench.example.test/",
+    "http://localhost.example.test/",
+    "http://127.0.0.1.example.test/",
+    "http://127.0.0.2/",
+    "http://[::ffff:127.0.0.1]/",
+    "http://user@localhost/",
+    "https://:synthetic@workbench.example.test/",
+    "https://user:synthetic@workbench.example.test/",
+    "https://",
+    "not a URL",
+    "file:///tmp/example",
+    "ftp://localhost/",
+    "mailto:example@example.test",
+  ])("ignores %s without opening the shell", (url) => {
+    const shell = { openExternal: vi.fn() };
+    openExternalUrl(url, shell);
+    expect(shell.openExternal).not.toHaveBeenCalled();
   });
 });

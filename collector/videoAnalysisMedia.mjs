@@ -9,6 +9,7 @@ const SCENE_THRESHOLD = 0.35;
 const MIN_FRAME_INTERVAL_SECONDS = 0.5;
 const FRAME_BUDGET = 300;
 const FRAME_SCALE_FILTER = "scale='if(gt(iw,ih),min(960,iw),-2)':'if(gt(iw,ih),-2,min(960,ih))'";
+const BUNDLE_INPUT = ["-protocol_whitelist", "file", "-f", "mov", "-enable_drefs", "0"];
 const MAX_DIAGNOSTIC_BYTES = 1_000_000;
 export const MAX_VIDEO_BYTES = 45 * 1024 * 1024;
 const TARGET_VIDEO_BYTES = 38 * 1024 * 1024;
@@ -97,14 +98,14 @@ export async function muxVideoTracks(video, audio, output, signal) {
     "-map", "0:v:0", ...(audio ? ["-map", "1:a:0"] : []), "-c", "copy", "-movflags", "+faststart", output], { signal });
 }
 
-async function probeVideo(filePath, signal) {
+async function probeVideo(filePath, signal, inputOptions = []) {
   const inputPath = ensurePath(filePath, "filePath");
   const probe = await resolveTool("ffprobe");
   let result;
   try {
     result = await runTool(probe, [
-      "-v", "error", "-show_entries", "format=start_time,duration:stream=codec_type,start_time",
-      "-of", "json", inputPath,
+      "-v", "error", "-show_entries", "format=start_time,duration:stream=codec_type,start_time:stream_disposition=attached_pic",
+      "-of", "json", ...inputOptions, inputPath,
     ], { signal });
   } catch (error) {
     if (error instanceof VideoAnalysisMediaError) throw error;
@@ -117,9 +118,12 @@ async function probeVideo(filePath, signal) {
   if (!Number.isFinite(durationSeconds) || durationSeconds < 0) {
     throw new VideoAnalysisMediaError("probe_invalid", "视频没有有效时长。");
   }
+  const video = metadata.streams?.find(stream => stream.codec_type === "video" && !stream.disposition?.attached_pic);
   return {
+    durationSeconds,
     durationMs: Math.round(durationSeconds * 1000),
-    videoStartMs: Math.round((Number(metadata.streams?.find(stream => stream.codec_type === "video")?.start_time) - Number(metadata.format.start_time)) * 1000),
+    videoStartMs: Math.round((Number(video?.start_time) - Number(metadata.format.start_time)) * 1000),
+    hasVideo: Boolean(video),
     hasAudio: Array.isArray(metadata?.streams) && metadata.streams.some((stream) => stream?.codec_type === "audio"),
   };
 }
@@ -127,6 +131,26 @@ async function probeVideo(filePath, signal) {
 export async function inspectVideo(filePath, signal) {
   const { durationMs, hasAudio } = await probeVideo(filePath, signal);
   return { durationMs, hasAudio };
+}
+
+export function inspectBundleSource(filePath, signal) {
+  return probeVideo(filePath, signal, BUNDLE_INPUT);
+}
+
+export async function extractBundleAudio(filePath, directory, signal) {
+  const ffmpeg = await resolveTool("ffmpeg");
+  const args = ["-nostdin", "-v", "error", "-xerror", ...BUNDLE_INPUT, "-i", ensurePath(filePath, "filePath"),
+    "-map", "0:a:0", "-map_metadata", "-1", "-map_chapters", "-1", "-fflags", "+bitexact", "-ac", "1", "-ar", "16000", "-b:a", "32k"];
+  let file = join(directory, "audio.m4a");
+  try { await runTool(ffmpeg, [...args, "-c:a", "aac", "-f", "mp4", file], { signal }); }
+  catch (error) {
+    if (!/unknown encoder|encoder.*not found|requested output format/iu.test(error.cause?.message ?? "")) throw error;
+    file = join(directory, "audio.mp3");
+    await runTool(ffmpeg, [...args, "-c:a", "libmp3lame", file], { signal });
+  }
+  const { hasAudio, hasVideo, durationSeconds } = await probeVideo(file, signal);
+  if (!hasAudio || hasVideo) throw new VideoAnalysisMediaError("invalid_bundle_audio", "无法读取导出的独立音轨。");
+  return { file, durationSeconds };
 }
 
 const cannotSplit = reason => new VideoAnalysisMediaError("video_unsplittable", reason);
@@ -290,11 +314,12 @@ export async function extractFrames(filePath, outputDirectory, signal, metadata)
 }
 
 /** 取原片某一刻的一帧存成 JPEG（学习笔记的配图），长边不超过 960。 */
-export async function extractFrameAt(filePath, outputPath, timeMs, signal) {
+export async function extractFrameAt(filePath, outputPath, timeMs, signal, { bundle = false } = {}) {
   const ffmpeg = await resolveTool("ffmpeg");
   await runTool(ffmpeg, [
-    "-hide_banner", "-loglevel", "error", "-y", "-ss", (timeMs / 1000).toFixed(3), "-i", ensurePath(filePath, "filePath"),
-    "-map", "0:v:0", "-an", "-frames:v", "1", "-vf", FRAME_SCALE_FILTER,
+    "-hide_banner", "-loglevel", "error", "-y", "-ss", (timeMs / 1000).toFixed(3),
+    ...(bundle ? ["-xerror", ...BUNDLE_INPUT] : []), "-i", ensurePath(filePath, "filePath"),
+    "-map", bundle ? "0:V:0" : "0:v:0", "-an", "-frames:v", "1", "-vf", FRAME_SCALE_FILTER,
     "-q:v", "4", "-update", "1", ensurePath(outputPath, "outputPath"),
   ], { signal });
 }

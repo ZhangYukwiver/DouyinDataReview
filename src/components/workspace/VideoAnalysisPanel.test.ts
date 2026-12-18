@@ -5,6 +5,7 @@ import { bcutFallbackKey, jobForOptions } from "./VideoAnalysisPanel";
 vi.mock("react-native", () => ({ Modal: () => null }));
 vi.mock("lucide-react-native", () => ({ Clipboard: () => null, Download: () => null, Square: () => null, X: () => null }));
 vi.mock("./AiRuntimeField", () => ({ RUNTIME_LABELS: {} }));
+vi.mock("./CollectionSummaryReader", () => ({ CollectionSummaryReader: () => null }));
 vi.mock("./markdownView", () => ({ Markdown: () => null }));
 
 const running: VideoAnalysisJob = {

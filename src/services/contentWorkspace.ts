@@ -2,12 +2,9 @@ import type { PersonalVideoStats } from "../domain/personalRecords";
 import type { ExploreConnection } from "./explorer";
 import { collectorFetch } from "./localCollector";
 
-// 小红书已下线采集，只为内容库里已存的笔记保留名字
-export const platformLabels = { douyin: "抖音", xiaohongshu: "小红书", bilibili: "B 站", kuaishou: "快手", heybox: "小黑盒" } as const;
-export type ContentPlatform = keyof typeof platformLabels;
+export const platformLabels = { douyin: "抖音", bilibili: "B 站", kuaishou: "快手", heybox: "小黑盒" } as const;
 /** 「登录抖音」「登录 B 站」：平台名是西文开头的前面空一格 */
-export const withPlatform = (verb: string, platform: ContentPlatform, rest = "") => `${verb}${/^[A-Z]/u.test(platformLabels[platform]) ? " " : ""}${platformLabels[platform]}${rest}`;
-// 本地资料可以包含已从工作台入口隐藏的平台。
+export const withPlatform = (verb: string, platform: LoginPlatform, rest = "") => `${verb}${/^[A-Z]/u.test(platformLabels[platform]) ? " " : ""}${platformLabels[platform]}${rest}`;
 export const workspacePlatforms = ["douyin", "bilibili", "kuaishou"] as const;
 export type WorkspacePlatform = typeof workspacePlatforms[number];
 export type PlatformAccount = {
@@ -16,7 +13,7 @@ export type PlatformAccount = {
 };
 export type AccountGroup = { activeId: string | null; accounts: PlatformAccount[] };
 // 小黑盒一次只登录一个号：登录和采集跟别的平台在同一页，但不能添加、切换
-export type PlatformDirectory = Record<Exclude<ContentPlatform, "heybox" | "xiaohongshu">, AccountGroup> & { heybox?: AccountGroup };
+export type PlatformDirectory = Record<WorkspacePlatform, AccountGroup> & { heybox?: AccountGroup };
 export const accountLabel = (a: PlatformAccount) => a.note || a.nickname || (a.uid ? `用户 ${a.uid}` : a.id === "default" ? "默认账号" : `账号 ${a.id.slice(-4)}`);
 export function accountChoiceLabel(account: PlatformAccount, group: PlatformAccount[]) {
   const name = accountLabel(account);
@@ -27,7 +24,7 @@ export function accountChoiceLabel(account: PlatformAccount, group: PlatformAcco
 export const signalLabels = { watched: "看过", liked: "喜欢", favorited: "收藏", saved: "手动保存" } as const;
 export type LibrarySignal = keyof typeof signalLabels;
 export type LibraryItem = {
-  key: string; platform: ContentPlatform; contentId: string; title: string; author: string | null; url: string | null;
+  key: string; platform: string; contentId: string; title: string; author: string | null; url: string | null;
   body?: string | null; coverUrl?: string | null; contentType?: string; mediaType?: string; snippet?: string | null;
   durationSeconds?: number | null; lastSeenAt?: string | null; publishedAt?: string | null; watchedAt?: string | null;
   stats?: PersonalVideoStats | null;
@@ -36,10 +33,10 @@ export type LibraryItem = {
   sourceAccounts: { accountId: string; accountName?: string | null; signals: string[]; watchPercent?: number | null; watchedAt?: string | null; likedAt?: string | null }[];
 };
 export type LibraryTopic = { id: string; name: string; items: string[] };
-export type LibraryAnswer = { answer: string; sources: { entryKey: string; platform: ContentPlatform; title: string; url: string | null; quote: string; citation: string }[] };
+export type LibraryAnswer = { answer: string; sources: { entryKey: string; platform: string; title: string; url: string | null; quote: string; citation: string }[] };
 
-export type ManualContent = Pick<LibraryItem, "platform" | "contentId" | "title" | "author" | "url" | "stats"> & {
-  accountId: string; body?: string | null; coverUrl?: string | null; mediaType?: string | null;
+export type ManualContent = Pick<LibraryItem, "contentId" | "title" | "author" | "url" | "stats"> & {
+  platform: LoginPlatform; accountId: string; body?: string | null; coverUrl?: string | null; mediaType?: string | null;
 };
 
 export async function workspaceRequest<T>(connection: ExploreConnection, path: string, options: {
@@ -58,12 +55,14 @@ export async function workspaceRequest<T>(connection: ExploreConnection, path: s
 // 内容库能按平台筛、「账号与采集」里能登录的，比能存多个账号的平台多一个小黑盒
 export const libraryPlatforms = [...workspacePlatforms, "heybox"] as const;
 export type LoginPlatform = typeof libraryPlatforms[number];
+export const isLibraryPlatform = (value: string): value is LoginPlatform => libraryPlatforms.some(platform => platform === value);
+export const libraryPlatformLabel = (value: string): string => isLibraryPlatform(value) ? platformLabels[value] : "历史资料";
 export type LibraryFilter = { platform: LoginPlatform | ""; accountId: string };
 const FILTER_KEY = "content-workspace.library-filter.v1";
 export function loadLibraryFilter(): LibraryFilter {
   try {
     const value = JSON.parse(localStorage.getItem(FILTER_KEY) ?? "null");
-    if (value && libraryPlatforms.some(platform => platform === value.platform) && typeof value.accountId === "string") return value;
+    if (value && isLibraryPlatform(value.platform) && typeof value.accountId === "string") return value;
   } catch { /* 浏览器未开放本地存储时仍能浏览。 */ }
   return { platform: "", accountId: "" };
 }

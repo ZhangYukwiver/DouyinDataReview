@@ -1,7 +1,8 @@
-import { mkdtemp, readFile, readdir, rm, truncate, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { unzipSync } from "fflate";
 import { VideoAnalysis } from "./videoAnalysis.mjs";
 import { MAX_VIDEO_BYTES, VideoAnalysisMediaError } from "./videoAnalysisMedia.mjs";
 import { runConversation } from "./assistant/chat.mjs";
@@ -76,6 +77,38 @@ const videoLabel = init => {
   return url && Buffer.from(url.split(",")[1], "base64").toString();
 };
 const shot = (start, scene, screenText = "") => ({ start, scene, screenText });
+
+it("retains completed results from a retired analysis queue without restarting its work", async () => {
+  const { service, deps } = await setup();
+  const directory = path.join(service.directory("123"), "results");
+  await mkdir(directory, { recursive: true });
+  await writeFile(path.join(directory, "transcript-cloud.json"), JSON.stringify({ key: "transcript-cloud", kind: "transcript",
+    engine: "cloud", createdAt: "2026-01-01T00:00:00.000Z", markdown: "# 已保存的逐字稿", entries: [] }));
+  await writeFile(service.batchFile, JSON.stringify({ id: "old-analysis-batch", kind: "transcript", status: "running",
+    request: { kind: "transcript", engine: "cloud" }, items: [{ videoId: "123", title: "已有结果", status: "completed", resultKey: "transcript-cloud" },
+      { videoId: "456", title: "旧任务", status: "running" }] }));
+  const restored = new VideoAnalysis(deps);
+  expect(restored.batchView().batch).toMatchObject({ status: "done", archived: true, items: [{ status: "completed" }, { status: "cancelled" }] });
+  expect(deps.download).not.toHaveBeenCalled();
+  expect((await restored.view("123")).results[0].key).toBe("transcript-cloud");
+  const exported = unzipSync(await restored.exportBatchZip());
+  expect(Buffer.from(exported["notes/01-已有结果.md"]).toString()).toBe("# 已保存的逐字稿");
+});
+
+it("resumes a saved local analysis queue with verified credentials supplied again", async () => {
+  const { service, deps } = await setup();
+  await mkdir(service.root, { recursive: true });
+  await writeFile(service.batchFile, JSON.stringify({ id: "saved-analysis-batch", status: "paused", kind: "script",
+    request: { ...input("script"), withFrames: true }, items: [{ videoId: "123", status: "waiting" }] }));
+  const restored = new VideoAnalysis(deps);
+  expect(JSON.parse(await readFile(service.batchFile, "utf8")).request.config).toMatchObject({ credentialRef: "assistant" });
+  expect(await readFile(service.batchFile, "utf8")).not.toContain(config.apiKey);
+  expect(() => restored.resumeBatch()).toThrow("接口凭据");
+  vi.stubGlobal("fetch", vi.fn(async () => answer({ shots: [shot(0, "样片")] })));
+  restored.resumeBatch({ config });
+  await restored.batch.done;
+  expect(restored.batchView().batch).toMatchObject({ status: "done", items: [{ status: "completed" }] });
+});
 
 it("uploads a file one byte above the limit in order and merges only a matching shot at a measured seam", async () => {
   const { service, deps } = await chunkedSetup();

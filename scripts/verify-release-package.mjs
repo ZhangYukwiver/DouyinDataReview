@@ -88,7 +88,7 @@ export async function verifyReleasePackage(resourcesDirectory, { sourceDirectory
     assertPublicPackagePath(entry);
     assert(/^(?:desktop|collector|dist|build|node_modules)(?:\/|$)|^package\.json$|^extension(?:\/filter\.js)?$|^docs(?:\/downloadSources\.mjs)?$/.test(entry), `Unexpected archive path: ${entry}`);
     assert(!entry.startsWith("collector/fixtures/") && !entry.endsWith(".test.mjs"), `Test fixture in package: ${entry}`);
-    assert(!/^collector\/(?:bilibili|kuaishou|heybox|xiaohongshu).*\.mjs$|(?:bilibili|kuaishou|heybox)Pack-[\da-f]+\.js$|platform-.*\.zip$/u.test(entry),
+    assert(!/^collector\/(?:bilibili|kuaishou|heybox).*\.mjs$|(?:bilibili|kuaishou|heybox)Pack-[\da-f]+\.js$|platform-.*\.zip$/u.test(entry),
       `Optional platform implementation in base installer: ${entry}`);
     if (entry.startsWith("node_modules/")) {
       const dependencyRoot = entry.split("/")[1];

@@ -86,6 +86,8 @@ import { MyCommentsView } from "./MyCommentsView";
 import { RecordVideoPlayer, type RecordVideoLoader } from "./RecordVideoPlayer";
 import { VideoAnalysisBatchDialog, VideoAnalysisDialog } from "./VideoAnalysisPanel";
 import { videoAnalysisBatch } from "../../services/videoAnalysis";
+import { MediaBundleDialog } from "./MediaBundleDialog";
+import { MAX_BUNDLE_ITEMS, mediaBundleSelectionKey } from "../../services/clientBundle";
 import { LiveRoomPlayer, type LiveTarget } from "./LiveRoomPlayer";
 import { liveRoomIdFrom, readFollowingLive, type LiveFollowing } from "../../services/liveRoom";
 import { analysisVideoIdOf, waitForCollector } from "../../services/videoFeed";
@@ -117,7 +119,7 @@ import {
 import { useContextMenu, type MenuEntry } from "./ContextMenu";
 import type { SettingsSection } from "./SettingsDialog";
 import { credentialsExpired, desktopLoginNeeded } from "./setupModel";
-import { isDesktopApp } from "../../desktopRuntime";
+import { canExportDesktopMediaBundle, isDesktopApp } from "../../desktopRuntime";
 import { BadgeWall } from "./AchievementShelf";
 import { noteAchievementWorks, countAchievement, unlockAchievement } from "./achievements";
 import { ReportDashboard } from "./ReportDashboard";
@@ -1461,9 +1463,16 @@ function RecordsGallery({
     ? (record: PersonalVideoRecord) => record.url && setLiveTarget({ room: record.url, title: record.title, anchor: record.author, cover: record.coverUrl })
     : undefined;
   // 下载按作品去重，整理进文件夹按记录选
-  const [selectMode, setSelectMode] = useState<"download" | "folder" | null>(null);
+  const [selectMode, setSelectMode] = useState<"download" | "folder" | "bundle" | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [batchRecords, setBatchRecords] = useState<PersonalVideoRecord[] | null>(null);
+  const [bundleRecords, setBundleRecords] = useState<PersonalVideoRecord[] | null>(null);
+  const canExportBundle = !privacy && !live && Platform.OS === "web" && canExportDesktopMediaBundle();
+  const openBundle = (records: PersonalVideoRecord[]) => {
+    if (!commentsConnection) { onOpenSettings(); return; }
+    setPlayingRecord(null);
+    setBundleRecords(records);
+  };
   const [query, setQuery] = useState("");
   const [activeFolder, setActiveFolder] = useState(ALL_FOLDERS);
   const [leadFolder, setLeadFolder] = useState<string | null>(null);
@@ -1485,7 +1494,7 @@ function RecordsGallery({
     if (Platform.OS !== "web" || !batchBaseUrl || !batchToken) return;
     const controller = new AbortController();
     videoAnalysisBatch({ baseUrl: batchBaseUrl, token: batchToken }, null, controller.signal, accountId)
-      .then((batch) => { if (!controller.signal.aborted) setAnalysisBatchRunning(batch?.status === "running"); }, () => undefined);
+      .then((batch) => { if (!controller.signal.aborted) setAnalysisBatchRunning(Boolean(batch && batch.status !== "done")); }, () => undefined);
     return () => controller.abort();
   }, [batchBaseUrl, batchToken, accountId]);
   useEffect(() => { setSelectMode(null); setSelected(new Set()); setFolderDialog(null); }, [label, privacy]);
@@ -1493,7 +1502,7 @@ function RecordsGallery({
   // 换了搜索词、换了文件夹就重新选，免得之前选的、现在看不见的那些悄悄留在下载列表里
   useEffect(() => { setSelected(new Set()); }, [query, activeFolder]);
   useEffect(() => { setKeptKeys(new Set()); }, [label, activeFolder]);
-  useEffect(() => { setPlayingRecord(null); setAnalysisRecord(null); setLiveTarget(null); setQuery(""); }, [label, privacy, accountId]);
+  useEffect(() => { setPlayingRecord(null); setAnalysisRecord(null); setBundleRecords(null); setLiveTarget(null); setQuery(""); }, [label, privacy, accountId]);
   const list = Platform.OS === "web" && folders && onChangeFolders ? folders : null;
   // 文件夹读不到了（换账号、采集器出错），整理模式就没法用了，退出来，免得剩个没有出口的工具条
   useEffect(() => { if (!list && selectMode === "folder") setSelectMode(null); }, [list, selectMode]);
@@ -1607,8 +1616,8 @@ function RecordsGallery({
     : undefined, [rowFrame]);
   // 卡片是 memo 的：读取、接收聊天时状态每变一次整页都要重渲染，几百张卡片跟着重画一遍要一两百毫秒。
   // 外面传进来的回调每次都是新函数，这里换成引用不变、调用时取最新那份的版本
-  const latest = useRef({ onDownloadRecord, onOpenRecord, openLive, openFolderMenu, commentsConnection, onOpenSettings });
-  latest.current = { onDownloadRecord, onOpenRecord, openLive, openFolderMenu, commentsConnection, onOpenSettings };
+  const latest = useRef({ onDownloadRecord, onOpenRecord, openLive, openFolderMenu, openBundle, commentsConnection, onOpenSettings });
+  latest.current = { onDownloadRecord, onOpenRecord, openLive, openFolderMenu, openBundle, commentsConnection, onOpenSettings };
   const handlers = useMemo(() => ({
     download: (record: PersonalVideoRecord) => latest.current.onDownloadRecord!(record),
     analyze: (record: PersonalVideoRecord) => {
@@ -1618,6 +1627,7 @@ function RecordsGallery({
     open: (url: string) => latest.current.onOpenRecord(url),
     live: (record: PersonalVideoRecord) => { latest.current.openLive?.(record); },
     folder: (record: PersonalVideoRecord, at: MenuPoint) => latest.current.openFolderMenu([record], at),
+    bundle: (record: PersonalVideoRecord) => latest.current.openBundle([record]),
   }), []);
   // 播放器的上一条/下一条和批量下载都跟着当前文件夹和搜索结果走
   const shownRecords = useMemo(() => searchRecords(folderRecords, query), [folderRecords, query]);
@@ -1643,6 +1653,11 @@ function RecordsGallery({
   // 一万多条逐条解析网址要好几毫秒，没勾的时候（绝大多数时候）别算；换风格、收消息时这页会整页重渲染
   const chosen = useMemo(() => selected.size ? candidates.filter((record) => selected.has(videoDownloadKey(record)!)) : [], [candidates, selected]);
   const chosenRecords = selectMode === "folder" ? shownRecords.filter((record) => selected.has(record.id)) : [];
+  const bundleChosen = useMemo(() => {
+    if (selectMode !== "bundle" || !selected.size) return [];
+    const remaining = new Set(selected);
+    return shownRecords.filter(record => remaining.delete(mediaBundleSelectionKey(record)));
+  }, [selectMode, selected, shownRecords]);
   const analyzable = chosen.flatMap((record) => {
     const videoId = analysisVideoIdOf(record);
     return videoId ? [{ videoId, title: record.title ?? "" }] : [];
@@ -1670,7 +1685,7 @@ function RecordsGallery({
       }
       return selection;
     }
-    const key = videoDownloadKey(record);
+    const key = selectMode === "bundle" ? mediaBundleSelectionKey(record) : videoDownloadKey(record);
     return {
       checked: Boolean(key && selected.has(key)),
       disabled: !key,
@@ -1746,6 +1761,20 @@ function RecordsGallery({
       </View>
       <Text style={styles.batchHint}>重复作品只选一次，图文、直播和无有效链接的记录会跳过。每个 ZIP 最多 50 个视频、合计 500 MB；解析一次最多 100 条，排队一条一条做。</Text>
     </View> : null}
+    {selectMode === "bundle" && <View {...ws("w-batch")} style={styles.batchToolbar}>
+      <Text accessibilityLiveRegion="polite" style={styles.batchMeta}>已选 {bundleChosen.length} 条{bundleChosen.length > MAX_BUNDLE_ITEMS ? "，请减少到 40 条以内" : ""}</Text>
+      <View style={styles.batchActions}>
+        <Pressable {...ws("btn")} accessibilityRole="button" style={styles.batchButton} onPress={() => setSelected(new Set())}>
+          <Text style={styles.batchButtonText}>清空选择</Text>
+        </Pressable>
+        <Pressable {...ws("btn-solid")} accessibilityRole="button" disabled={!bundleChosen.length || bundleChosen.length > MAX_BUNDLE_ITEMS}
+          onPress={() => openBundle(bundleChosen)} style={[styles.batchButton, styles.batchPrimary,
+            (!bundleChosen.length || bundleChosen.length > MAX_BUNDLE_ITEMS) && styles.buttonDisabled]}>
+          <Download size={14} color={color.buttonText} /><Text style={styles.batchPrimaryText}>导出所选素材</Text>
+        </Pressable>
+      </View>
+      <Text style={styles.batchHint}>每包 1 至 40 条、最多 64 MiB。图文和无音轨作品会跳过。</Text>
+    </View>}
     <FlatList
       testID="record-grid"
       key={`${layout}:${columns}`}
@@ -1776,6 +1805,10 @@ function RecordsGallery({
             onPress={() => { setSelectMode(selectMode === "download" ? null : "download"); setSelected(new Set()); }} style={styles.batchButton}>
             <Download size={15} color={color.textSecondary} /><Text style={styles.batchButtonText}>{selectMode === "download" ? "退出多选" : "批量下载"}</Text>
           </Pressable> : null}
+          {canExportBundle && (selectMode === "bundle" || records.length > 0) && <Pressable {...ws("btn")} accessibilityRole="button"
+            onPress={() => { setSelectMode(selectMode === "bundle" ? null : "bundle"); setSelected(new Set()); }} style={styles.batchButton}>
+            <Download size={15} color={color.textSecondary} /><Text style={styles.batchButtonText}>{selectMode === "bundle" ? "退出素材选择" : "批量导出素材"}</Text>
+          </Pressable>}
           {/* 和批量下载用同一套勾选；有一批在跑时这个钮改成看进度 */}
           {Platform.OS === "web" && !privacy && !selectMode && (analysisBatchRunning || hasDownloadable) ? <Pressable {...ws("btn")} accessibilityRole="button"
             onPress={() => { if (analysisBatchRunning) setAnalysisBatch([]); else { setSelectMode("download"); setSelected(new Set()); } }} style={styles.batchButton}>
@@ -1878,6 +1911,7 @@ function RecordsGallery({
           : undefined;
         const onFolderMenu = list && !privacy ? handlers.folder : undefined;
         const onAnalyze = Platform.OS === "web" && !privacy && analysisVideoIdOf(item) ? handlers.analyze : undefined;
+        const onBundle = canExportBundle && item.mediaType !== "live" ? handlers.bundle : undefined;
         return layout === "grid"
           ? <RecordTile
               cellStyle={cellStyle}
@@ -1887,6 +1921,7 @@ function RecordsGallery({
               folderName={folderName}
               onDownloadRecord={item.mediaType === "live" || !onDownloadRecord ? undefined : handlers.download}
               onAnalyze={onAnalyze}
+              onBundle={onBundle}
               onFolderMenu={onFolderMenu}
               onPlayRecord={item.mediaType === "live" ? openLive && handlers.live : onLoadVideo ? playRecord : undefined}
               onOpenRecord={handlers.open}
@@ -1897,7 +1932,7 @@ function RecordsGallery({
               type={activeType}
               enter={enterOrder.get(item.id)}
             />
-          : <RecordRow enter={enterOrder.get(item.id)} folderName={folderName} onFolderMenu={onFolderMenu} onAnalyze={onAnalyze} selection={selectionFor(item)} onOpenRecord={handlers.open} privacy={privacy} record={item} type={activeType} coverConnection={commentsConnection} coverOwner={coverOwner} />;
+          : <RecordRow enter={enterOrder.get(item.id)} folderName={folderName} onFolderMenu={onFolderMenu} onAnalyze={onAnalyze} onBundle={onBundle} selection={selectionFor(item)} onOpenRecord={handlers.open} privacy={privacy} record={item} type={activeType} coverConnection={commentsConnection} coverOwner={coverOwner} />;
       }}
       // 上万条记录靠滚轮翻太慢，留一条常驻、能拖的滚动条（样式见 motionCss 的 data-scrollbar）
       {...{ dataSet: { scrollbar: "" } }}
@@ -1918,6 +1953,8 @@ function RecordsGallery({
       onClose={() => setAnalysisBatch(null)} onRunning={setAnalysisBatchRunning}
       // 排上队了就退出多选：勾选已经用完，「解析进度」的入口也要等退出多选才露出来
       onStarted={() => { setSelectMode(null); setSelected(new Set()); }} /> : null}
+    {bundleRecords && commentsConnection && canExportBundle && <MediaBundleDialog records={bundleRecords} connection={commentsConnection}
+      accountId={accountId} onClose={() => setBundleRecords(null)} />}
     {batchRecords && commentsConnection ? <BatchVideoDownloadDialog records={batchRecords} connection={commentsConnection} privacy={privacy} onClose={(saved) => {
       setBatchRecords(null);
       if (saved.length) setSelected((current) => {
@@ -2029,6 +2066,7 @@ const RecordTile = memo(function RecordTile({
   folderName,
   onDownloadRecord,
   onAnalyze,
+  onBundle,
   onFolderMenu,
   onPlayRecord,
   record,
@@ -2048,6 +2086,7 @@ const RecordTile = memo(function RecordTile({
   folderName?: string;
   onDownloadRecord?: (record: PersonalVideoRecord) => Promise<void>;
   onAnalyze?: (record: PersonalVideoRecord) => void;
+  onBundle?: (record: PersonalVideoRecord) => void;
   /** 打开「放进文件夹」菜单：悬停时右上角的按钮、右键都走这里 */
   onFolderMenu?: (record: PersonalVideoRecord, at: MenuPoint) => void;
   onPlayRecord?: (record: PersonalVideoRecord) => void;
@@ -2205,6 +2244,11 @@ const RecordTile = memo(function RecordTile({
               <Sparkles color={color.white} size={14} strokeWidth={2.2} />
               <Text style={styles.tileActionText}>解析</Text>
             </Pressable> : null}
+            {onBundle && <Pressable testID="record-tile-action" accessibilityRole="button" accessibilityLabel="导出素材包"
+              onFocus={markFocused} onBlur={checkFocusBoundary} onPress={() => onBundle(record)} {...ws("btn-sig w-tileaction")}
+              style={({ pressed }) => [styles.tileAction, pressed && styles.tileActionPressed, webPointer]}>
+              <Download color={color.white} size={14} /><Text style={styles.tileActionText}>素材包</Text>
+            </Pressable>}
           </View>
         </View>
       ) : null}
@@ -2212,7 +2256,7 @@ const RecordTile = memo(function RecordTile({
   );
 });
 
-const RecordRow = memo(function RecordRow({ record, type, privacy, onOpenRecord, onAnalyze, selection, folderName, onFolderMenu, enter, coverConnection, coverOwner }: {
+const RecordRow = memo(function RecordRow({ record, type, privacy, onOpenRecord, onAnalyze, onBundle, selection, folderName, onFolderMenu, enter, coverConnection, coverOwner }: {
   enter?: number;
   record: PersonalVideoRecord;
   coverConnection?: ExploreConnection | null;
@@ -2221,6 +2265,7 @@ const RecordRow = memo(function RecordRow({ record, type, privacy, onOpenRecord,
   privacy: boolean;
   onOpenRecord: (url: string) => Promise<void>;
   onAnalyze?: (record: PersonalVideoRecord) => void;
+  onBundle?: (record: PersonalVideoRecord) => void;
   selection?: RecordSelection;
   folderName?: string;
   onFolderMenu?: (record: PersonalVideoRecord, at: MenuPoint) => void;
@@ -2269,6 +2314,10 @@ const RecordRow = memo(function RecordRow({ record, type, privacy, onOpenRecord,
       style={({ pressed }) => [styles.rowAnalyze, pressed && styles.recordRowPressed, webPointer]}>
       <Sparkles color={color.textSecondary} size={15} /><Text style={styles.rowAuthor}>解析</Text>
     </Pressable> : null}
+    {!selection && onBundle && <Pressable accessibilityRole="button" accessibilityLabel="导出素材包" onPress={() => onBundle(record)}
+      style={({ pressed }) => [styles.rowAnalyze, pressed && styles.recordRowPressed, webPointer]}>
+      <Download color={color.textSecondary} size={15} /><Text style={styles.rowAuthor}>素材包</Text>
+    </Pressable>}
     </View>
   );
 });

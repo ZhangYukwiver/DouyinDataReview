@@ -3,7 +3,7 @@ import { FlatList, Platform, Pressable, ScrollView, Text, View } from "react-nat
 import { Bookmark, BookmarkPlus, ChevronRight, Heart, History } from "lucide-react-native";
 import type { ExploreConnection } from "../../services/explorer";
 import { assistantConfigReady, isLocalAiRuntime, loadAssistantConfig } from "../../services/assistant";
-import { accountChoiceLabel, accountLabel, libraryPlatforms, loadLibraryFilter, platformLabels, saveLibraryFilter, signalLabels, workspaceRequest,
+import { accountChoiceLabel, accountLabel, isLibraryPlatform, libraryPlatformLabel, libraryPlatforms, loadLibraryFilter, platformLabels, saveLibraryFilter, signalLabels, workspaceRequest,
   type LibraryAnswer, type LibraryFilter, type LibraryItem, type LibrarySignal, type LibraryTopic, type PlatformDirectory } from "../../services/contentWorkspace";
 import { GalleryWithDetail, LibraryMediaGallery, type GalleryItem } from "./LibraryMediaGallery";
 import { formatShortDate, LibraryLayoutSwitch, type LibraryLayout } from "./LibraryMediaTile";
@@ -208,10 +208,9 @@ export function CatalogWorkspace({ page, connection, accounts, onConnect, onOpen
     {(detail?.error || index?.error || topics?.error || actionError) && <ErrorLine text={actionError || detail?.error || index?.error || topics?.error || ""} onRetry={() => { setActionError(""); refresh(v => v + 1); }} />}
     {selected ? <>
       <View style={kit.row}><SmallButton label="返回列表" onPress={() => { setSelected(""); setActionError(""); }} /></View>
-      {item ? <Panel title={item.title || "未命名内容"} subtitle={platformLabels[item.platform]}>
+      {item ? <Panel title={item.title || "未命名内容"} subtitle={libraryPlatformLabel(item.platform)}>
         <Text style={kit.muted}>{[item.author, ...item.sourceAccounts.map(a => {
-          // 小红书没有账号目录了，旧笔记就用存下来的账号名
-          const account = item.platform === "xiaohongshu" ? undefined : accounts?.[item.platform]?.accounts.find(v => v.id === a.accountId);
+          const account = isLibraryPlatform(item.platform) ? accounts?.[item.platform]?.accounts.find(v => v.id === a.accountId) : undefined;
           return account ? accountLabel(account) : a.accountName;
         })].filter(Boolean).join(" · ")}</Text>
         {item.platform === "kuaishou" && item.publishedAt && <Text style={kit.muted}>
@@ -240,7 +239,7 @@ export function CatalogWorkspace({ page, connection, accounts, onConnect, onOpen
         <Pressable key={entry.key} accessibilityRole="button" accessibilityLabel={entry.title || entry.contentId} style={style.entry}
           onPress={() => { setSelected(entry.key); setActionError(""); }}>
           <View style={{ flex: 1, gap: 4 }}><Text numberOfLines={2} style={style.title}>{entry.title || entry.contentId}</Text>
-            <Text style={kit.muted}>{[platformLabels[entry.platform], entry.author,
+            <Text style={kit.muted}>{[libraryPlatformLabel(entry.platform), entry.author,
               ...new Set(entry.sourceAccounts.flatMap(a => a.signals.map(s => signalLabels[s as LibrarySignal] || (s === "manual" ? "手动保存" : s))))].filter(Boolean).join(" · ")}</Text></View>
           <ChevronRight size={16} color={color.textMuted} />
         </Pressable>) : index.value && <Empty small text={query || signal || libraryFilter.platform ? "当前筛选下没有内容。" : topicId ? "在内容详情中选择「加入专题」，资料就会出现在这里。" : "同步平台收藏或手动保存内容后，可在这里查找。"} />}
@@ -288,9 +287,9 @@ function catalogCard(item: LibraryItem, activeDouyinId?: string | null, watching
     dateLabel: !watching && item.platform === "kuaishou" && item.publishedAt ? "发布 " + formatShortDate(item.publishedAt) : undefined,
     mediaType: kind === "normal" || kind === "note" || kind === "image" ? "image" : kind === "live" ? "live" : kind === "video" ? "video" : "unknown",
     occurredAt: watching ? item.watchedAt === "1970-01-01T00:00:00.000Z" ? null : item.watchedAt ?? null
-      : item.lastSeenAt && item.lastSeenAt !== "1970-01-01T00:00:00.000Z" ? item.lastSeenAt : item.platform === "douyin" || item.platform === "xiaohongshu" ? item.publishedAt ?? null : null,
+      : item.lastSeenAt && item.lastSeenAt !== "1970-01-01T00:00:00.000Z" ? item.lastSeenAt : item.platform === "douyin" || !isLibraryPlatform(item.platform) ? item.publishedAt ?? null : null,
     durationSeconds: item.durationSeconds, stats: item.stats, watchProgress: { percent: latestProgress },
-    info: [platformLabels[item.platform], ...(watching ? [signalLabels.watched] : signals), !watching && kuaishouLikeTime(item)].filter(Boolean).join(" · "),
+    info: [libraryPlatformLabel(item.platform), ...(watching ? [signalLabels.watched] : signals), !watching && kuaishouLikeTime(item)].filter(Boolean).join(" · "),
   };
 }
 
@@ -320,6 +319,6 @@ function ScopedQuestion({ connection, label, scope, onOpenItem, onAiSettings }: 
       <SmallButton label={busy ? "正在查阅…" : "提问"} disabled={busy || !question.trim()} onPress={ask} /></View>
     {error && <ErrorLine text={error} />}
     {result && <><Text style={kit.body} selectable>{result.answer}</Text><View style={kit.row}>{result.sources.map(s =>
-      <SmallButton key={s.citation} label={s.citation + " · " + platformLabels[s.platform] + " · " + s.title} onPress={() => onOpenItem(s.entryKey)} />)}</View></>}
+      <SmallButton key={s.citation} label={s.citation + " · " + libraryPlatformLabel(s.platform) + " · " + s.title} onPress={() => onOpenItem(s.entryKey)} />)}</View></>}
   </Panel>;
 }

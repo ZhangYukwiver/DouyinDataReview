@@ -1,8 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter, once } from "node:events";
+import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { copyFile, link, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { zipSync } from "fflate";
 import { parseAssistantConfig } from "./assistant/chat.mjs";
 import { transcribeAudio } from "./videoAnalysisAsr.mjs";
 import { extractAudio, extractFrameAt, extractFrames, inspectVideo, MAX_VIDEO_BYTES, visitVideoChunks, VideoAnalysisMediaError } from "./videoAnalysisMedia.mjs";
@@ -19,6 +21,12 @@ const MAX_RATE_LIMIT_RETRIES = 3;
 const DEFAULT_RATE_LIMIT_DELAY_MS = 1500;
 const fail = (code, message, status = 400) => Object.assign(new Error(message), { code, status });
 const hash = value => createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 24);
+const imageAssetName = /^\d+\.(?:jpg|png|webp)$/u;
+const resultKeyValid = value => typeof value === "string" && /^[\w-]{1,160}$/u.test(value);
+const recoveryFileName = "batch.recovery.json";
+const recoveryMessage = "批次文件已损坏，请恢复有效的 batch.json 或 batch.recovery.json 后重启采集器。";
+const batchErrors = { download_failed: "没有取得原片。", provider_error: "模型接口请求失败，请检查 AI 设置。",
+  invalid_config: "AI 配置无效，请检查设置。", no_speech: "未识别到可用口播。" };
 const clock = ms => {
   const seconds = Math.floor(ms / 1000);
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}.${String(Math.floor(ms % 1000 / 100))}`;
@@ -40,6 +48,92 @@ async function atomic(file, produce, signal) {
 }
 const save = (file, value, signal) => atomic(file, temp => writeFile(temp, JSON.stringify(value), { mode: 0o600 }), signal);
 
+function saveSync(file, value) {
+  mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const temp = `${file}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(temp, JSON.stringify(value), { mode: 0o600 });
+    renameSync(temp, file);
+  } finally { rmSync(temp, { force: true }); }
+}
+
+function addressDigest(baseUrl, legacy) {
+  const url = new URL(baseUrl);
+  url.hash = "";
+  url.pathname = url.pathname.replace(/\/+$/u, "");
+  if (legacy) url.username = url.password = url.search = "";
+  return createHash("sha256").update(url.href).digest("hex");
+}
+
+function storedConfig(config, credentialRef) {
+  if (!config) return null;
+  const { runtime, baseUrl, model } = config;
+  if (runtime && runtime !== "api") return { runtime, model };
+  const legacyAddress = config.legacyAddress ?? Boolean(config.credentialRef && !config.addressHash);
+  if (!baseUrl && !(typeof config.addressHash === "string" && /^[a-f\d]{64}$/u.test(config.addressHash)
+      && [config.modelHash, config.modelId].every(value => typeof value === "string" && /^[a-f\d]{24}$/u.test(value))))
+    throw new SyntaxError("Invalid batch credential reference");
+  return { credentialRef, legacyAddress, addressHash: config.addressHash ?? addressDigest(baseUrl, legacyAddress),
+    modelHash: config.modelHash ?? hash(model),
+    modelId: config.modelId ?? hash(credentialRef === "video" ? [baseUrl, model] : ["api", baseUrl, model]) };
+}
+
+function storedRequest({ kind, engine, withFrames, config, videoConfig }) {
+  return { kind, engine, withFrames, config: storedConfig(config, "assistant"), videoConfig: storedConfig(videoConfig, "video") };
+}
+
+function batchFailure(code) {
+  return Object.hasOwn(batchErrors, code) ? { errorCode: code, message: batchErrors[code] }
+    : { errorCode: "analysis_failed", message: "解析失败，请重试。" };
+}
+
+function readBatchCopy(file) {
+  try {
+    const previous = JSON.parse(readFileSync(file, "utf8"));
+    if (!previous || !resultKeyValid(previous.id) || !Array.isArray(previous.items) || !previous.items.length
+        || !previous.items.every(item => resultKeyValid(item?.videoId) && ["waiting", "running", "completed", "failed", "cancelled", "awaiting_confirmation"].includes(item.status))
+        || !["running", "paused", "done", "awaiting_confirmation"].includes(previous.status)) return null;
+    const { id, kind, status, request, summary } = previous;
+    // 已保存的旧结果仍可阅读和导出，旧服务任务不会恢复执行。
+    const archived = previous.archived || !Object.hasOwn(engines, request?.engine) || !Object.hasOwn(titles, request?.kind) || request?.config?.runtime === "cloud";
+    const batch = { id, kind, archived: archived || undefined, status: archived ? "done" : status === "awaiting_confirmation" ? "paused" : status,
+      request: archived ? undefined : storedRequest(request), summary: typeof summary?.key === "string" ? { status: "completed", key: summary.key } : undefined,
+      items: previous.items.map(({ videoId, title, status, resultKey, errorCode, skipped, mediaType }) => {
+        const unsupported = archived || mediaType === "image";
+        return { videoId, title: typeof title === "string" ? title : "", resultKey: resultKeyValid(resultKey) ? resultKey : undefined, skipped, mediaType,
+          status: status === "completed" ? status : unsupported ? "cancelled" : status === "awaiting_confirmation" ? "waiting" : status,
+          ...(status === "failed" && !unsupported ? batchFailure(errorCode) : { message: "" }) };
+      }) };
+    return { batch, changed: JSON.stringify(batch) !== JSON.stringify(previous) };
+  } catch (error) {
+    if (error.code !== "ENOENT" && !(error instanceof SyntaxError || error instanceof TypeError)) throw error;
+    return null;
+  }
+}
+
+export function loadAnalysisBatch(root) {
+  let names;
+  try { names = readdirSync(root); }
+  catch (error) { if (error.code === "ENOENT") return null; throw error; }
+  const file = path.join(root, "batch.json");
+  const recoveryFile = path.join(root, recoveryFileName);
+  const temporary = names.filter(name => /^batch\.json\.[a-f\d-]+\.tmp$/u.test(name)).map(name => path.join(root, name));
+  if (!names.includes("batch.json") && !names.includes(recoveryFileName) && !temporary.length) return null;
+  const official = readBatchCopy(file);
+  const recovered = official ?? readBatchCopy(recoveryFile) ?? temporary
+    .sort((left, right) => statSync(right).mtimeMs - statSync(left).mtimeMs).map(readBatchCopy).find(Boolean);
+  if (!recovered) return { status: "recovery_required", message: recoveryMessage };
+  if (!official || official.changed) {
+    try {
+      saveSync(recoveryFile, recovered.batch);
+      renameSync(recoveryFile, file);
+    } catch { return { status: "recovery_required", message: recoveryMessage }; }
+  }
+  rmSync(recoveryFile, { force: true });
+  for (const copy of temporary) rmSync(copy, { force: true });
+  return recovered.batch;
+}
+
 function options(body) {
   if (!Object.hasOwn(titles, body?.kind) || !Object.hasOwn(engines, body?.engine))
     throw fail("invalid_request", "请选择支持的结果类型和转写服务。");
@@ -54,6 +148,13 @@ function options(body) {
   const videoId = videoConfig ? hash([videoConfig.baseUrl, videoConfig.model]) : "";
   return { kind, engine, withFrames, config, model, modelId, title, videoConfig, videoId,
     key: kind === "transcript" ? `transcript-${engine}` : `${kind}-${engine}-${withFrames ? "frames" : "voice"}-${modelId}${videoId && `-${videoId}`}${kind === "notes" ? "-article" : ""}` };
+}
+
+function addArchiveFile(files, name, value) {
+  const parts = name.split("/");
+  let directory = files;
+  for (const part of parts.slice(0, -1)) directory = directory[part] ||= {};
+  directory[parts.at(-1)] = typeof value === "string" ? Buffer.from(value, "utf8") : value;
 }
 
 function result(request, entries, article) {
@@ -95,6 +196,7 @@ export class VideoAnalysis {
   constructor({ directory, download, localAi, validId = /^\d{1,24}$/u,
     sourceUrl = id => `https://www.douyin.com/video/${id}`, media = { inspectVideo, extractAudio, extractFrames, extractFrameAt, visitVideoChunks }, transcribe = transcribeAudio, rateLimitDelayMs = DEFAULT_RATE_LIMIT_DELAY_MS }) {
     this.root = path.join(directory, "video-analysis");
+    this.batchFile = path.join(this.root, "batch.json");
     this.download = download;
     this.validId = validId;
     this.sourceUrl = sourceUrl;
@@ -105,6 +207,15 @@ export class VideoAnalysis {
     this.jobs = new Map();
     // 这次运行里试过、收不了视频的模型：后面的作品直接走关键帧，不再白传一遍
     this.blind = new Set();
+    this.batch = loadAnalysisBatch(this.root);
+    this.batchRequest = null;
+    if (this.batch?.status === "running") {
+      const restored = this.batch;
+      for (const item of restored.items) if (item.status === "running") item.status = "waiting";
+      restored.status = "paused";
+      this.persistBatch();
+      if (!this.needsCredentials()) queueMicrotask(() => { if (this.batch === restored && restored.status === "paused") this.resumeBatch(); });
+    }
   }
 
   directory(videoId) {
@@ -181,8 +292,11 @@ export class VideoAnalysis {
     job.done = this.run(videoId, dir, request, signal, update).then(() => {
       Object.assign(view, { status: "completed", stage: "done", message: "解析完成" });
     }, error => {
+      const message = error.message || "解析失败，请重试。";
       Object.assign(view, signal.aborted ? { status: "cancelled", message: "解析已取消" } :
-        { status: "failed", errorCode: error.code || "analysis_failed", message: error.message || "解析失败，请重试。" });
+        { status: "failed", errorCode: error.code || "analysis_failed",
+          message: [request.config, request.videoConfig].filter(config => config?.apiKey)
+            .reduce((text, config) => text.replaceAll(config.baseUrl, "[接口地址]").replaceAll(config.apiKey, "[已隐藏]"), message) });
     });
     return this.view(videoId);
   }
@@ -197,7 +311,7 @@ export class VideoAnalysis {
   }
 
   async stop() {
-    if (this.batch) this.batch.stopped = true;
+    if (this.batch?.status === "running") await this.pauseBatch();
     const jobs = [...this.jobs.values()];
     for (const job of jobs) job.controller.abort();
     await Promise.all([...jobs.map(job => job.done), this.batch?.done]);
@@ -209,15 +323,19 @@ export class VideoAnalysis {
    * body 带 retry 就是把这一批里没成的重新排上：true 是全部，视频编号是单独一条。
    */
   startBatch(body) {
+    if (this.batch?.status === "recovery_required") throw fail("batch_recovery_required", this.batch.message, 409);
     if (body?.retry !== undefined) {
-      if (!this.batch) throw fail("no_batch", "没有可以重试的批量解析。", 404);
+      if (!this.batch || this.batch.archived) throw fail("no_batch", "没有可以重试的批量解析。", 404);
+      if (!this.batch.items.some(item => item.mediaType !== "image" && ["failed", "cancelled"].includes(item.status)
+          && (body.retry === true || body.retry === item.videoId))) return this.batchView();
+      this.restoreRequest(body.credentials);
       for (const item of this.batch.items)
-        if ((item.status === "failed" || item.status === "cancelled") && (body.retry === true || body.retry === item.videoId))
+        if (item.mediaType !== "image" && (item.status === "failed" || item.status === "cancelled") && (body.retry === true || body.retry === item.videoId))
           Object.assign(item, { status: "waiting", message: "" });
       if (this.batch.status !== "running") this.batch.done = this.drain(this.batch);
       return this.batchView();
     }
-    if (this.batch?.status === "running") throw fail("batch_busy", "上一批还没解析完，可以等它完成或先停止。", 409);
+    if (this.batch && this.batch.status !== "done") throw fail("batch_busy", "上一批还没解析完，可以恢复或停止。", 409);
     const { items: rows, ...request } = body ?? {};
     const { kind } = options(request);
     const seen = new Set();
@@ -228,32 +346,67 @@ export class VideoAnalysis {
       return [{ videoId, title: typeof row.title === "string" ? row.title.trim().slice(0, 320) : "", status: "waiting", message: "" }];
     });
     if (!items.length || items.length > MAX_BATCH) throw fail("invalid_request", `一次选 1 到 ${MAX_BATCH} 条视频。`);
-    this.batch = { id: randomUUID(), kind, items, request };
+    if (this.batch?.summary?.key) {
+      const previous = this.batch;
+      saveSync(this.legacyCollectionRows(previous.id), { id: previous.id, items: previous.items.filter(item => item.status === "completed") });
+    }
+    this.batchRequest = request;
+    this.batch = { id: randomUUID(), kind, items, request: storedRequest(request) };
     this.batch.done = this.drain(this.batch);
     return this.batchView();
   }
 
   async drain(batch) {
-    Object.assign(batch, { status: "running", stopped: false });
+    Object.assign(batch, { status: "running", stopped: false, paused: false });
+    this.persistBatch();
     for (let item; !batch.stopped && (item = batch.items.find(row => row.status === "waiting"));) {
       item.status = "running";
+      this.persistBatch();
       try {
-        await this.start(item.videoId, { ...batch.request, title: item.title });
+        await this.start(item.videoId, { ...this.batchRequest, title: item.title });
         const { done, view } = this.jobs.get(item.videoId);
         await done;
-        Object.assign(item, { status: view.status, message: view.status === "completed" ? view.note ?? "" : view.message });
+        Object.assign(item, { status: batch.paused && view.status === "cancelled" ? "waiting" : view.status,
+          resultKey: view.resultKey, skipped: view.skipped, message: view.status === "completed" ? view.note ?? "" : view.message });
+        if (view.errorCode) Object.assign(item, batchFailure(view.errorCode));
       } catch (error) {
-        Object.assign(item, { status: "failed", message: error.message || "解析失败，请重试。" });
+        Object.assign(item, { status: "failed", ...batchFailure(error.code) });
       }
+      this.persistBatch();
     }
-    batch.status = "done";
+    batch.status = batch.paused ? "paused" : "done";
+    this.persistBatch();
   }
 
-  async cancelBatch() {
+  persistBatch() {
+    const { id, kind, status, items, request, archived, summary } = this.batch;
+    saveSync(this.batchFile, { id, kind, archived, status, request, summary, items });
+  }
+
+  needsCredentials() {
+    return !this.batchRequest && Boolean(this.batch?.request?.config?.credentialRef || this.batch?.request?.videoConfig?.credentialRef);
+  }
+
+  restoreRequest(credentials) {
+    if (this.batchRequest) return;
+    const saved = this.batch.request;
+    const request = { ...saved };
+    for (const field of ["config", "videoConfig"]) {
+      const reference = saved[field];
+      if (!reference?.credentialRef) continue;
+      if (!credentials?.[field]?.apiKey) throw fail("batch_credentials_required", "请在 AI 设置中填写原队列使用的接口凭据，再继续解析。", 409);
+      const config = parseAssistantConfig(reference.credentialRef === "video" ? { ...credentials[field], runtime: undefined } : credentials[field]);
+      if (!config.baseUrl || addressDigest(config.baseUrl, reference.legacyAddress) !== reference.addressHash || hash(config.model) !== reference.modelHash)
+        throw fail("batch_credentials_changed", "当前 AI 设置与队列使用的接口或模型不同。请恢复原配置后继续。", 409);
+      request[field] = config;
+    }
+    this.batchRequest = request;
+  }
+
+  async pauseBatch() {
     const batch = this.batch;
     if (batch?.status === "running") {
-      batch.stopped = true;
-      for (const item of batch.items) if (item.status === "waiting") item.status = "cancelled";
+      Object.assign(batch, { stopped: true, paused: true });
       const current = batch.items.find(item => item.status === "running");
       if (current) await this.cancel(current.videoId);
       await batch.done;
@@ -261,10 +414,151 @@ export class VideoAnalysis {
     return this.batchView();
   }
 
+  resumeBatch(credentials) {
+    if (this.batch?.status === "paused") {
+      this.restoreRequest(credentials);
+      this.batch.done = this.drain(this.batch);
+    }
+    return this.batchView();
+  }
+
+  async cancelBatch() {
+    const batch = this.batch;
+    if (batch?.status === "running") {
+      batch.stopped = true;
+      batch.paused = false;
+      for (const item of batch.items) if (item.status === "waiting") item.status = "cancelled";
+      const current = batch.items.find(item => item.status === "running");
+      if (current) await this.cancel(current.videoId);
+      await batch.done;
+    } else if (batch?.status === "paused") {
+      for (const item of batch.items) if (item.status === "waiting") item.status = "cancelled";
+      batch.status = "done";
+      this.persistBatch();
+    }
+    return this.batchView();
+  }
+
   batchView() {
     const batch = this.batch;
-    return { batch: batch ? { id: batch.id, kind: batch.kind, status: batch.status, items: batch.items.map(item => ({ ...item,
+    if (batch?.status === "recovery_required") return { batch: null, recovery: batch.message };
+    return { batch: batch ? { id: batch.id, kind: batch.kind, status: batch.status, archived: batch.archived,
+      credentialsRequired: this.needsCredentials(), summary: batch.summary, items: batch.items.map(item => ({ ...item,
       message: item.status === "running" ? this.jobs.get(item.videoId)?.view.message ?? "" : item.message })) } : null };
+  }
+
+  async batchSummary() {
+    if (!this.batch?.summary?.key) return null;
+    return this.readCollection(this.batch.id, this.batch);
+  }
+
+  legacyCollectionRows(batchId) {
+    return path.join(this.root, "collection-batches", `${batchId}.json`);
+  }
+
+  async readCollection(batchId, batch = this.batch) {
+    if (!/^[a-f\d]{8}-[a-f\d]{4}-4[a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}$/iu.test(batchId))
+      throw fail("invalid_summary_id", "收藏夹主题综述编号无效。", 400);
+    const file = path.join(this.root, "collections", `${batchId}.json`);
+    const summary = await readJson(file);
+    if (!summary || summary.batchId) return summary;
+    const old = batch?.id === batchId ? batch : await readJson(this.legacyCollectionRows(batchId));
+    if (old) {
+      const exportItems = old.items.filter(item => item.status === "completed" && resultKeyValid(item.resultKey))
+        .map(item => ({ recordId: item.videoId, title: item.title, resultKey: item.resultKey }));
+      return { ...summary, batchId, exportItems };
+    }
+    return { ...summary, batchId };
+  }
+
+  async collectionSummary(batchId) {
+    const summary = await this.readCollection(batchId);
+    if (!summary) throw fail("summary_not_found", "没有找到这份收藏夹主题综述。", 404);
+    return summary;
+  }
+
+  async exportBatchZip(batchId, signal) {
+    const batch = this.batch?.status === "recovery_required" ? null : this.batch;
+    if (!batch && !batchId) throw fail("no_batch", "没有可导出的批量解析结果。", 404);
+    const summary = batchId ? await this.collectionSummary(batchId) : await this.batchSummary();
+    const items = !batchId || batch?.id === batchId && !summary?.exportItems
+      ? batch.items.filter(item => item.status === "completed").map(item => ({ recordId: item.videoId, title: item.title,
+        resultKey: item.resultKey ?? this.jobs.get(item.videoId)?.view.resultKey }))
+      : summary.exportItems;
+    if (!items) throw fail("missing_collection_sources", "这份旧综述缺少对应的批次清单，无法导出整夹。", 409);
+    const files = {};
+    if (summary?.markdown) addArchiveFile(files, "00-收藏夹主题综述.md", summary.markdown);
+    let index = 1;
+    for (const { recordId, title: recordTitle, resultKey } of items) {
+      if (!resultKeyValid(resultKey)) continue;
+      const dir = this.directory(recordId);
+      const result = await readJson(path.join(dir, "results", `${resultKey}.json`));
+      if (!result?.markdown) continue;
+      const title = String(result.article?.title || recordTitle || recordId).replace(/[\\/:*?"<>|\u0000-\u001f]/gu, "_").trim().slice(0, 80) || recordId;
+      const number = String(index++).padStart(2, "0");
+      const stem = `notes/${number}-${title}`;
+      let figureIndex = 0;
+      let markdown = result.markdown.replace(/!\[([^\]]*)\]\(data:(image\/(?:png|jpeg|webp));base64,([^)]+)\)/gu,
+        (_, alt, mime, encoded) => {
+          const extension = mime === "image/jpeg" ? "jpg" : mime.slice("image/".length);
+          const asset = `assets/${number}-${title}-${++figureIndex}.${extension}`;
+          addArchiveFile(files, asset, Buffer.from(encoded, "base64"));
+          return `![${alt}](../${asset})`;
+        });
+      if (result.kind === "ocr") {
+        for (const [imageIndex, entry] of result.entries.entries()) {
+          const filename = result.imageAssets?.[imageIndex];
+          if (typeof filename !== "string" || !imageAssetName.test(filename)) continue;
+          const extension = path.extname(filename).slice(1);
+          const asset = `assets/${number}-${title}-ocr-${imageIndex + 1}.${extension}`;
+          const bytes = await optional(() => readFile(path.join(dir, "images", filename)));
+          if (!bytes) continue;
+          addArchiveFile(files, asset, bytes);
+          const heading = `## ${entry.title}\n\n`;
+          markdown = markdown.replace(heading, `${heading}![${entry.title}](../${asset})\n\n`);
+        }
+      }
+      if (result.kind === "script") {
+        // The stored shot list determines the required images. Whole-video analysis has no keyframe manifest.
+        const localFrames = result.source === "video" ? null : await readJson(path.join(dir, "frames.json"));
+        const frames = new Map((Array.isArray(localFrames) ? localFrames : []).map(frame => [frame.timeMs, frame]));
+        const openingFrame = localFrames?.[0];
+        for (const [frameIndex, entry] of result.entries.entries()) {
+          signal?.throwIfAborted();
+          const frame = frameIndex === 0 && entry.startMs === 0 ? openingFrame : frames.get(entry.startMs);
+          const shot = frameIndex + 1;
+          const { bytes, extension } = await this.storyboardFrame(dir, entry.startMs, frame, recordTitle || result.title || recordId, shot, signal);
+          const asset = `assets/${number}-frame-${shot}${extension}`;
+          addArchiveFile(files, asset, bytes);
+          const heading = `**${entry.title}**\n\n`;
+          const image = `![分镜 ${shot}](../${asset})`;
+          markdown = entry.title && markdown.includes(heading) ? markdown.replace(heading, () => `${heading}${image}\n\n`) : `${markdown}\n\n${image}`;
+        }
+      }
+      addArchiveFile(files, `${stem}.md`, markdown);
+    }
+    if (!Object.keys(files).length) throw fail("empty_batch_export", "这一批还没有可导出的已解析内容。", 409);
+    return zipSync(files, { level: 6 });
+  }
+
+  async storyboardFrame(dir, startMs, frame, title, shot, signal) {
+    if (typeof frame?.file === "string" && /^[\w-]+\.(?:jpg|png|webp)$/u.test(frame.file)) {
+      const bytes = await optional(() => readFile(path.join(dir, "frames", frame.file)));
+      if (bytes?.length) return { bytes, extension: path.extname(frame.file) };
+    }
+    const missing = fail("missing_storyboard_frame", `「${title}」第 ${shot} 个镜头（${clock(startMs)}）缺少可用附图。请恢复本机关键帧或原片后重试。`, 409);
+    const source = path.join(dir, "source.mp4");
+    if (!(await optional(() => stat(source)))?.isFile()) throw missing;
+    const output = path.join(dir, `.storyboard-${randomUUID()}.jpg`);
+    try {
+      await this.media.extractFrameAt(source, output, frame?.timeMs ?? startMs, signal);
+      const bytes = await optional(() => readFile(output));
+      if (bytes?.length) return { bytes, extension: ".jpg" };
+    } catch (cause) {
+      signal?.throwIfAborted();
+      missing.cause = cause;
+    } finally { await rm(output, { force: true }); }
+    throw missing;
   }
 
   async run(videoId, dir, request, signal, update) {
@@ -276,7 +570,14 @@ export class VideoAnalysis {
     const watch = wantWatch && !this.blind.has(request.videoId || request.modelId);
     // 加配图之前写的笔记没有 figures，同样可以重做一次
     const redo = watch ? saved?.source !== "video" : request.kind === "notes" && saved?.article && saved.figures === undefined;
-    if (saved && !redo) return;
+    if (saved && !redo) {
+      if (request.kind === "transcript" && saved.intermediate) {
+        const { intermediate, ...transcript } = saved;
+        await save(output(request.key), transcript, signal);
+      }
+      update("done", "已复用本机解析", { skipped: true });
+      return;
+    }
     signal.throwIfAborted();
     const source = path.join(dir, "source.mp4");
     if (!await optional(() => stat(source))) {
@@ -327,7 +628,7 @@ export class VideoAnalysis {
             .sort((a, b) => a.startMs - b.startMs);
         }
       }
-      transcript = result(transcriptRequest, entries);
+      transcript = { ...result(transcriptRequest, entries), ...(request.kind !== "transcript" && { intermediate: true }) };
       await save(output(transcript.key), transcript, signal);
     }
     if (request.kind === "transcript") return;
