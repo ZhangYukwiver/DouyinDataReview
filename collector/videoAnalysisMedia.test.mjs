@@ -6,7 +6,15 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { VideoAnalysis } from "./videoAnalysis.mjs";
-import { extractFrames, inspectVideo, visitVideoChunks } from "./videoAnalysisMedia.mjs";
+import {
+  AUDIO_CHUNK_TARGET_MS,
+  detectAudioSilences,
+  extractAudioChunk,
+  extractFrames,
+  inspectVideo,
+  planAudioSplits,
+  visitVideoChunks,
+} from "./videoAnalysisMedia.mjs";
 
 vi.mock("node:child_process", async importOriginal => {
   const actual = await importOriginal();
@@ -166,4 +174,165 @@ it("scales extracted keyframes to long edge <= 960 with JPEG quality 4", async (
   expect(vf).toContain("scale='if(gt(iw,ih),min(960,iw),-2)':'if(gt(iw,ih),-2,min(960,ih))'");
   expect(vf).toMatch(/select=.*,scale=.*,showinfo/u);
   expect(args[args.indexOf("-q:v") + 1]).toBe("4");
+});
+
+describe("long video audio splitting and streaming frame extraction", () => {
+  it("plans audio splits by silence preference, hard cut fallback, and short tail merging", () => {
+    expect(planAudioSplits(0)).toEqual([]);
+    expect(planAudioSplits(AUDIO_CHUNK_TARGET_MS + 15_000)).toEqual([{ startMs: 0, endMs: AUDIO_CHUNK_TARGET_MS + 15_000 }]);
+
+    const silences = [
+      { startMs: 280_000, endMs: 282_000 }, // midpoint 281_000
+      { startMs: 308_000, endMs: 312_000 }, // midpoint 310_000 (closer to 300_000)
+      { startMs: 590_000, endMs: 600_000 }, // midpoint 595_000
+    ];
+    expect(planAudioSplits(620_000, silences)).toEqual([
+      { startMs: 0, endMs: 310_000 },
+      { startMs: 310_000, endMs: 620_000 },
+    ]);
+
+    expect(planAudioSplits(620_000, [])).toEqual([
+      { startMs: 0, endMs: 300_000 },
+      { startMs: 300_000, endMs: 620_000 },
+    ]);
+
+    expect(planAudioSplits(631_000, [])).toEqual([
+      { startMs: 0, endMs: 300_000 },
+      { startMs: 300_000, endMs: 600_000 },
+      { startMs: 600_000, endMs: 631_000 },
+    ]);
+  });
+
+  it("streams showinfo timestamps past 1MB diagnostic logs and reports monotonic frame progress", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "media-stream-frames-"));
+    directories.push(dir);
+    spawn.mockClear().mockImplementationOnce((_command, args) => {
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.stdout.setEncoding = () => {};
+      child.stderr.setEncoding = () => {};
+      child.kill = () => {};
+      const outputPattern = args.at(-1);
+      queueMicrotask(async () => {
+        const frameDir = path.dirname(outputPattern);
+        await writeFile(path.join(frameDir, "frame-000001.jpg"), "jpg1");
+        await writeFile(path.join(frameDir, "frame-000002.jpg"), "jpg2");
+        await writeFile(path.join(frameDir, "frame-000003.jpg"), "jpg3");
+        // Emit early showinfo line, then > 1MB filler, then split line across chunks without trailing newline
+        child.stderr.emit("data", "[Parsed_showinfo_2] n:0 pts_time:1.0\n");
+        child.stderr.emit("data", `${"x".repeat(600_000)}\n`);
+        child.stderr.emit("data", `${"y".repeat(600_000)}\n`);
+        child.stderr.emit("data", "[Parsed_showinfo_2] n:1 pts_ti");
+        child.stderr.emit("data", "me:5.0\n[Parsed_showinfo_2] n:2 pts_time:9.5");
+        child.emit("close", 0, null);
+      });
+      return child;
+    });
+    const progress = [];
+    const frames = await extractFrames(
+      path.join(dir, "source.mp4"),
+      path.join(dir, "frames"),
+      undefined,
+      { durationMs: 10_000, hasAudio: false },
+      { onProgress: pct => progress.push(pct) },
+    );
+    expect(frames.map(f => f.timeMs)).toEqual([1000, 5000, 9500]);
+    expect(progress).toEqual([10, 50, 95]);
+  });
+
+  it("learns tightened chunk byte limit after video_too_large so subsequent chunks recut before uploading", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "media-adaptive-chunk-"));
+    directories.push(dir);
+    const source = path.join(dir, "source.mp4");
+    await writeFile(source, "source");
+
+    const prevImpl = spawn.getMockImplementation();
+    const keyTimes = [0, 5_000, 10_000, 15_000, 20_000, 25_000, 30_000, 35_000];
+    const partStarts = new Map();
+    try {
+      spawn.mockClear().mockImplementation((command, args) => {
+        const child = new EventEmitter();
+        child.stdout = new EventEmitter();
+        child.stderr = new EventEmitter();
+        child.stdout.setEncoding = () => {};
+        child.stderr.setEncoding = () => {};
+        child.kill = () => {};
+        queueMicrotask(async () => {
+          if (path.parse(command).name === "ffprobe") {
+            if (args.includes("packet=pts_time,flags:format=start_time")) {
+              child.stdout.emit("data", [
+                "format,0.000000",
+                ...keyTimes.map(ms => `packet,${(ms / 1000).toFixed(6)},K_`),
+              ].join("\n"));
+            } else {
+              child.stdout.emit("data", JSON.stringify({
+                format: { start_time: "0", duration: "10" },
+                streams: [{ codec_type: "video", start_time: "0" }],
+              }));
+            }
+          } else {
+            const listPath = args[args.indexOf("-segment_list") + 1];
+            const folder = path.dirname(listPath);
+            const segFrames = args[args.indexOf("-segment_frames") + 1].split(",").map(Number);
+            const count = segFrames.length + 1;
+            const inputArg = args[args.indexOf("-i") + 1];
+            const baseMs = partStarts.get(inputArg) ?? 0;
+            const baseIndex = keyTimes.indexOf(baseMs);
+            const startsMs = [0, ...segFrames.map(offset => keyTimes[baseIndex + offset] - baseMs)];
+            const chunkSize = inputArg === source ? 120 : 50;
+            const rows = [];
+            for (let i = 0; i < count; i++) {
+              const outFile = path.join(folder, `${i}.mp4`);
+              partStarts.set(outFile, baseMs + startsMs[i]);
+              await writeFile(outFile, Buffer.alloc(chunkSize, i));
+              rows.push(`${i}.mp4,${(startsMs[i] / 1000).toFixed(3)},${((startsMs[i] + 5000) / 1000).toFixed(3)}`);
+            }
+            await writeFile(listPath, rows.join("\n"));
+          }
+          child.emit("close", 0, null);
+        });
+        return child;
+      });
+
+      const visited = [];
+      await visitVideoChunks({ source, size: 90 * 1024 * 1024, durationMs: 40_000 }, async part => {
+        const bytes = (await stat(part.filePath)).size;
+        visited.push([part.startMs, part.endMs, bytes]);
+        if (bytes >= 120 && part.startMs === 0) {
+          throw Object.assign(new Error("请求体过大"), { code: "video_too_large" });
+        }
+        if (bytes >= 120) {
+          throw new Error("should not upload unsplit 120-byte sibling after learning limit");
+        }
+      });
+      expect(visited).toEqual([
+        [0, 15_000, 120],
+        [0, 5_000, 50],
+        [5_000, 15_000, 50],
+        [15_000, 20_000, 50],
+        [20_000, 30_000, 50],
+        [30_000, 35_000, 50],
+        [35_000, 40_000, 50],
+      ]);
+    } finally {
+      spawn.mockImplementation(prevImpl);
+    }
+  });
+
+  describe.skipIf(!hasTools)("real FFmpeg silence detection and audio chunking", () => {
+    it("detects silences and extracts a timed MP3 audio chunk", async () => {
+      const dir = await mkdtemp(path.join(tmpdir(), "media-audio-chunk-"));
+      directories.push(dir);
+      const info = await inspectVideo(fixture);
+      expect(info.hasAudio).toBe(true);
+      const silences = await detectAudioSilences(fixture);
+      expect(Array.isArray(silences)).toBe(true);
+      const chunkPath = path.join(dir, "chunk.mp3");
+      const halfMs = Math.max(500, Math.floor(info.durationMs / 2));
+      const result = await extractAudioChunk(fixture, chunkPath, { startMs: 0, endMs: halfMs });
+      expect(typeof result.silent).toBe("boolean");
+      expect((await stat(chunkPath)).size).toBeGreaterThan(0);
+    });
+  });
 });

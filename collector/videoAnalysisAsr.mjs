@@ -349,9 +349,9 @@ async function transcribeBcut(audioPath, { signal, onProgress, fetchImpl = globa
   return segments;
 }
 
-function createOperationSignal(signal) {
+function createOperationSignal(signal, timeoutMs = ASR_REQUEST_TIMEOUT_MS) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(new VideoAnalysisAsrError("asr_timeout", "视频转写等待超时，请稍后重试。", { retryable: true })), ASR_REQUEST_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(new VideoAnalysisAsrError("asr_timeout", "视频转写等待超时，请稍后重试。", { retryable: true })), timeoutMs);
   const forwardAbort = () => controller.abort(signal?.reason ?? Object.assign(new Error("视频转写已取消。"), { name: "AbortError" }));
   signal?.addEventListener("abort", forwardAbort, { once: true });
   return {
@@ -363,14 +363,16 @@ function createOperationSignal(signal) {
   };
 }
 
-export async function transcribeAudio({ engine = "bcut", audioPath, signal, onProgress, ...options } = {}) {
+export async function transcribeAudio({ engine = "bcut", audioPath, signal, onProgress, timeoutMs = ASR_REQUEST_TIMEOUT_MS, ...options } = {}) {
   if (!validEngine(engine)) throw new VideoAnalysisAsrError("invalid_engine", "不支持的转写引擎。", { retryable: false });
   if (typeof audioPath !== "string" || !audioPath.trim()) throw new VideoAnalysisAsrError("invalid_audio", "缺少待转写的音频文件。", { retryable: false });
   checkSignal(signal);
-  const operation = createOperationSignal(signal);
+  const effectiveTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : ASR_REQUEST_TIMEOUT_MS;
+  const maxPolls = options.maxPolls ?? Math.max(BCUT_MAX_POLLS, Math.ceil(effectiveTimeoutMs / (options.pollIntervalMs ?? BCUT_POLL_INTERVAL_MS)));
+  const operation = createOperationSignal(signal, effectiveTimeoutMs);
   try {
     const result = engine === "bcut"
-      ? await transcribeBcut(audioPath, { ...options, signal: operation.signal, onProgress })
+      ? await transcribeBcut(audioPath, { ...options, maxPolls, signal: operation.signal, onProgress })
       : await transcribeQwen(audioPath, { ...options, signal: operation.signal, onProgress });
     return result;
   } catch (error) {

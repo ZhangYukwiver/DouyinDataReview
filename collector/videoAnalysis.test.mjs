@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { VideoAnalysis } from "./videoAnalysis.mjs";
 import { MAX_VIDEO_BYTES, VideoAnalysisMediaError } from "./videoAnalysisMedia.mjs";
 import { runConversation } from "./assistant/chat.mjs";
-import { askText, makeStudyNotes } from "./videoAnalysisModel.mjs";
+import { askText, describeVideo, makeStudyNotes } from "./videoAnalysisModel.mjs";
 
 const roots = [];
 afterEach(async () => {
@@ -804,4 +804,171 @@ it("cancels all three in-flight frame requests before returning", async () => {
   expect(settled).toBe(3);
   expect(started).toBe(3);
   expect(cancelled.results.map(result => result.kind)).toEqual(["transcript"]);
+});
+
+it("splits long audio by silences, skips silent chunks, retries transient errors, and resumes checkpoints", async () => {
+  const { deps } = await setup();
+  const durationMs = 1_200_000;
+  deps.media.inspectVideo = vi.fn(async () => ({ hasAudio: true, durationMs }));
+  deps.media.detectAudioSilences = vi.fn(async () => [
+    { startMs: 298_000, endMs: 302_000 },
+    { startMs: 598_000, endMs: 602_000 },
+    { startMs: 898_000, endMs: 902_000 },
+  ]);
+  const extracted = [];
+  deps.media.extractAudioChunk = vi.fn(async (_audio, dest, range) => {
+    extracted.push([range.startMs, range.endMs]);
+    await writeFile(dest, `${range.startMs}-${range.endMs}`);
+    return { silent: range.startMs === 300_000 };
+  });
+  let transientOnce = true;
+  let abortOnThird = true;
+  const controllerRef = [];
+  deps.transcribe = vi.fn(async ({ audioPath, signal }) => {
+    const label = await readFile(audioPath, "utf8");
+    if (label === "0-300000" && transientOnce) {
+      transientOnce = false;
+      throw Object.assign(new Error("网络波动"), { retryable: true });
+    }
+    if (label === "600000-900000" && abortOnThird) {
+      abortOnThird = false;
+      controllerRef[0].abort();
+      signal.throwIfAborted();
+    }
+    return [{ startMs: 1000, endMs: 2500, text: `片段-${label}` }];
+  });
+
+  const service1 = new VideoAnalysis({ ...deps, rateLimitDelayMs: 5 });
+  await service1.start("123", input("transcript"));
+  controllerRef[0] = service1.jobs.get("123").controller;
+  await service1.jobs.get("123").done;
+  expect(service1.jobs.get("123").view.status).toBe("cancelled");
+  expect(extracted).toEqual([[0, 300_000], [300_000, 600_000], [600_000, 900_000]]);
+
+  extracted.length = 0;
+  const service2 = new VideoAnalysis({ ...deps, rateLimitDelayMs: 5 });
+  const { job, results } = await run(service2, input("transcript"));
+  expect(job.status).toBe("completed");
+  expect(extracted).toEqual([[600_000, 900_000], [900_000, 1_200_000]]);
+  expect(results[0].entries).toEqual([
+    { startMs: 1000, endMs: 2500, text: "片段-0-300000" },
+    { startMs: 601_000, endMs: 602_500, text: "片段-600000-900000" },
+    { startMs: 901_000, endMs: 902_500, text: "片段-900000-1200000" },
+  ]);
+});
+
+it("switches long audio cleanly on first-chunk Qwen failure and switches in-place on mid-way quota exhaustion", async () => {
+  const { deps } = await setup();
+  deps.media.inspectVideo = vi.fn(async () => ({ hasAudio: true, durationMs: 620_000 }));
+  deps.media.detectAudioSilences = vi.fn(async () => []);
+  deps.media.extractAudioChunk = vi.fn(async (_audio, dest, range) => {
+    await writeFile(dest, `${range.startMs}-${range.endMs}`);
+    return { silent: false };
+  });
+
+  const callsFirstFail = [];
+  deps.transcribe = vi.fn(async ({ engine, audioPath }) => {
+    const label = await readFile(audioPath, "utf8");
+    callsFirstFail.push([engine, label]);
+    if (engine === "qwen") throw Object.assign(new Error("首段配额不足"), { code: "qwen_quota", retryable: true });
+    return [{ startMs: 500, endMs: 1000, text: `${engine}-${label}` }];
+  });
+  const firstFallback = await run(new VideoAnalysis({ ...deps, rateLimitDelayMs: 5 }), { kind: "transcript", engine: "qwen" }, "101");
+  expect(firstFallback.job).toMatchObject({ status: "completed", engine: "bcut", resultKey: "transcript-bcut" });
+  expect(callsFirstFail).toEqual([["qwen", "0-300000"], ["bcut", "0-300000"], ["bcut", "300000-620000"]]);
+
+  const callsMidFail = [];
+  deps.transcribe = vi.fn(async ({ engine, audioPath }) => {
+    const label = await readFile(audioPath, "utf8");
+    callsMidFail.push([engine, label]);
+    if (engine === "qwen" && label === "300000-620000") {
+      throw Object.assign(new Error("中段配额耗尽"), { code: "qwen_quota", retryable: true });
+    }
+    return [{ startMs: 500, endMs: 1000, text: `${engine}-${label}` }];
+  });
+  const midFallback = await run(new VideoAnalysis({ ...deps, rateLimitDelayMs: 5 }), { kind: "transcript", engine: "qwen" }, "102");
+  expect(midFallback.job).toMatchObject({ status: "completed", note: expect.stringContaining("已改用必剪继续后续分段") });
+  expect(callsMidFail).toEqual([["qwen", "0-300000"], ["qwen", "300000-620000"], ["bcut", "300000-620000"]]);
+  expect(midFallback.results[0].entries.map(e => e.text)).toEqual(["qwen-0-300000", "bcut-300000-620000"]);
+});
+
+it.each([["Video duration exceeds limit", true], ["视频时长超过限制", true], ["Payload size exceeds limit", false]])("preserves the video limit type for recutting: %s", async (message, durationOnly) => {
+  const { deps } = await setup();
+  vi.stubGlobal("fetch", async () => Response.json({ error: { message } }, { status: 400 }));
+  await expect(describeVideo({ config, videoPath: path.join(deps.directory, "sample.mp4"), durationMs: 6000 }))
+    .rejects.toMatchObject({ code: "video_too_large", durationOnly });
+});
+
+it("backs off and retries when watchChunks receives HTTP 429", async () => {
+  const { deps } = await setup();
+  await truncate(path.join(deps.directory, "sample.mp4"), MAX_VIDEO_BYTES + 1);
+  deps.media.visitVideoChunks = vi.fn(async (_opts, visit) => {
+    const filePath = path.join(deps.directory, "chunk.mp4");
+    await writeFile(filePath, "chunk-0");
+    try { await visit({ startMs: 0, endMs: 6000, originMs: 0, durationMs: 6000, remaining: 0, filePath }); }
+    finally { await rm(filePath, { force: true }); }
+  });
+  let attempts = 0;
+  vi.stubGlobal("fetch", async () => {
+    attempts += 1;
+    if (attempts === 1) return Response.json({ error: { message: "rate limit" } }, { status: 429 });
+    return answer({ shots: [shot(0, "重试成功")] });
+  });
+  const service = new VideoAnalysis({ ...deps, rateLimitDelayMs: 10 });
+  const { job, results } = await run(service, input("script"));
+  expect(attempts).toBe(2);
+  expect(job.status).toBe("completed");
+  expect(results.find(r => r.kind === "script").entries[0].text).toContain("重试成功");
+});
+
+it("retries strict condensation, reuses saved condensation cache, and guides truncated article retries", async () => {
+  const { service, deps } = await setup();
+  deps.transcribe.mockResolvedValue([{ startMs: 0, endMs: 1000, text: "甲".repeat(33_000) }]);
+  const prompts = [];
+  let condenseTries = 0;
+  let articleTries = 0;
+  vi.stubGlobal("fetch", async (_url, init) => {
+    const body = JSON.parse(init.body);
+    const system = body.messages[0].content;
+    const content = body.messages[1].content;
+    prompts.push(system);
+    if (Array.isArray(JSON.parse(content))) {
+      condenseTries += 1;
+      if (condenseTries === 1) {
+        return answer({ notes: [{ source: 0, title: "未压小", text: "乙".repeat(33_500) }] });
+      }
+      if (condenseTries === 2) expect(system).toContain("压缩到输入的一半以内");
+      return answer({ notes: [{ source: 0, title: "精简", text: "浓缩结论" }] });
+    }
+    articleTries += 1;
+    if (articleTries === 1) return reply('{"title":"截断', "length");
+    if (articleTries === 2) expect(system).toContain("达到输出长度上限被截断");
+    return answer(articleAnswer(0));
+  });
+  const { job, results } = await run(service, input("notes", { config: deepseek }));
+  expect(job.status).toBe("completed");
+  expect(condenseTries).toBe(2);
+  expect(articleTries).toBe(2);
+  expect(results.find(r => r.article).article.title).toBe("如何验证想法");
+
+  const savedCache = [];
+  const savedNotes = await makeStudyNotes({
+    config,
+    evidence: [{ startMs: 0, endMs: 1000, text: "甲".repeat(33_000) }],
+    saveCondensed: async rows => { savedCache.push(rows); },
+    onProgress: vi.fn(),
+  });
+  expect(savedNotes.title).toBe("如何验证想法");
+  expect(savedCache).toEqual([[{ source: 0, text: "精简：浓缩结论" }]]);
+
+  const reloadedCache = [];
+  const loaded = await makeStudyNotes({
+    config,
+    evidence: [{ startMs: 0, endMs: 1000, text: "甲".repeat(33_000) }],
+    loadCondensed: async () => savedCache[0],
+    saveCondensed: async rows => { reloadedCache.push(rows); },
+    onProgress: vi.fn(),
+  });
+  expect(loaded.title).toBe("如何验证想法");
+  expect(reloadedCache).toHaveLength(0);
 });

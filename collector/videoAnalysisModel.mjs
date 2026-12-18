@@ -32,12 +32,18 @@ export async function askText(options) {
 async function ask({ step, jsonObject, ...options }) {
   const { text, finishReason } = await modelReply(options, jsonObject);
   const metadata = `正文长度 ${text.length}，结束原因 ${finishReason || "未提供"}`;
-  const invalid = message => new AssistantError("invalid_model_output", `${step}：${message}（${metadata}）`, 502);
+  const invalid = (message, truncated = false) => Object.assign(
+    new AssistantError("invalid_model_output", `${step}：${message}（${metadata}）`, 502),
+    truncated ? { truncated: true } : null,
+  );
   const trimmed = text.trim();
   if (!trimmed) throw invalid(text.length ? "模型返回了纯空白正文。" : "模型返回了空正文。");
   const body = trimmed.replace(/^\x60{3}(?:json)?\s*/iu, "").replace(/\s*\x60{3}$/u, "");
   try { return { value: JSON.parse(body), invalid }; }
-  catch { throw invalid(finishReason === "length" ? "模型达到输出长度上限，JSON 可能已被截断。" : "模型返回了无效的 JSON。"); }
+  catch {
+    const truncated = finishReason === "length";
+    throw invalid(truncated ? "模型达到输出长度上限，JSON 可能已被截断。" : "模型返回了无效的 JSON。", truncated);
+  }
 }
 
 export function withOriginalDiagnostic(error, first) {
@@ -119,8 +125,11 @@ export async function describeVideo({ config, videoPath, durationMs, signal }) {
     ] });
   } catch (error) {
     if (error.code === "provider_error" && !error.transient && ![401, 403, 404, 429].includes(error.httpStatus)) {
-      if (error.httpStatus === 413 || videoLimit.test(error.message))
-        throw new AssistantError("video_too_large", "接口拒收了这个大小或时长的视频。", 413);
+      if (error.httpStatus === 413 || videoLimit.test(error.message)) {
+        const limit = new AssistantError("video_too_large", "接口拒收了这个大小或时长的视频。", 413);
+        limit.durationOnly = /duration|too long|时长|视频过长/iu.test(error.message) && !/size|MB|MiB|payload|体积|大小/iu.test(error.message);
+        throw limit;
+      }
       if (videoNotSupported.test(error.message))
         throw new AssistantError("video_unsupported", "当前模型不支持视频输入。", 400);
       if ([400, 415, 422].includes(error.httpStatus))
@@ -138,6 +147,8 @@ export async function describeVideo({ config, videoPath, durationMs, signal }) {
   return shots;
 }
 
+const MAX_CONDENSE_ROUNDS = 6;
+
 async function askForNotes(options, onProgress, read) {
   let first;
   let system = options.system;
@@ -150,12 +161,15 @@ async function askForNotes(options, onProgress, read) {
       if (first || error.code !== "invalid_model_output") throw withOriginalDiagnostic(error, first);
       first = error;
       onProgress(`${options.step}：正在校正格式和素材引用`);
-      system = `${options.system}\n上次输出未通过校验：${error.message} 请根据素材重新生成完整结果。`;
+      const guidance = first.truncated
+        ? "上次输出达到输出长度上限被截断，未能形成完整 JSON。请精简章节数量与每章篇幅，保留核心论证和关键例证，确保输出完整且合法的 JSON 对象。"
+        : `上次输出未通过校验：${error.message} 请根据素材重新生成完整结果。`;
+      system = `${options.system}\n${guidance}`;
     }
   }
 }
 
-async function notesForBatch({ config, localAi, batch, signal, onProgress, step }) {
+async function notesForBatch({ config, localAi, batch, signal, onProgress, step, system = notesInstruction }) {
   const sources = batch.map(row => row.source);
   const outputSchema = {
     type: "object", additionalProperties: false, required: ["notes"],
@@ -164,7 +178,7 @@ async function notesForBatch({ config, localAi, batch, signal, onProgress, step 
       properties: { source: { type: "integer", enum: sources }, title: { type: "string" }, text: { type: "string" } },
     } } },
   };
-  return askForNotes({ config, localAi, system: notesInstruction, signal, outputSchema, content: JSON.stringify(batch), step }, onProgress, ({ value, invalid }) => {
+  return askForNotes({ config, localAi, system, signal, outputSchema, content: JSON.stringify(batch), step }, onProgress, ({ value, invalid }) => {
     const items = Array.isArray(value) ? value : value?.notes;
     if (!Array.isArray(items) || !items.length || !items.every(item =>
       typeof item?.title === "string" && item.title.trim() && typeof item.text === "string" && item.text.trim()))
@@ -175,7 +189,7 @@ async function notesForBatch({ config, localAi, batch, signal, onProgress, step 
   });
 }
 
-async function condenseEvidence({ config, localAi, rows, signal, onProgress }) {
+async function condenseEvidence({ config, localAi, rows, signal, onProgress, strict = false }) {
   const batches = [];
   let start = 0;
   let chars = 0;
@@ -187,24 +201,46 @@ async function condenseEvidence({ config, localAi, rows, signal, onProgress }) {
       chars = 0;
     }
   }
+  const system = strict
+    ? `${notesInstruction}\n本批素材较长，请大力合并重复与细节铺陈，把每批输出的总字数明显压缩到输入的一半以内，只保留核心结论、关键数据和原始 source 编号。`
+    : notesInstruction;
   const condensed = [];
   for (const [i, batch] of batches.entries()) {
     const step = `长视频整理学习笔记第 ${i + 1}/${batches.length} 批`;
     onProgress(step);
-    const items = await notesForBatch({ config, localAi, batch, signal, onProgress, step });
+    const items = await notesForBatch({ config, localAi, batch, signal, onProgress, step, system });
     for (const item of items) condensed.push({ source: item.source, text: `${item.title}：${item.text}` });
   }
   return condensed;
 }
 
-export async function makeStudyNotes({ config, localAi, evidence, title = "", signal, onProgress }) {
+export async function makeStudyNotes({ config, localAi, evidence, title = "", signal, onProgress, loadCondensed, saveCondensed }) {
   let rows = evidence.map(({ text }, source) => ({ source, text }));
   let size = JSON.stringify(rows).length;
-  while (size > 32000) {
-    rows = await condenseEvidence({ config, localAi, rows, signal, onProgress });
-    const nextSize = JSON.stringify(rows).length;
-    if (nextSize >= size) throw new AssistantError("invalid_model_output", "模型未能归并长视频素材，请重试。", 502);
+  if (size > 32000 && typeof loadCondensed === "function") {
+    const cached = await loadCondensed().catch(() => null);
+    if (Array.isArray(cached) && cached.length && cached.every(row =>
+      Number.isInteger(row?.source) && row.source >= 0 && row.source < evidence.length && typeof row?.text === "string")) {
+      rows = cached;
+      size = JSON.stringify(rows).length;
+    }
+  }
+  let strict = false;
+  for (let round = 0; size > 32000; round += 1) {
+    if (round >= MAX_CONDENSE_ROUNDS) {
+      throw new AssistantError("invalid_model_output", "模型未能归并长视频素材，请重试。", 502);
+    }
+    const nextRows = await condenseEvidence({ config, localAi, rows, signal, onProgress, strict });
+    const nextSize = JSON.stringify(nextRows).length;
+    if (nextSize >= size) {
+      if (strict) throw new AssistantError("invalid_model_output", "模型未能归并长视频素材，请重试。", 502);
+      strict = true;
+      continue;
+    }
+    rows = nextRows;
     size = nextSize;
+    strict = false;
+    await saveCondensed?.(rows);
   }
   const sources = [...new Set(rows.map(row => row.source))];
   const string = { type: "string" };
