@@ -1,12 +1,15 @@
+import { createWriteStream } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
-import { Readable } from "node:stream";
+import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
 import { BilibiliError, createBilibili } from "./bilibili.mjs";
 import { fetchBilibiliMediaStream, isBilibiliMediaUrl, normalizeBvid, prepareBilibiliProtocol } from "./bilibiliProtocol.mjs";
 import { isPlatformAccountId } from "./platformAccounts.mjs";
-import { cacheDashVideo } from "./bilibiliDash.mjs";
+import { BILIBILI_DASH_MAX_BYTES, cacheDashVideo } from "./bilibiliDash.mjs";
 
 /**
  * HTTP adapter for the B 站 collector. The server owns CORS, bearer-token
@@ -323,6 +326,76 @@ export function createBilibiliRoutes({ dataDirectory, accountRegistry = null, co
     }
   }
 
-  return { service, matches, handle, stream, retryPendingContent, pendingLibrary };
+  async function resolveAnalysisSource(accountId, rawBvid, { streamKey, signal } = {}) {
+    const bvid = normalizeBvid(rawBvid);
+    if (!bvid) throw new BilibiliError("invalid_request", "请输入有效的 BVID。", 400);
+    const registryAccount = activeAccountOf(accountId);
+    let session = null;
+    if (typeof streamKey === "string" && streamKey) {
+      prunePlaybackSessions();
+      const candidate = playbackSessions.get(streamKey);
+      if (candidate && candidate.accountId === accountId && candidate.bvid === bvid) {
+        session = candidate;
+        if (session.local) {
+          try {
+            const local = await session.local;
+            if (local?.file) {
+              touch(streamKey, session);
+              return { filePath: local.file };
+            }
+          } catch {
+            // 已有会话合流失败时，改用当前信号重新解析下载
+          }
+        }
+      }
+    }
+    let cid = session?.cid ?? null;
+    if (!cid) {
+      const detail = await service.getDetail(accountId, bvid, { expectedMid: registryAccount?.uid, signal });
+      cid = detail.pages?.[0]?.cid == null ? null : String(detail.pages[0].cid);
+    }
+    if (!cid) throw new BilibiliError("playback_unavailable", "B 站没有找到可播放的分 P。", 502);
+    const play = format => prepareBilibiliProtocol("/playback", { bvid, cid, quality: session?.quality ?? 80, format });
+    const result = await service.runProtocol(accountId, async context => {
+      const progressive = await play("progressive")(context);
+      const durl = progressive?.durl;
+      const url = durl?.length === 1 && [durl[0].url, ...(durl[0].backup_url || [])].find(isBilibiliMediaUrl);
+      return url ? { url } : { dash: progressive?.dash ?? (await play("dash")(context))?.dash };
+    }, { signal, expectedMid: registryAccount?.uid, write: false });
+    const sourceUrl = result.data?.url;
+    if (sourceUrl) {
+      const dir = await mkdtemp(path.join(os.tmpdir(), "dy-bilibili-src-"));
+      const file = path.join(dir, "source.mp4");
+      const cleanup = () => rm(dir, { recursive: true, force: true }).catch(() => {});
+      try {
+        const upstream = await fetchBilibiliMediaStream({ url: sourceUrl, bvid, signal });
+        const contentLength = Number(upstream.headers.get("content-length") ?? 0);
+        if (contentLength > BILIBILI_DASH_MAX_BYTES) {
+          await upstream.body?.cancel().catch(() => undefined);
+          throw new BilibiliError("video_too_large", "这条 B 站视频超过 2 GB 解析上限。", 413);
+        }
+        let bytes = 0;
+        await pipeline(
+          Readable.fromWeb(upstream.body),
+          new Transform({
+            transform(chunk, _encoding, done) {
+              bytes += chunk.length;
+              done(bytes > BILIBILI_DASH_MAX_BYTES ? new BilibiliError("video_too_large", "这条 B 站视频超过 2 GB 解析上限。", 413) : null, chunk);
+            },
+          }),
+          createWriteStream(file, { mode: 0o600 }),
+          { signal },
+        );
+        return { filePath: file, cleanup };
+      } catch (error) {
+        await cleanup();
+        throw error;
+      }
+    }
+    const cached = await cacheDashVideo(result.data?.dash, bvid, signal, { maxBytes: BILIBILI_DASH_MAX_BYTES });
+    return { filePath: cached.file, cleanup: cached.clear };
+  }
+
+  return { service, matches, handle, stream, resolveAnalysisSource, retryPendingContent, pendingLibrary };
 }
 

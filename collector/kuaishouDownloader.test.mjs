@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  downloadKuaishouAnalysisSource,
   KuaishouDownloader,
   isAllowedKuaishouMediaUrl,
   pickKuaishouQuality,
@@ -105,5 +106,28 @@ describe("kuaishouDownloader", () => {
     expect(doneAtlas.file_name).toMatch(/\.zip$/u);
 
     await downloader.close();
+  });
+
+  it("downloads Kuaishou analysis source directly while enforcing CDN allowlist and redirect safety", async () => {
+    const dir = await makeTempDir();
+    const destination = path.join(dir, "video-analysis", "ks1", "source.mp4");
+
+    await expect(downloadKuaishouAnalysisSource("https://evil.example.com/a.mp4", destination)).rejects.toMatchObject({
+      code: "unsafe_media_url",
+    });
+
+    const badRedirectFetch = async () => new Response(null, { status: 302, headers: { Location: "https://evil.example.com/leak.mp4" } });
+    await expect(downloadKuaishouAnalysisSource("https://v2.kwaicdn.com/start.mp4", destination, { fetchImpl: badRedirectFetch }))
+      .rejects.toMatchObject({ code: "unsafe_media_url" });
+
+    let hop = 0;
+    const okFetch = async () => {
+      hop += 1;
+      if (hop === 1) return new Response(null, { status: 302, headers: { Location: "https://tx2.a.kwimgs.com/final.mp4" } });
+      return new Response("ks-video-bytes", { status: 200, headers: { "content-type": "video/mp4", "content-length": "14" } });
+    };
+    const info = await downloadKuaishouAnalysisSource("https://v2.kwaicdn.com/start.mp4", destination, { fetchImpl: okFetch });
+    expect(info.size).toBe(14);
+    expect(await readFile(destination, "utf8")).toBe("ks-video-bytes");
   });
 });
