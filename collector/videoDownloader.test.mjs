@@ -14,6 +14,7 @@ import {
   isAllowedMediaUrl,
   makeVideoFileName,
   normalizeDouyinVideoUrl,
+  rankDouyinMediaCandidates,
   resolveDouyinStream,
   selectDouyinMediaCandidate,
   VideoDownloadError,
@@ -597,5 +598,63 @@ describe("makeVideoFileName", () => {
     const fileName = makeVideoFileName({ title: "示例\uD83D", videoId: "123" });
     expect(fileName).toBe("示例\uFFFD-123.mp4");
     expect(() => encodeURIComponent(fileName)).not.toThrow();
+  });
+
+  it("ranks candidates below maxBytes first and downgrades automatically on media_too_large", async () => {
+    const clips = [
+      { url: "https://p3.douyinvod.com/1080.mp4", width: 1920, height: 1080, bitrate: 3000, totalBytes: 1000, type: "video+audio" },
+      { url: "https://p3.douyinvod.com/720.mp4", width: 1280, height: 720, bitrate: 1500, totalBytes: 400, type: "video+audio" },
+      { url: "https://p3.douyinvod.com/540.mp4", width: 960, height: 540, bitrate: 800, totalBytes: 200, type: "video+audio" },
+    ];
+    expect(selectDouyinMediaCandidate(clips, "auto", "combined", { maxBytes: 500 })?.url).toBe("https://p3.douyinvod.com/720.mp4");
+    expect(rankDouyinMediaCandidates(clips, "auto", "combined", { maxBytes: 500 }).map(c => c.url)).toEqual([
+      "https://p3.douyinvod.com/720.mp4",
+      "https://p3.douyinvod.com/540.mp4",
+      "https://p3.douyinvod.com/1080.mp4",
+    ]);
+
+    const videoId = "1234567890";
+    const context = {
+      directApi: true,
+      request: async () => ({
+        aweme_detail: {
+          aweme_id: videoId,
+          desc: "长视频降档",
+          video: {
+            width: 1920,
+            height: 1080,
+            bit_rate: [
+              { gear_name: "normal_1080_0", bit_rate: 3000, play_addr: { url_list: ["https://p3.douyinvod.com/big.mp4"] } },
+              { gear_name: "normal_720_0", bit_rate: 1500, play_addr: { url_list: ["https://p3.douyinvod.com/ok.mp4"] } },
+            ],
+          },
+        },
+      }),
+    };
+    const okBytes = Buffer.from("\x00\x00\x00\x18ftypisomok");
+    const fetchCalls = [];
+    vi.stubGlobal("fetch", vi.fn(async (url) => {
+      fetchCalls.push(url);
+      if (url.endsWith("big.mp4")) {
+        return new Response("too big", { status: 200, headers: { "Content-Length": "500" } });
+      }
+      return new Response(okBytes, { status: 200, headers: { "Content-Length": String(okBytes.length) } });
+    }));
+    const outputDirectory = await mkdtemp(path.join(tmpdir(), "download-downgrade-"));
+    temporaryDirectories.push(outputDirectory);
+    const result = await downloadDouyinVideo({
+      context,
+      sourceUrl: `https://www.douyin.com/video/${videoId}`,
+      outputDirectory,
+      quality: "1080p",
+      maxBytes: 100,
+    });
+    expect(fetchCalls).toEqual([
+      "https://p3.douyinvod.com/big.mp4",
+      "https://p3.douyinvod.com/ok.mp4",
+    ]);
+    expect(result.media.url).toBe("https://p3.douyinvod.com/ok.mp4");
+    expect(result.fileName).toBe(`长视频降档-${videoId}-720p.mp4`);
+    expect(await readFile(result.filePath)).toEqual(okBytes);
   });
 });

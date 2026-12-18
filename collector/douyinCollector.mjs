@@ -35,6 +35,8 @@ import {
 import { normalizeDirectSyncState } from "./store.mjs";
 import { GroupHistory } from "./groupHistory.mjs";
 import {
+  ANALYSIS_DOWNLOAD_TIMEOUT_MS,
+  ANALYSIS_MAX_MEDIA_BYTES,
   downloadDouyinVideo,
   resolveDouyinStream,
   normalizeDouyinVideoUrl,
@@ -1057,7 +1059,7 @@ export class DouyinCollector {
     return this.publicVideoDownloadJob(job);
   }
 
-  startVideoDownload(sourceUrl, { playback = false, saveCopy, quality = "auto", mode = "combined" } = {}) {
+  startVideoDownload(sourceUrl, { playback = false, saveCopy, quality = "auto", mode = "combined", maxBytes, timeoutMs } = {}) {
     this.assertReadPermission("videos");
     const normalizedSourceUrl = normalizeDouyinVideoUrl(sourceUrl);
     if (this.visibleBrowserWorkRunning()) {
@@ -1071,6 +1073,8 @@ export class DouyinCollector {
       saveCopy,
       quality,
       mode,
+      maxBytes,
+      timeoutMs,
       ...(playback ? { streamKey: randomBytes(24).toString("base64url") } : {}),
       sourceUrl: normalizedSourceUrl,
       status: "queued",
@@ -1125,7 +1129,10 @@ export class DouyinCollector {
   /** 复用播放器的下载队列和账号权限；取消解析只影响它自己发起的下载。 */
   async downloadVideoForAnalysis(videoId, signal) {
     signal.throwIfAborted();
-    const { id } = this.startVideoDownload(`https://www.douyin.com/video/${videoId}`);
+    const { id } = this.startVideoDownload(`https://www.douyin.com/video/${videoId}`, {
+      maxBytes: ANALYSIS_MAX_MEDIA_BYTES,
+      timeoutMs: ANALYSIS_DOWNLOAD_TIMEOUT_MS,
+    });
     const job = this.videoDownloadJobs.get(id);
     const run = this.videoDownloadQueue;
     let stop;
@@ -1242,6 +1249,8 @@ export class DouyinCollector {
         sourceUrl: job.sourceUrl,
         quality: job.quality,
         mode: job.mode,
+        ...(job.maxBytes != null ? { maxBytes: job.maxBytes } : {}),
+        ...(job.timeoutMs != null ? { timeoutMs: job.timeoutMs } : {}),
         outputDirectory: path.join(this.dataDirectory, "downloads"),
         signal: controller.signal,
         // 总大小来自媒体响应的 Content-Length；图文逐张拉、分块传输时拿不到，就是 null
