@@ -37,7 +37,7 @@
       "name": "更新日志与版本发布记录 · DouyinDataReview",
       "description": "DouyinDataReview 各版本更新日志与改动说明，涵盖多平台扩展、知识库、推荐流控制、私信、视频解析与年度报告等演进记录。",
       "inLanguage": "zh-CN",
-      "dateModified": "2026-12-13",
+      "dateModified": "2026-12-18",
       "isPartOf": {
         "@id": "https://zhangyukwiver.github.io/DouyinDataReview/#website"
       },
@@ -97,6 +97,18 @@ footer{margin-top:48px;font-size:14px;color:var(--sub)}
 <p class="sub" id="state">下方已包含发版时静态预渲染的最近版本记录；浏览器也会尝试从 <a href="https://github.com/ZhangYukwiver/DouyinDataReview/releases">GitHub 发布页</a> 同步更新的发布记录。</p>
 <div id="list">
 <!-- geo:changelog:start -->
+<section aria-labelledby="v1.56.0">
+<h2 id="v1.56.0">v1.56.0 长视频解析、大文件下载与多平台采集修复</h2>
+<p class="sub">2026-12-18 发布 · <a href="https://github.com/ZhangYukwiver/DouyinDataReview/releases/tag/v1.56.0">发布页与安装包</a></p>
+<ul>
+  <li>长视频转写会优先在停顿处切分，每段约 5 分钟，跳过静音并保存进度。中断后可从未完成的片段继续。Qwen3-ASR 中途失败时，必剪会接着转写剩余部分。</li>
+  <li>生成分镜时，遇到大小或时长限制会尝试按关键帧重新切片，遇到限流会等待重试。抽帧显示进度，生成长视频学习笔记失败后可复用已整理的素材。</li>
+  <li>抖音解析原片、B 站音视频合并、快手视频下载与解析的文件上限提高到 2 GiB。抖音普通下载仍为 512 MiB。抖音合并下载和 B 站合流超限时会尝试其他清晰度。</li>
+  <li>B 站完整采集移除了 1 万条记录、页数和收藏夹数量上限，采集范围取决于平台实际返回的内容。重新扫码后会核验登录状态，解析视频时可复用当前账号的播放缓存。</li>
+  <li>修复抖音导入登录失败后原账号状态异常、二次验证无法继续的问题。快手加强账号核验，分页不完整时保留已有记录。小黑盒登录后可查看首次采集进度，切换任务时能准确停止指定任务。</li>
+  <li>移除播放器边缘的黑色渐变，画面边缘不再被压暗。</li>
+</ul>
+</section>
 <section aria-labelledby="v1.55.1">
 <h2 id="v1.55.1">v1.55.1 群聊后台采集与本地导出</h2>
 <p class="sub">2026-12-13 发布 · <a href="https://github.com/ZhangYukwiver/DouyinDataReview/releases/tag/v1.55.1">发布页与安装包</a></p>
@@ -247,21 +259,6 @@ footer{margin-top:48px;font-size:14px;color:var(--sub)}
   <li>新增 Linux x64 版：Debian / Ubuntu 系下载 .deb，其他发行版下载 .AppImage，安装包自带转码工具。</li>
   <li>和 Windows、macOS 版相比，Linux 版暂时没有「开机后在后台运行」，也不能读抖音电脑客户端的登录态（抖音没有 Linux 客户端）；有新版本时应用里会提示，回下载页重新下载安装。</li>
   <li>Windows 和 macOS 版本次没有功能变化。</li>
-</ul>
-</section>
-<section aria-labelledby="v1.44.0">
-<h2 id="v1.44.0">v1.44.0 视频解析回到应用，支持批量解析</h2>
-<p class="sub">2026-11-10 发布 · <a href="https://github.com/ZhangYukwiver/DouyinDataReview/releases/tag/v1.44.0">发布页与安装包</a></p>
-<ul>
-  <li>视频解析回到主应用：在播放器、内容库和探索页都能给视频生成带时间的逐字稿、分镜脚本或学习笔记，点时间能跳回原片对应位置。安装包自带需要的转码工具，不用另装。</li>
-  <li>分镜脚本优先让模型看整段视频来拆镜头，模型收不了视频时改为逐张识别关键帧；设置 → AI 可以给它另配一个能看视频的模型。学习笔记会在需要看画面的章节配上原片截图。语音转写默认用 Qwen3-ASR，用不了时自动改用必剪。</li>
-  <li>内容库新增「批量解析」：勾选多条视频后排队一条一条做，关掉窗口也会接着跑，没成的可以单独重试。</li>
-  <li>工作台导航重新整理：侧栏分成「发现 / 我的 / 洞察」三组，持续报告和变化线索并成「报告」，「连接与采集」成为工作台里的一页，侧栏底部改成一行账号入口。</li>
-  <li>下载视频可以选清晰度，也可以把画面和声音分开保存；评论里的图片可以点开放大。</li>
-  <li>私聊往上翻能看到完整的本地历史；可以把和某一位好友的聊天单独导出成 JSON 或 TXT，并修复了部分消息分不清是谁发的问题。</li>
-  <li>想看的词条不再每次都推同一批视频。网页扩展升级至 1.7.1，升级后刷新已打开的抖音页即可使用。设置 → 推荐流新增「导出手机配置」，配合仓库里的安卓模块使用。</li>
-  <li>设置 → 读取新增「关闭窗口时退出应用」，默认关着，点关闭照旧收进托盘。</li>
-  <li>修复 AI 助手归档视频后分区没有刷新、内容库旧封面失效的问题。</li>
 </ul>
 </section>
 <!-- geo:changelog:end -->
