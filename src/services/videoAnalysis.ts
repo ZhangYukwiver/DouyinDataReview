@@ -91,11 +91,34 @@ export async function preparePlatformAnalysis(connection: ExploreConnection, vid
   const value = await status.json();
   if (!status.ok) throw new Error(value.message || "无法读取原片缓存。");
   if (value.present) return;
+  // 旧采集器会把任何 POST 正文当成视频保存，确认支持后才发送 JSON。
+  let source: { streamKey?: string; url?: string } | undefined;
+  if (value.canResolveSource && videoId.trim().startsWith("bilibili:")) {
+    source = {};
+    if (src) {
+      try { source.streamKey = new URL(src, "http://localhost").searchParams.get("key") || undefined; } catch { /* 可按 BVID 获取 */ }
+    }
+  } else if (value.canResolveSource && videoId.trim().startsWith("kuaishou:") && src && /^https:\/\//iu.test(src)) {
+    source = { url: src };
+  }
+  if (source) {
+    const result = await collectorFetch(connection, path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(source),
+      signal,
+    });
+    if (result.ok) return;
+    if (result.status !== 415) {
+      const payload = await result.json().catch(() => null) as { message?: string } | null;
+      throw new Error(payload?.message || "无法保存解析原片。");
+    }
+  }
   if (!src) throw new Error("请等视频加载完成后再解析。");
   const media = await fetch(src, { signal, referrerPolicy: "no-referrer" });
   if (!media.ok) throw new Error("无法读取正在播放的原片。");
   const result = await collectorFetch(connection, path, { method: "POST", body: await media.blob(), signal });
-  if (!result.ok) throw new Error((await result.json()).message || "无法保存解析原片。");
+  if (!result.ok) throw new Error(((await result.json().catch(() => null)) as { message?: string } | null)?.message || "无法保存解析原片。");
 }
 
 function readAnalysis(value: Partial<VideoAnalysisResponse> | null): VideoAnalysisResponse {

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { createReadStream } from "node:fs";
-import { chmod, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, copyFile, link, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { homedir, networkInterfaces } from "node:os";
 import path from "node:path";
@@ -408,7 +408,39 @@ export async function startCollectorServer({
     }
     throw Object.assign(new Error("当前平台账号已切换，请重新打开作品。"), { status: 409, code: "account_changed" });
   }
-  const feedAnalysis = platformFeedAnalysis({ activeDirectory: feedAccountDirectory, localAi });
+  async function resolvePlatformSource({ platform, id, accountId, streamKey, url: mediaUrl, destination, signal }) {
+    if (platform === "bilibili") {
+      const bilibili = packs.get("bilibili");
+      if (!bilibili?.resolveAnalysisSource) {
+        throw Object.assign(new Error("请先在「设置 → 平台」添加这个平台。"), { status: 404, code: "platform_not_installed" });
+      }
+      const { filePath, cleanup } = await bilibili.resolveAnalysisSource(accountId || bilibiliAccounts.activeId, id, { streamKey, signal });
+      const temp = `${destination}.${randomUUID()}.tmp`;
+      try {
+        await mkdir(path.dirname(destination), { recursive: true, mode: 0o700 });
+        try { await link(filePath, temp); }
+        catch (error) {
+          if (!["EXDEV", "EPERM", "ENOTSUP", "EACCES"].includes(error.code)) throw error;
+          await copyFile(filePath, temp);
+        }
+        signal?.throwIfAborted();
+        await rename(temp, destination);
+      } finally {
+        await rm(temp, { force: true }).catch(() => {});
+        await cleanup?.();
+      }
+      return;
+    }
+    const kuaishou = packs.get("kuaishou");
+    if (!kuaishou?.downloadAnalysisSource) {
+      throw Object.assign(new Error("请先在「设置 → 平台」添加这个平台。"), { status: 404, code: "platform_not_installed" });
+    }
+    if (typeof mediaUrl !== "string" || !mediaUrl.trim()) {
+      throw Object.assign(new Error("请重新打开视频，读取原片后再解析。"), { status: 409, code: "source_url_missing" });
+    }
+    await kuaishou.downloadAnalysisSource(mediaUrl.trim(), destination, { signal });
+  }
+  const feedAnalysis = platformFeedAnalysis({ activeDirectory: feedAccountDirectory, localAi, resolveSource: resolvePlatformSource });
   let bilibiliAccountLoad;
   const loadBilibiliAccounts = () => bilibiliAccountLoad ??= bilibiliAccounts.load().catch(error => {
     bilibiliAccountLoad = null;
@@ -431,11 +463,12 @@ export async function startCollectorServer({
         return createBilibiliRoutes({ dataDirectory: bilibiliAccountRoot, accountRegistry: bilibiliAccounts, contentLibrary, enabled: true, openContext: bilibiliContext, openApi: bilibiliApi });
       }
       if (id === "kuaishou") {
-        const [{ createKuaishouRoutes }, { createKuaishouFeedRoutes }, library] = await Promise.all(
-          ["kuaishouRoutes", "kuaishouFeed", "kuaishouLibrary"].map(load));
+        const [{ createKuaishouRoutes }, { createKuaishouFeedRoutes }, library, downloader] = await Promise.all(
+          ["kuaishouRoutes", "kuaishouFeed", "kuaishouLibrary", "kuaishouDownloader"].map(load));
         return {
           routes: createKuaishouRoutes({ dataDirectory: kuaishouAccountRoot, accountRegistry: kuaishouAccounts, contentLibrary, enabled: true, kuaishouOptions }),
           feed: createKuaishouFeedRoutes({ dataDirectory, enabled: true }), library,
+          downloadAnalysisSource: downloader.downloadKuaishouAnalysisSource,
         };
       }
       if (id === "heybox") return (await load("heybox")).createHeybox({ dataDirectory, ...(heyboxFetch && { fetch: heyboxFetch }) });

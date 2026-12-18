@@ -5,7 +5,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseAssistantConfig } from "./assistant/chat.mjs";
 import { transcribeAudio } from "./videoAnalysisAsr.mjs";
-import { extractAudio, extractFrameAt, extractFrames, inspectVideo, MAX_VIDEO_BYTES, visitVideoChunks, VideoAnalysisMediaError } from "./videoAnalysisMedia.mjs";
+import { AUDIO_CHUNK_TARGET_MS, detectAudioSilences, extractAudio, extractAudioChunk, extractFrameAt, extractFrames, inspectVideo, MAX_VIDEO_BYTES, planAudioSplits, visitVideoChunks, VideoAnalysisMediaError } from "./videoAnalysisMedia.mjs";
 import { describeCodexFrames, describeFrames, describeVideo, isMultiImageReject, makeStudyNotes, withOriginalDiagnostic } from "./videoAnalysisModel.mjs";
 import { runtimeLabel } from "./localAi.mjs";
 
@@ -93,7 +93,7 @@ function scriptEntries(frames, segments, durationMs) {
 
 export class VideoAnalysis {
   constructor({ directory, download, localAi, validId = /^\d{1,24}$/u,
-    sourceUrl = id => `https://www.douyin.com/video/${id}`, media = { inspectVideo, extractAudio, extractFrames, extractFrameAt, visitVideoChunks }, transcribe = transcribeAudio, rateLimitDelayMs = DEFAULT_RATE_LIMIT_DELAY_MS }) {
+    sourceUrl = id => `https://www.douyin.com/video/${id}`, media = { inspectVideo, extractAudio, extractAudioChunk, detectAudioSilences, planAudioSplits, extractFrames, extractFrameAt, visitVideoChunks }, transcribe = transcribeAudio, rateLimitDelayMs = DEFAULT_RATE_LIMIT_DELAY_MS }) {
     this.root = path.join(directory, "video-analysis");
     this.download = download;
     this.validId = validId;
@@ -310,13 +310,18 @@ export class VideoAnalysis {
           await save(info, audioInfo, signal);
         }
         if (!audioInfo.silent) {
-          update("asr", `正在使用${engines[request.engine]}转写音轨`);
+          const longAudio = media.durationMs > AUDIO_CHUNK_TARGET_MS + 30_000 && typeof this.media.extractAudioChunk === "function";
           try {
-            entries = await this.transcribe({ engine: request.engine, audioPath: audio, signal, onProgress: message => update("asr", message) });
+            if (longAudio) {
+              ({ entries } = await this.transcribeLongAudio(dir, audio, media, request, signal, update));
+            } else {
+              update("asr", `正在使用${engines[request.engine]}转写音轨`);
+              entries = await this.transcribe({ engine: request.engine, audioPath: audio, signal, onProgress: message => update("asr", message) });
+            }
           } catch (error) {
             // Qwen3-ASR 是首选，但它是公共服务，额度用完或连不上时改用必剪：
             // 整件事按必剪重跑（原片、音轨都已在本机），结果记在必剪名下，面板按 resultKey 跟过去
-            if (request.engine !== "qwen" || signal.aborted) throw error;
+            if (request.engine !== "qwen" || error.fallbackAttempted || signal.aborted) throw error;
             const fallback = { ...request, engine: "bcut", key: request.key.replace("-qwen", "-bcut") };
             update("asr", "Qwen3-ASR 这次没转写成功，改用必剪", { engine: "bcut", resultKey: fallback.key,
               note: `Qwen3-ASR 这次没转写成功，改用了必剪。原因：${error.message || "未知错误"}` });
@@ -341,6 +346,7 @@ export class VideoAnalysis {
     let frames = shots ?? [];
     if (!shots && request.withFrames) frames = await this.describe(dir, source, media, request, signal, update);
     let entries, article;
+    let condensedFile = null;
     if (request.kind === "script") entries = scriptEntries(frames, transcript.entries, media.durationMs);
     else {
       const evidence = [...transcript.entries, ...frames.map((frame, i) => ({
@@ -348,8 +354,11 @@ export class VideoAnalysis {
         text: `画面：${frame.scene}\n屏幕文字：${frame.screenText}`,
       }))].sort((a, b) => a.startMs - b.startMs);
       if (!evidence.length) throw fail("no_speech", "没有识别到口播，请勾选「结合画面」生成笔记。");
+      condensedFile = path.join(dir, "notes-condensed", `${hash([request.modelId, evidence])}.json`);
       const doc = await makeStudyNotes({ config: request.config, localAi: this.localAi, evidence, title: request.title, signal,
-        onProgress: message => update("notes", message) });
+        onProgress: message => update("notes", message),
+        loadCondensed: () => readJson(condensedFile),
+        saveCondensed: rows => save(condensedFile, rows, signal) });
       entries = [];
       for (const { figure, ...entry } of doc.entries) {
         if (figure) {
@@ -361,6 +370,110 @@ export class VideoAnalysis {
       article = { title: doc.title, overview: doc.overview, summary: doc.summary, sourceUrl: this.sourceUrl(videoId) };
     }
     await save(output(request.key), { ...result(request, entries, article), ...(shots && { source: "video", model: (request.videoConfig ?? request.config).model }) }, signal);
+    if (condensedFile) await rm(condensedFile, { force: true }).catch(() => {});
+  }
+
+  /** 长音频先按停顿切段再逐段转写并落盘断点，Qwen 中途耗尽额度时保留已完成段原地切到必剪。 */
+  async transcribeLongAudio(dir, audio, media, request, signal, update) {
+    const cacheFile = path.join(dir, "asr-chunks", `${request.engine}.json`);
+    let state = await readJson(cacheFile);
+    if (!state || state.durationMs !== media.durationMs || !Array.isArray(state.chunks) || !state.chunks.length) {
+      update("asr", "正在分析音轨停顿以分段转写");
+      let silences = [];
+      if (typeof this.media.detectAudioSilences === "function") {
+        try { silences = await this.media.detectAudioSilences(audio, signal); }
+        catch (error) { if (signal.aborted) throw error; }
+      }
+      const planner = this.media.planAudioSplits ?? planAudioSplits;
+      const ranges = planner(media.durationMs, silences);
+      state = {
+        durationMs: media.durationMs,
+        engine: request.engine,
+        chunks: ranges.map(({ startMs, endMs }) => ({ startMs, endMs, done: false, entries: [] })),
+      };
+      await save(cacheFile, state, signal);
+    }
+
+    let activeEngine = request.engine;
+    const total = state.chunks.length;
+    for (let i = 0; i < total; i++) {
+      signal.throwIfAborted();
+      const chunk = state.chunks[i];
+      if (chunk.done) continue;
+      const chunkFile = path.join(dir, `.asr-chunk-${randomUUID()}.mp3`);
+      try {
+        const chunkInfo = await this.media.extractAudioChunk(audio, chunkFile, { startMs: chunk.startMs, endMs: chunk.endMs }, signal);
+        if (chunkInfo?.silent) {
+          chunk.done = true;
+          chunk.entries = [];
+          await save(cacheFile, state, signal);
+          continue;
+        }
+        const runChunkAsr = async (engineName) => {
+          const label = `正在使用${engines[engineName]}转写音轨（第 ${i + 1}/${total} 段，${clock(chunk.startMs)}–${clock(chunk.endMs)}）`;
+          update("asr", label);
+          for (let attempt = 0; ; attempt++) {
+            try {
+              return await this.transcribe({
+                engine: engineName,
+                audioPath: chunkFile,
+                signal,
+                onProgress: message => update("asr", `${message}（第 ${i + 1}/${total} 段，${clock(chunk.startMs)}–${clock(chunk.endMs)}）`),
+              });
+            } catch (error) {
+              if (signal.aborted) throw error;
+              if (attempt === 0 && error?.retryable === true && error.code !== "qwen_quota") {
+                await delay(this.rateLimitDelayMs, undefined, { signal });
+                update("asr", `${label}，正在重试`);
+                continue;
+              }
+              throw error;
+            }
+          }
+        };
+
+        let rawEntries;
+        try {
+          rawEntries = await runChunkAsr(activeEngine);
+        } catch (error) {
+          if (signal.aborted || activeEngine !== "qwen") {
+            if (activeEngine !== request.engine && error && typeof error === "object") error.fallbackAttempted = true;
+            throw error;
+          }
+          if (state.chunks.every(item => !item.done)) {
+            await rm(cacheFile, { force: true }).catch(() => {});
+            throw error;
+          }
+          activeEngine = "bcut";
+          update("asr", `Qwen3-ASR 这次没转写成功，改用必剪（第 ${i + 1}/${total} 段）`, {
+            note: `Qwen3-ASR 转写中途失败，已改用必剪继续后续分段。原因：${error.message || "未知错误"}`,
+          });
+          try {
+            rawEntries = await runChunkAsr(activeEngine);
+          } catch (fallbackError) {
+            if (fallbackError && typeof fallbackError === "object") fallbackError.fallbackAttempted = true;
+            throw fallbackError;
+          }
+        }
+        const chunkEndCap = Math.min(chunk.endMs, media.durationMs);
+        chunk.entries = (Array.isArray(rawEntries) ? rawEntries : [])
+          .filter(row => row.text?.trim() && Number.isFinite(row.startMs) && Number.isFinite(row.endMs))
+          .map(row => {
+            const startMs = Math.max(chunk.startMs, Math.min(chunkEndCap, Math.round(chunk.startMs + row.startMs)));
+            const endMs = Math.max(startMs, Math.min(chunkEndCap, Math.round(chunk.startMs + Math.max(row.startMs, row.endMs))));
+            return { startMs, endMs, text: row.text.trim() };
+          })
+          .filter(row => row.startMs < chunkEndCap)
+          .sort((a, b) => a.startMs - b.startMs);
+        chunk.done = true;
+        await save(cacheFile, state, signal);
+      } finally {
+        await rm(chunkFile, { force: true }).catch(() => {});
+      }
+    }
+    const entries = state.chunks.flatMap(chunk => chunk.entries ?? []).sort((a, b) => a.startMs - b.startMs);
+    await rm(cacheFile, { force: true }).catch(() => {});
+    return { entries };
   }
 
   /**
@@ -410,8 +523,9 @@ export class VideoAnalysis {
       const index = completed.length + 1;
       const message = `正在把第 ${index}/${index + part.remaining} 段视频交给 ${config.model} 拆镜头（${clock(startMs)}–${clock(endMs)}）`;
       let firstFailure;
-      for (let attempt = 0; ; attempt++) {
-        update("video", attempt ? `${message}，正在重试镜头识别` : message);
+      let rateLimitRetries = 0;
+      for (let invalidAttempts = 0; ; ) {
+        update("video", invalidAttempts ? `${message}，正在重试镜头识别` : message);
         try {
           const relative = await describeVideo({ config, videoPath: part.filePath, durationMs: part.durationMs, signal });
           const shots = relative.map(shot => ({ ...shot, timeMs: Math.max(startMs, shot.timeMs + part.originMs) }))
@@ -423,9 +537,17 @@ export class VideoAnalysis {
           return;
         } catch (error) {
           signal.throwIfAborted();
+          if (error.httpStatus === 429 && rateLimitRetries < MAX_RATE_LIMIT_RETRIES) {
+            const waitMs = this.rateLimitDelayMs * (2 ** rateLimitRetries);
+            rateLimitRetries += 1;
+            update("video", `${message}（接口限流，稍后重试）`);
+            await delay(waitMs, undefined, { signal });
+            continue;
+          }
           if (error.code !== "invalid_model_output") throw withOriginalDiagnostic(error, firstFailure);
-          if (attempt) throw fail("invalid_model_output", `第 ${index} 段重试后仍未取得有效镜头。${withOriginalDiagnostic(error, firstFailure).message}`, 502);
+          if (invalidAttempts) throw fail("invalid_model_output", `第 ${index} 段重试后仍未取得有效镜头。${withOriginalDiagnostic(error, firstFailure).message}`, 502);
           firstFailure = error;
+          invalidAttempts += 1;
         }
       }
     });
@@ -448,7 +570,9 @@ export class VideoAnalysis {
     if (!frames) {
       update("frames", "正在提取关键帧");
       await mkdir(directory, { recursive: true, mode: 0o700 });
-      const extracted = await this.media.extractFrames(source, directory, signal, media);
+      const extracted = await this.media.extractFrames(source, directory, signal, media, {
+        onProgress: percent => update("frames", `正在提取关键帧（${percent}%）`),
+      });
       if (!extracted.length) throw fail("no_frames", "没有从原片中提取到可读取的画面。");
       frames = extracted.map(({ timeMs, filePath }) => ({ timeMs, file: path.relative(directory, filePath) }));
       await save(manifest, frames, signal);

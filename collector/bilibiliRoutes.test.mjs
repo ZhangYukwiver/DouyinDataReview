@@ -1,8 +1,17 @@
-import { access, mkdtemp, rm } from "node:fs/promises";
+import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
+vi.mock("./videoAnalysisMedia.mjs", async importOriginal => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    muxVideoTracks: vi.fn(async (_video, _audio, out) => { await writeFile(out, "muxed-mp4"); }),
+  };
+});
+
+import { BILIBILI_DASH_MAX_BYTES, cacheDashVideo, dashTrackCandidates } from "./bilibiliDash.mjs";
 import { createBilibiliRoutes } from "./bilibiliRoutes.mjs";
 
 async function root() { return mkdtemp(path.join(tmpdir(), "bilibili-routes-")); }
@@ -106,7 +115,7 @@ describe("bilibili route adapter", () => {
     let detailAvailable = true;
     const stat = { view: 127, like: 8, reply: 4, favorite: 0, share: 2 };
     const context = protocolContext(target => {
-      if (target.pathname === "/x/web-interface/nav") return { data: nav };
+      if (target.pathname === "/x/web-interface/nav") return { data: { ...nav, uname: "UP主" } };
       if (target.pathname === "/x/web-interface/wbi/search/type") return { data: { result: [] } };
       if (target.pathname === "/x/web-interface/wbi/search/square") return { data: { trending: { list: [] } } };
       if (target.pathname === "/x/web-interface/view") return detailAvailable ? { data: { aid: 987, stat } } : { code: -404 };
@@ -216,7 +225,7 @@ describe("bilibili route adapter", () => {
     const cdnFetch = vi.fn(async () => new Response(JSON.stringify({ body: cues }), { status: 200 }));
     let subtitleUrl = "//aisubtitle.hdslb.com/bfs/ai_subtitle/a.json";
     const context = protocolContext(target => {
-      if (target.pathname === "/x/web-interface/nav") return { data: nav };
+      if (target.pathname === "/x/web-interface/nav") return { data: { ...nav, uname: "UP主" } };
       if (target.pathname === "/x/player/wbi/v2") return { data: { subtitle: { subtitles: [{ lan: "zh-CN", subtitle_url: subtitleUrl }] } } };
       throw new Error(`unexpected ${target.pathname}`);
     });
@@ -265,6 +274,82 @@ describe("bilibili route adapter", () => {
       expect(routes.service.busy("default")).toBe(false);
     } finally {
       releaseFirst.resolve();
+      await routes.service.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("ranks dash tracks by estimated size within 2 GiB cap and auto-downgrades on overflow", async () => {
+    expect(BILIBILI_DASH_MAX_BYTES).toBe(2 * 1024 * 1024 * 1024);
+    const dash = {
+      duration: 3600,
+      audio: [{ codecs: "mp4a.40.2", bandwidth: 128_000, baseUrl: "https://xy.bilivideo.com/audio.m4s" }],
+      video: [
+        { codecs: "avc1.640032", bandwidth: 10_000_000, baseUrl: "https://xy.bilivideo.com/high.m4s" },
+        { codecs: "avc1.64001f", bandwidth: 1_500_000, baseUrl: "https://xy.bilivideo.com/mid.m4s" },
+        { codecs: "hev1.1.6.L120", bandwidth: 900_000, baseUrl: "https://xy.bilivideo.com/low.m4s" },
+      ],
+    };
+    const candidates = dashTrackCandidates(dash, { maxBytes: 1000 * 1024 * 1024 });
+    expect(candidates.map(c => c.video)).toEqual([
+      "https://xy.bilivideo.com/mid.m4s",
+      "https://xy.bilivideo.com/low.m4s",
+      "https://xy.bilivideo.com/high.m4s",
+    ]);
+
+    const seen = [];
+    vi.stubGlobal("fetch", vi.fn(async (url) => {
+      seen.push(url);
+      if (url.endsWith("mid.m4s")) return new Response("too-large", { status: 200, headers: { "Content-Length": "9999999999" } });
+      return new Response("ok-bytes", { status: 200, headers: { "Content-Length": "8" } });
+    }));
+    try {
+      const cached = await cacheDashVideo(dash, BVID, new AbortController().signal, { maxBytes: 1000 * 1024 * 1024 });
+      expect(seen).toEqual([
+        "https://xy.bilivideo.com/mid.m4s",
+        "https://xy.bilivideo.com/low.m4s",
+        "https://xy.bilivideo.com/audio.m4s",
+      ]);
+      expect(await readFile(cached.file, "utf8")).toBe("muxed-mp4");
+      await cached.clear();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("reuses active playback session cache and fetches progressive source directly for analysis", async () => {
+    const directory = await root();
+    let mode = "dash";
+    const context = protocolContext(target => {
+      if (target.pathname === "/x/web-interface/nav") return { data: { ...nav, uname: "UP主" } };
+      if (target.pathname === "/x/web-interface/view") return { data: { aid: 987, bvid: BVID, title: "测试视频", owner: { mid: 123, name: "UP" }, pages: [{ cid: 678, part: "P1", duration: 3600 }] } };
+      if (target.pathname === "/x/player/wbi/playurl") {
+        if (mode === "dash" && target.searchParams.get("fnval") === "0") return { data: { durl: [] } };
+        if (mode === "dash") return { data: { dash: { video: [{ codecs: "avc1", bandwidth: 1000, baseUrl: "https://xy.bilivideo.com/v.m4s" }], audio: [{ codecs: "mp4a", bandwidth: 128, baseUrl: "https://xy.bilivideo.com/a.m4s" }] } } };
+        return { data: { durl: [{ url: "https://xy.bilivideo.com/prog.mp4" }] } };
+      }
+      throw new Error(`unexpected ${target.pathname}`);
+    });
+    const routes = createBilibiliRoutes({ dataDirectory: directory, enabled: true, openApi: async () => context });
+    const fetchMock = vi.fn(async (url) => new Response(url.endsWith("prog.mp4") ? "prog-data" : "dash-part", { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const session = await request(routes, "/playback-session", { bvid: BVID, cid: "678" });
+      const streamRes = streamMocks();
+      const streamed = await routes.stream({ method: "GET", pathname: "/v1/bilibili/stream", searchParams: new URLSearchParams(`account=default&key=${session.body.key}`), loopback: true, ...streamRes });
+      expect(streamed).toMatchObject({ cachedFile: expect.stringContaining("play.mp4") });
+      const callsBeforeReuse = fetchMock.mock.calls.length;
+      const reused = await routes.resolveAnalysisSource("default", BVID, { streamKey: session.body.key });
+      expect(reused.filePath).toBe(streamed.cachedFile);
+      expect(reused.cleanup).toBeUndefined();
+      expect(fetchMock).toHaveBeenCalledTimes(callsBeforeReuse);
+
+      mode = "progressive";
+      const fresh = await routes.resolveAnalysisSource("default", BVID, {});
+      expect(await readFile(fresh.filePath, "utf8")).toBe("prog-data");
+      await fresh.cleanup?.();
+    } finally {
+      vi.unstubAllGlobals();
       await routes.service.close();
       await rm(directory, { recursive: true, force: true });
     }

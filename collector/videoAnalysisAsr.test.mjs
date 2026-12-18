@@ -56,4 +56,47 @@ describe("video analysis ASR", () => {
       await rm(audioPath, { force: true });
     }
   });
+
+  it("applies custom timeoutMs and scales Bcut maxPolls accordingly", async () => {
+    const audioPath = path.join(tmpdir(), `video-analysis-asr-timeout-${Date.now()}.mp3`);
+    await writeFile(audioPath, Buffer.from("sample"));
+    try {
+      const slowFetch = vi.fn((_url, init = {}) => new Promise((_resolve, reject) => {
+        init.signal?.addEventListener("abort", () => reject(init.signal.reason), { once: true });
+      }));
+      await expect(transcribeAudio({
+        engine: "qwen",
+        audioPath,
+        timeoutMs: 30,
+        fetchImpl: slowFetch,
+      })).rejects.toMatchObject({ code: "asr_timeout" });
+
+      let polls = 0;
+      const bcutFetch = vi.fn(async (url) => {
+        if (url.endsWith("/resource/create")) {
+          return Response.json({ code: 0, data: { in_boss_key: "k", resource_id: "r", upload_id: "u", per_size: 1024, upload_urls: ["https://up.test/1"], download_url: "https://dl.test/a.mp3" } });
+        }
+        if (url === "https://up.test/1") return new Response("", { status: 200, headers: { etag: '"e1"' } });
+        if (url.endsWith("/resource/create/complete")) return Response.json({ code: 0, data: { download_url: "https://dl.test/a.mp3" } });
+        if (url.endsWith("/task")) return Response.json({ code: 0, data: { task_id: "t1" } });
+        if (url.includes("/task/result")) {
+          polls += 1;
+          if (polls <= 185) return Response.json({ code: 0, data: { state: 1 } });
+          return Response.json({ code: 0, data: { state: 4, result: JSON.stringify({ utterances: [{ start_time: 100, end_time: 500, transcript: "长音频完成" }] }) } });
+        }
+        throw new Error(`unexpected ${url}`);
+      });
+      const segments = await transcribeAudio({
+        engine: "bcut",
+        audioPath,
+        timeoutMs: 5_000,
+        pollIntervalMs: 1,
+        fetchImpl: bcutFetch,
+      });
+      expect(polls).toBe(186);
+      expect(segments).toEqual([{ startMs: 100, endMs: 500, text: "长音频完成" }]);
+    } finally {
+      await rm(audioPath, { force: true });
+    }
+  });
 });

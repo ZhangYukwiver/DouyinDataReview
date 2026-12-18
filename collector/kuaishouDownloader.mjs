@@ -9,9 +9,10 @@ import { KUAISHOU_ORIGIN, KuaishouError, isHostInSuffixes, resolveKuaishouDirect
 import { readKuaishouDetail } from "./kuaishouContent.mjs";
 import downloadQualities from "./downloadQualities.json" with { type: "json" };
 
-const MAX_MEDIA_BYTES = 512 * 1024 * 1024;
+const MAX_MEDIA_BYTES = 2 * 1024 * 1024 * 1024;
 const MAX_TITLE_LENGTH = 80;
-const DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
+const DOWNLOAD_TIMEOUT_MS = 30 * 60_000;
+const MAX_MEDIA_REDIRECTS = 8;
 
 const MEDIA_HOST_SUFFIXES = [
   "kwimgs.com",
@@ -63,49 +64,75 @@ export function pickKuaishouQuality(qualities, preference = "auto") {
   return sortedDesc.find((item) => !/hevc|h265|hvc1/iu.test(item.codecs ?? "") && item.key !== "h265") ?? sortedDesc[0];
 }
 
-async function fetchToFile(url, destination, { fetchImpl, headers, signal, onProgress }) {
+async function fetchToFile(url, destination, { fetchImpl = fetch, headers = {}, signal, onProgress, maxBytes = MAX_MEDIA_BYTES, maxRedirects = MAX_MEDIA_REDIRECTS } = {}) {
+  let currentUrl = url;
+  for (let hop = 0; ; hop += 1) {
+    if (!isAllowedKuaishouMediaUrl(currentUrl)) {
+      throw new KuaishouError("unsafe_media_url", "视频媒体地址不在快手官方域名白名单内。", 400);
+    }
+    const response = await fetchImpl(currentUrl, {
+      method: "GET",
+      headers,
+      redirect: "manual",
+      signal,
+    });
+    if (response.status >= 300 && response.status < 400) {
+      const next = response.headers.get("location");
+      await response.body?.cancel().catch(() => undefined);
+      if (!next) throw new KuaishouError("download_failed", "快手媒体链接重定向缺失。", 502);
+      if (hop >= maxRedirects) throw new KuaishouError("download_failed", "快手媒体链接重定向次数过多。", 502);
+      try {
+        currentUrl = new URL(next, currentUrl).href;
+      } catch {
+        throw new KuaishouError("unsafe_media_url", "视频媒体地址不在快手官方域名白名单内。", 400);
+      }
+      continue;
+    }
+    if (!response.ok || !response.body) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new KuaishouError("download_failed", `媒体文件下载失败（HTTP ${response.status}）。`, 502);
+    }
+    const contentLength = Number(response.headers.get("content-length") ?? 0);
+    if (contentLength > maxBytes) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new KuaishouError("media_too_large", "视频体积超过 2 GB 上限。", 413);
+    }
+    let received = 0;
+    const counter = new Transform({
+      transform(chunk, _encoding, callback) {
+        received += chunk.length;
+        if (received > maxBytes) {
+          callback(new KuaishouError("media_too_large", "视频体积超过 2 GB 上限。", 413));
+          return;
+        }
+        onProgress?.(received, contentLength || null);
+        callback(null, chunk);
+      },
+    });
+    const temporary = `${destination}.${randomUUID()}.part`;
+    try {
+      await pipeline(Readable.fromWeb(response.body), counter, createWriteStream(temporary, { mode: 0o600 }));
+      await rename(temporary, destination);
+      return { size: received, contentType: response.headers.get("content-type") || "video/mp4" };
+    } finally {
+      await rm(temporary, { force: true }).catch(() => {});
+    }
+  }
+}
+
+export async function downloadKuaishouAnalysisSource(url, destination, { signal, maxBytes = MAX_MEDIA_BYTES, fetchImpl = fetch } = {}) {
   if (!isAllowedKuaishouMediaUrl(url)) {
     throw new KuaishouError("unsafe_media_url", "视频媒体地址不在快手官方域名白名单内。", 400);
   }
-  const response = await fetchImpl(url, {
-    method: "GET",
-    headers,
-    redirect: "manual",
-    signal,
+  await mkdir(path.dirname(destination), { recursive: true, mode: 0o700 });
+  const timeout = AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS);
+  const effectiveSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  return fetchToFile(url, destination, {
+    fetchImpl,
+    headers: { Referer: `${KUAISHOU_ORIGIN}/` },
+    signal: effectiveSignal,
+    maxBytes,
   });
-  if (response.status >= 300 && response.status < 400) {
-    const next = response.headers.get("location");
-    if (!next) throw new KuaishouError("download_failed", "快手媒体链接重定向缺失。", 502);
-    const resolved = new URL(next, url).href;
-    return fetchToFile(resolved, destination, { fetchImpl, headers, signal, onProgress });
-  }
-  if (!response.ok || !response.body) {
-    throw new KuaishouError("download_failed", `媒体文件下载失败（HTTP ${response.status}）。`, 502);
-  }
-  const contentLength = Number(response.headers.get("content-length") ?? 0);
-  if (contentLength > MAX_MEDIA_BYTES) {
-    throw new KuaishouError("media_too_large", "视频体积超过 512 MB 上限。", 413);
-  }
-  let received = 0;
-  const counter = new Transform({
-    transform(chunk, _encoding, callback) {
-      received += chunk.length;
-      if (received > MAX_MEDIA_BYTES) {
-        callback(new KuaishouError("media_too_large", "视频体积超过 512 MB 上限。", 413));
-        return;
-      }
-      onProgress?.(received, contentLength || null);
-      callback(null, chunk);
-    },
-  });
-  const temporary = `${destination}.part`;
-  try {
-    await pipeline(Readable.fromWeb(response.body), counter, createWriteStream(temporary));
-    await rename(temporary, destination);
-    return { size: received, contentType: response.headers.get("content-type") || "video/mp4" };
-  } finally {
-    await rm(temporary, { force: true }).catch(() => {});
-  }
 }
 
 async function fetchBuffer(url, { fetchImpl, headers, signal }) {

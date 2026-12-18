@@ -13,9 +13,11 @@ import downloadModes from "./downloadModes.json" with { type: "json" };
 const MAX_SOURCE_URL_LENGTH = 2_048;
 const MAX_TITLE_LENGTH = 90;
 const MAX_MEDIA_BYTES = 512 * 1024 * 1024;
+export const ANALYSIS_MAX_MEDIA_BYTES = 2 * 1024 * 1024 * 1024;
 const DEFAULT_PAGE_TIMEOUT_MS = 45_000;
 const DEFAULT_MEDIA_WAIT_MS = 25_000;
 const DEFAULT_DOWNLOAD_TIMEOUT_MS = 15 * 60 * 1_000;
+export const ANALYSIS_DOWNLOAD_TIMEOUT_MS = 30 * 60 * 1_000;
 const MAX_MEDIA_REDIRECTS = 8;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
@@ -366,11 +368,18 @@ function candidateScore(candidate, target, mode) {
   ];
 }
 
-export function selectDouyinMediaCandidate(candidates, quality = "auto", mode = "combined") {
+export function rankDouyinMediaCandidates(candidates, quality = "auto", mode = "combined", { maxBytes } = {}) {
   const target = Number.parseInt(quality, 10);
   const playable = (Array.isArray(candidates) ? candidates : [])
     .filter((candidate) => candidate?.type !== "audio" && isAllowedMediaUrl(candidate?.url));
+  const limit = Number.isFinite(maxBytes) && maxBytes > 0 ? maxBytes : 0;
   playable.sort((left, right) => {
+    if (limit) {
+      const leftOver = (left.totalBytes || 0) > limit;
+      const rightOver = (right.totalBytes || 0) > limit;
+      if (leftOver !== rightOver) return leftOver ? 1 : -1;
+      if (leftOver && rightOver && left.totalBytes !== right.totalBytes) return left.totalBytes - right.totalBytes;
+    }
     const a = candidateScore(left, target, mode);
     const b = candidateScore(right, target, mode);
     for (let index = 0; index < a.length; index += 1) {
@@ -378,7 +387,11 @@ export function selectDouyinMediaCandidate(candidates, quality = "auto", mode = 
     }
     return 0;
   });
-  return playable[0] ?? null;
+  return playable;
+}
+
+export function selectDouyinMediaCandidate(candidates, quality = "auto", mode = "combined", options) {
+  return rankDouyinMediaCandidates(candidates, quality, mode, options)[0] ?? null;
 }
 
 async function runtimeMediaCandidates(page) {
@@ -469,7 +482,7 @@ export async function resolveDirectVideoId(api, sourceUrl, signal) {
 }
 
 /** Resolve through the signed HTTP client after login, without loading a page. */
-async function discoverDirectVideo(api, sourceUrl, { signal, onEvidence, quality, mode } = {}) {
+async function discoverDirectVideo(api, sourceUrl, { signal, onEvidence, quality, mode, maxBytes } = {}) {
   const { videoId, canonicalUrl } = await resolveDirectVideoId(api, sourceUrl, signal);
   let payload;
   try {
@@ -490,7 +503,7 @@ async function discoverDirectVideo(api, sourceUrl, { signal, onEvidence, quality
   const candidates = collectDouyinMediaCandidates(payload);
   const album = extractDouyinAlbum(payload);
   const article = album ? null : extractDouyinArticle(payload);
-  const media = album || article ? null : selectDouyinMediaCandidate(candidates, quality, mode);
+  const media = album || article ? null : selectDouyinMediaCandidate(candidates, quality, mode, { maxBytes });
   if (!media && !album && !article) throw new VideoDownloadError("media_not_found", "作品接口没有返回可播放的媒体地址。");
   return { sourceUrl: normalizeDouyinVideoUrl(sourceUrl), canonicalUrl, ...metadata, media, ...album, ...article, candidates };
 }
@@ -502,8 +515,9 @@ export async function discoverDouyinVideo(context, sourceUrl, {
   onEvidence,
   quality = "auto",
   mode = "combined",
+  maxBytes,
 } = {}) {
-  if (context?.directApi) return discoverDirectVideo(context, sourceUrl, { signal, onEvidence, quality, mode });
+  if (context?.directApi) return discoverDirectVideo(context, sourceUrl, { signal, onEvidence, quality, mode, maxBytes });
   signal?.throwIfAborted();
   const normalizedSourceUrl = normalizeDouyinVideoUrl(sourceUrl);
   if (!context || typeof context.newPage !== "function") {
@@ -628,7 +642,7 @@ export async function discoverDouyinVideo(context, sourceUrl, {
 
     for (const candidate of await runtimeMediaCandidates(page)) add(candidate);
     const canonicalUrl = page.url();
-    const selected = album ? null : selectDouyinMediaCandidate(candidates, quality, mode);
+    const selected = album ? null : selectDouyinMediaCandidate(candidates, quality, mode, { maxBytes });
     if (!selected && !album) {
       const text = await bodyText(page);
       if (await pageNeedsVerification(page)) {
@@ -966,30 +980,48 @@ export async function downloadDouyinVideo({
   onEvidence,
   quality = "auto",
   mode = "combined",
+  maxBytes = MAX_MEDIA_BYTES,
 } = {}) {
   if (typeof mode !== "string" || !Object.hasOwn(downloadModes, mode)) throw new VideoDownloadError("invalid_mode", "请选择支持的下载方式。", { retryable: false });
-  const parsed = await discoverDouyinVideo(context, sourceUrl, { pageTimeoutMs, mediaWaitMs, signal, onEvidence, quality, mode });
+  const parsed = await discoverDouyinVideo(context, sourceUrl, { pageTimeoutMs, mediaWaitMs, signal, onEvidence, quality, mode, maxBytes });
   signal?.throwIfAborted();
   if (parsed.article) throw new VideoDownloadError("not_video", "这是抖音文章，没有视频可以下载。", { retryable: false });
-  let fileName = makeVideoFileName({
+  const fileName = makeVideoFileName({
     title: parsed.title,
     videoId: parsed.videoId,
     sourceUrl: parsed.sourceUrl,
   });
-  if (quality !== "auto" && parsed.media) {
-    const resolution = parsed.media.resolution;
-    fileName = fileName.replace(/\.mp4$/u, resolution ? `-${resolution}p.mp4` : "-清晰度未知.mp4");
-  }
+  const nameFor = media => quality === "auto" ? fileName
+    : fileName.replace(/\.mp4$/u, media.resolution ? `-${media.resolution}p.mp4` : "-清晰度未知.mp4");
   const referer = parsed.canonicalUrl || "https://www.douyin.com/";
-  const options = { context, media: parsed.media, outputDirectory, fileName, referer, signal, onProgress, onEvidence, timeoutMs };
+  const options = { context, outputDirectory, referer, signal, onProgress, onEvidence, maxBytes, timeoutMs };
   if (mode !== "combined") {
     if (parsed.images) throw new VideoDownloadError("not_video", "这是图文作品，请选择默认下载方式保存图片。", { retryable: false });
-    return { ...parsed, ...await downloadSelectedTracks(options, mode) };
+    return { ...parsed, ...await downloadSelectedTracks({ ...options, media: parsed.media, fileName: nameFor(parsed.media) }, mode) };
   }
-  const downloaded = parsed.images
-    ? await downloadImageAlbum({ images: parsed.images, outputDirectory, fileName: fileName.replace(/\.mp4$/u, ".zip"), referer, signal, onProgress })
-    : await downloadMediaFile(options);
-  return { ...parsed, ...downloaded };
+  if (parsed.images) {
+    const downloaded = await downloadImageAlbum({
+      images: parsed.images, outputDirectory, fileName: fileName.replace(/\.mp4$/u, ".zip"), referer, signal, onProgress, maxBytes,
+    });
+    return { ...parsed, ...downloaded };
+  }
+  const tried = new Set();
+  const candidates = parsed.media
+    ? [parsed.media, ...rankDouyinMediaCandidates(parsed.candidates, quality, mode, { maxBytes })]
+    : rankDouyinMediaCandidates(parsed.candidates, quality, mode, { maxBytes });
+  let lastError;
+  for (const media of candidates) {
+    if (!media?.url || tried.has(media.url)) continue;
+    tried.add(media.url);
+    try {
+      const downloaded = await downloadMediaFile({ ...options, media, fileName: nameFor(media) });
+      return { ...parsed, media, ...downloaded };
+    } catch (error) {
+      if (!(error instanceof VideoDownloadError) || error.code !== "media_too_large") throw error;
+      lastError = error;
+    }
+  }
+  throw lastError;
 }
 
 /** Playback streams straight from the CDN, so only the media URL and its cookies are kept. */
@@ -1032,7 +1064,9 @@ export async function fetchMediaStream({ url, referer, cookie, range, signal, ho
 export const videoDownloadLimits = Object.freeze({
   maxSourceUrlLength: MAX_SOURCE_URL_LENGTH,
   maxMediaBytes: MAX_MEDIA_BYTES,
+  analysisMaxMediaBytes: ANALYSIS_MAX_MEDIA_BYTES,
   defaultPageTimeoutMs: DEFAULT_PAGE_TIMEOUT_MS,
   defaultMediaWaitMs: DEFAULT_MEDIA_WAIT_MS,
   defaultDownloadTimeoutMs: DEFAULT_DOWNLOAD_TIMEOUT_MS,
+  analysisDownloadTimeoutMs: ANALYSIS_DOWNLOAD_TIMEOUT_MS,
 });

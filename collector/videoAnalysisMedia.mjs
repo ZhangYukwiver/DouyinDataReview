@@ -13,6 +13,10 @@ const MAX_DIAGNOSTIC_BYTES = 1_000_000;
 export const MAX_VIDEO_BYTES = 45 * 1024 * 1024;
 const TARGET_VIDEO_BYTES = 38 * 1024 * 1024;
 const MAX_CHUNK_MS = 120_000;
+export const AUDIO_CHUNK_TARGET_MS = 300_000;
+const AUDIO_CHUNK_MIN_MS = 180_000;
+const AUDIO_CHUNK_MAX_MS = 360_000;
+const AUDIO_TAIL_MERGE_MS = 30_000;
 
 export class VideoAnalysisMediaError extends Error {
   constructor(code, message, cause) {
@@ -174,7 +178,9 @@ export async function visitVideoChunks({ source, size, durationMs, resumeMs = 0,
   const [first, ...following] = await videoKeyframes(source, signal);
   const keys = following.filter(key => key.timeMs > 0 && key.timeMs < durationMs);
   if (resumeMs && !keys.some(key => key.timeMs === resumeMs)) throw cannotSplit("已保存的分段边界无法与原片对齐。");
-  const targetMs = Math.min(MAX_CHUNK_MS, durationMs * TARGET_VIDEO_BYTES / size);
+  let maxChunkBytes = MAX_VIDEO_BYTES;
+  let maxChunkMs = MAX_CHUNK_MS;
+  const targetMs = Math.min(maxChunkMs, durationMs * TARGET_VIDEO_BYTES / size);
   const cuts = [];
   let from = 0;
   for (const [i, key] of keys.entries()) {
@@ -206,11 +212,17 @@ export async function visitVideoChunks({ source, size, durationMs, resumeMs = 0,
       if (!bytes || !info.durationMs || !Number.isFinite(info.videoStartMs)) throw cannotSplit("无损切出的 MP4 没有可读取的画面或时长。");
       // 同一关键帧在原片和新 MP4 播放器中的时间差，把模型的段内时间移回原片。
       part.originMs = (part.start.frame === 0 ? first.timeMs : startMs) - info.videoStartMs;
-      let reason = bytes > MAX_VIDEO_BYTES ? "分段仍超过 45 MiB" : info.durationMs > MAX_CHUNK_MS ? "分段仍超过 120 秒" : "";
+      let reason = bytes > maxChunkBytes
+        ? (maxChunkBytes < MAX_VIDEO_BYTES ? `分段超过接口限制（${Math.ceil(maxChunkBytes / (1024 * 1024))} MiB）` : "分段仍超过 45 MiB")
+        : info.durationMs > maxChunkMs
+          ? (maxChunkMs < MAX_CHUNK_MS ? `分段超过接口时长限制（${Math.round(maxChunkMs / 1000)} 秒）` : "分段仍超过 120 秒")
+          : "";
       if (!reason) {
         try { await visit({ filePath, startMs, endMs, originMs: part.originMs, durationMs: info.durationMs, remaining: pending.length }); }
         catch (error) {
           if (error.code !== "video_too_large") throw error;
+          if (error.durationOnly) maxChunkMs = Math.min(maxChunkMs, Math.max(1, info.durationMs - 1));
+          else maxChunkBytes = Math.min(maxChunkBytes, Math.max(1, bytes - 1));
           reason = error.message;
         }
       }
@@ -226,6 +238,33 @@ export async function visitVideoChunks({ source, size, durationMs, resumeMs = 0,
   } finally { await rm(directory, { recursive: true, force: true }); }
 }
 
+function createLineReader(onLine) {
+  let pending = "";
+  return {
+    push(chunk) {
+      pending += String(chunk ?? "");
+      const lines = pending.split(/\r\n|\n|\r/u);
+      pending = lines.pop() ?? "";
+      for (const line of lines) onLine(line);
+    },
+    flush() {
+      if (pending) {
+        onLine(pending);
+        pending = "";
+      }
+    },
+  };
+}
+
+async function detectAudioSilent(ffmpeg, audioPath, signal) {
+  const volume = await runTool(ffmpeg, [
+    "-hide_banner", "-i", audioPath, "-vn", "-af", "volumedetect", "-f", "null", "-",
+  ], { signal });
+  const match = /max_volume:\s*(-?\d+(?:\.\d+)?|-inf)\s*dB/u.exec(volume.stderr);
+  const silent = match?.[1] === "-inf" || (match && Number(match[1]) <= -60);
+  return { silent: Boolean(silent) };
+}
+
 export async function extractAudio(filePath, outputPath, signal, metadata) {
   const inputPath = ensurePath(filePath, "filePath");
   const destination = ensurePath(outputPath, "outputPath");
@@ -237,26 +276,109 @@ export async function extractAudio(filePath, outputPath, signal, metadata) {
     "-hide_banner", "-loglevel", "error", "-y", "-i", inputPath,
     "-vn", "-ac", "1", "-ar", "16000", "-c:a", "libmp3lame", "-b:a", "64k", destination,
   ], { signal });
-  const volume = await runTool(ffmpeg, [
-    "-hide_banner", "-i", destination, "-af", "volumedetect", "-f", "null", "-",
-  ], { signal });
-  const match = /max_volume:\s*(-?\d+(?:\.\d+)?|-inf)\s*dB/u.exec(volume.stderr);
-  const silent = match?.[1] === "-inf" || (match && Number(match[1]) <= -60);
-  return { silent: Boolean(silent) };
+  return detectAudioSilent(ffmpeg, destination, signal);
 }
 
-function parseShowinfoTimestamps(stderr) {
-  const timestamps = [];
-  for (const line of stderr.split(/\r?\n/u)) {
-    const match = /showinfo.*?pts_time:\s*(-?(?:\d+(?:\.\d*)?|\.\d+))/u.exec(line);
-    if (!match) continue;
-    const value = Number(match[1]);
-    if (Number.isFinite(value) && value >= 0) timestamps.push(Math.round(value * 1000));
+/** 根据总时长与静音区间规划音频分段边界；短于目标+片尾阈值时保持整段。 */
+export function planAudioSplits(durationMs, silences = [], {
+  targetMs = AUDIO_CHUNK_TARGET_MS,
+  minMs = AUDIO_CHUNK_MIN_MS,
+  maxMs = AUDIO_CHUNK_MAX_MS,
+  tailMergeMs = AUDIO_TAIL_MERGE_MS,
+} = {}) {
+  if (!Number.isFinite(durationMs) || durationMs <= 0) return [];
+  const totalMs = Math.round(durationMs);
+  if (totalMs <= 0) return [];
+  if (totalMs <= targetMs + tailMergeMs) return [{ startMs: 0, endMs: totalMs }];
+
+  const midpoints = (Array.isArray(silences) ? silences : [])
+    .filter(item => item && Number.isFinite(item.startMs) && Number.isFinite(item.endMs) && item.endMs >= item.startMs && item.startMs >= 0)
+    .map(item => Math.round((item.startMs + item.endMs) / 2))
+    .filter(mid => mid > 0 && mid < totalMs)
+    .sort((a, b) => a - b);
+
+  const chunks = [];
+  let from = 0;
+  while (totalMs - from > targetMs + tailMergeMs) {
+    const winStart = from + minMs;
+    const winEnd = Math.min(from + maxMs, totalMs - tailMergeMs);
+    const ideal = from + targetMs;
+    let bestMid = null;
+    if (winEnd >= winStart) {
+      let bestDistance = Infinity;
+      for (const mid of midpoints) {
+        if (mid < winStart) continue;
+        if (mid > winEnd) break;
+        const distance = Math.abs(mid - ideal);
+        if (distance < bestDistance) {
+          bestDistance = distance;
+          bestMid = mid;
+        }
+      }
+    }
+    const fallbackCut = Math.min(ideal, totalMs - tailMergeMs);
+    const cut = bestMid ?? (fallbackCut > from ? fallbackCut : Math.min(from + targetMs, totalMs));
+    if (cut <= from || cut >= totalMs) break;
+    chunks.push({ startMs: from, endMs: cut });
+    from = cut;
   }
-  return timestamps;
+  chunks.push({ startMs: from, endMs: totalMs });
+  return chunks;
 }
 
-export async function extractFrames(filePath, outputDirectory, signal, metadata) {
+/** 流式执行 FFmpeg 静音检测，返回 [{ startMs, endMs }]。 */
+export async function detectAudioSilences(filePath, signal) {
+  const inputPath = ensurePath(filePath, "filePath");
+  const ffmpeg = await resolveTool("ffmpeg");
+  const silences = [];
+  let pendingStartMs = null;
+  const reader = createLineReader(line => {
+    const startMatch = /silence_start:\s*(-?\d+(?:\.\d+)?)/u.exec(line);
+    if (startMatch) {
+      const value = Number(startMatch[1]);
+      if (Number.isFinite(value)) pendingStartMs = Math.max(0, Math.round(value * 1000));
+    }
+    const endMatch = /silence_end:\s*(-?\d+(?:\.\d+)?)/u.exec(line);
+    if (endMatch && pendingStartMs !== null) {
+      const value = Number(endMatch[1]);
+      if (Number.isFinite(value)) {
+        silences.push({ startMs: pendingStartMs, endMs: Math.max(pendingStartMs, Math.round(value * 1000)) });
+      }
+      pendingStartMs = null;
+    }
+  });
+  await runTool(ffmpeg, [
+    "-hide_banner", "-i", inputPath, "-vn", "-af", "silencedetect=noise=-35dB:d=0.35", "-f", "null", "-",
+  ], { signal, onStderr: chunk => reader.push(chunk) });
+  reader.flush();
+  return silences;
+}
+
+/** 从音频或视频文件精确切出指定毫秒范围的 64k 单声道 MP3 切片，并检测是否静音。 */
+export async function extractAudioChunk(filePath, outputPath, { startMs, endMs }, signal) {
+  const inputPath = ensurePath(filePath, "filePath");
+  const destination = ensurePath(outputPath, "outputPath");
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs < 0 || endMs <= startMs) {
+    throw new RangeError("音频切片的起止时间无效。");
+  }
+  await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
+  const ffmpeg = await resolveTool("ffmpeg");
+  const startSec = startMs / 1000;
+  const durationSec = (endMs - startMs) / 1000;
+  const fastSeek = Math.max(0, startSec - 2);
+  const preciseSeek = startSec - fastSeek;
+  await runTool(ffmpeg, [
+    "-hide_banner", "-loglevel", "error", "-y",
+    ...(fastSeek > 0 ? ["-ss", fastSeek.toFixed(3)] : []),
+    "-i", inputPath,
+    ...(preciseSeek > 0 ? ["-ss", preciseSeek.toFixed(3)] : []),
+    "-t", durationSec.toFixed(3),
+    "-vn", "-ac", "1", "-ar", "16000", "-c:a", "libmp3lame", "-b:a", "64k", destination,
+  ], { signal });
+  return detectAudioSilent(ffmpeg, destination, signal);
+}
+
+export async function extractFrames(filePath, outputDirectory, signal, metadata, { onProgress } = {}) {
   const inputPath = ensurePath(filePath, "filePath");
   const directory = ensurePath(outputDirectory, "outputDirectory");
   const info = metadata ?? await inspectVideo(inputPath, signal);
@@ -271,17 +393,34 @@ export async function extractFrames(filePath, outputDirectory, signal, metadata)
   const periodicGapSeconds = Math.max(7, sceneGapSeconds);
   const tailFrameStartSeconds = Math.max(0, durationSeconds - 0.75);
   const filter = `select='isnan(prev_selected_t)+gt(scene\\,${SCENE_THRESHOLD})*gte(t-prev_selected_t\\,${sceneGapSeconds})+gte(t-prev_selected_t\\,${periodicGapSeconds})+gte(t\\,${tailFrameStartSeconds})*lt(prev_selected_t\\,${tailFrameStartSeconds})',${FRAME_SCALE_FILTER},showinfo`;
-  const result = await runTool(ffmpeg, [
+  const timestamps = [];
+  let lastPercent = -1;
+  const reader = createLineReader(line => {
+    const match = /showinfo.*?pts_time:\s*(-?(?:\d+(?:\.\d*)?|\.\d+))/u.exec(line);
+    if (!match) return;
+    const value = Number(match[1]);
+    if (!Number.isFinite(value) || value < 0) return;
+    const ptsMs = Math.round(value * 1000);
+    timestamps.push(ptsMs);
+    if (typeof onProgress === "function" && info.durationMs > 0) {
+      const percent = Math.min(99, Math.max(0, Math.round((ptsMs / info.durationMs) * 100)));
+      if (percent > lastPercent) {
+        lastPercent = percent;
+        onProgress(percent);
+      }
+    }
+  });
+  await runTool(ffmpeg, [
     "-hide_banner", "-loglevel", "info", "-i", inputPath,
     "-map", "0:v:0", "-an", "-vf", filter, "-fps_mode", "passthrough",
     "-q:v", "4", join(directory, "frame-%06d.jpg"),
-  ], { signal });
+  ], { signal, onStderr: chunk => reader.push(chunk) });
+  reader.flush();
   const files = (await readdir(directory))
     .filter((name) => /^frame-\d{6}\.jpg$/u.test(name))
     .sort()
     .map((name) => join(directory, name));
   if (files.length === 0) return [];
-  const timestamps = parseShowinfoTimestamps(result.stderr);
   if (timestamps.length !== files.length) {
     throw new VideoAnalysisMediaError("frame_timestamps_missing", "无法为画面帧对齐原片时间。", new Error(`frames=${files.length}, timestamps=${timestamps.length}`));
   }
