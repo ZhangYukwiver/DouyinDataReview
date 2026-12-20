@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -107,7 +107,7 @@ async function probeVideo(filePath, signal) {
   let result;
   try {
     result = await runTool(probe, [
-      "-v", "error", "-show_entries", "format=start_time,duration:stream=codec_type,start_time",
+      "-v", "error", "-show_entries", "format=start_time,duration:stream=index,codec_type,codec_name,start_time",
       "-of", "json", inputPath,
     ], { signal });
   } catch (error) {
@@ -125,12 +125,39 @@ async function probeVideo(filePath, signal) {
     durationMs: Math.round(durationSeconds * 1000),
     videoStartMs: Math.round((Number(metadata.streams?.find(stream => stream.codec_type === "video")?.start_time) - Number(metadata.format.start_time)) * 1000),
     hasAudio: Array.isArray(metadata?.streams) && metadata.streams.some((stream) => stream?.codec_type === "audio"),
+    subtitleStream: metadata.streams?.find(stream => stream.codec_name === "mov_text")?.index,
   };
 }
 
 export async function inspectVideo(filePath, signal) {
-  const { durationMs, hasAudio } = await probeVideo(filePath, signal);
-  return { durationMs, hasAudio };
+  const { durationMs, hasAudio, subtitleStream } = await probeVideo(filePath, signal);
+  return { durationMs, hasAudio, subtitleStream };
+}
+
+// 桌面版内置 ffmpeg 没有字幕编码器。用 ffprobe 定位 MP4 的 tx3g 包，前两字节是文本长度，后面可能有样式框。
+export async function extractMovText(filePath, stream, signal) {
+  const { stdout } = await runTool(await resolveTool("ffprobe"), ["-v", "error", "-select_streams", String(stream),
+    "-show_entries", "packet=pts_time,pos,size:format=start_time", "-of", "json", filePath], { signal });
+  const { packets, format } = JSON.parse(stdout);
+  const file = await open(filePath, "r");
+  const entries = [];
+  try {
+    for (const packet of packets ?? []) {
+      signal?.throwIfAborted();
+      const pos = Number(packet.pos), size = Number(packet.size);
+      const startMs = Math.round((Number(packet.pts_time) - Number(format?.start_time ?? 0)) * 1000);
+      if (!Number.isFinite(startMs) || !Number.isSafeInteger(pos) || pos < 0 || !(size > 2)) continue;
+      const bytes = Buffer.alloc(Math.min(size, 65537));
+      const { bytesRead } = await file.read(bytes, 0, bytes.length, pos);
+      const length = bytes.readUInt16BE(0);
+      if (!length || length + 2 > bytesRead) continue;
+      const payload = bytes.subarray(2, length + 2);
+      const encoding = payload[0] === 0xfe && payload[1] === 0xff ? "utf-16be" : payload[0] === 0xff && payload[1] === 0xfe ? "utf-16le" : "utf-8";
+      const text = new TextDecoder(encoding).decode(payload).trim();
+      if (text) entries.push({ startMs: Math.max(0, startMs), text });
+    }
+  } finally { await file.close(); }
+  return entries;
 }
 
 const cannotSplit = reason => new VideoAnalysisMediaError("video_unsplittable", reason);
@@ -263,6 +290,11 @@ async function detectAudioSilent(ffmpeg, audioPath, signal) {
   const match = /max_volume:\s*(-?\d+(?:\.\d+)?|-inf)\s*dB/u.exec(volume.stderr);
   const silent = match?.[1] === "-inf" || (match && Number(match[1]) <= -60);
   return { silent: Boolean(silent) };
+}
+
+export async function extractSpeechWave(filePath, outputPath, startMs, signal) {
+  await runTool(await resolveTool("ffmpeg"), ["-nostdin", "-loglevel", "error", "-y", "-ss", String(startMs / 1000),
+    "-i", filePath, "-t", "60", "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", outputPath], { signal });
 }
 
 export async function extractAudio(filePath, outputPath, signal, metadata) {

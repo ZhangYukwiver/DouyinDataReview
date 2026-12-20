@@ -6,6 +6,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { DouyinCollector } from "./douyinCollector.mjs";
+import { MODEL_SIGNATURE } from "./knowledgeBase.mjs";
 import { ExplorerBridge } from "./explorerBridge.mjs";
 import { startCollectorServer } from "./server.mjs";
 import { installedPlatformPacks } from "./fixtures/installedPlatformPacks.mjs";
@@ -54,6 +55,61 @@ async function startPaired(prefix, prepare, platforms = []) {
 }
 
 describe("collector accounts", () => {
+  it("imports timed subtitles only for the selected account and keeps a previous import on invalid input", async () => {
+    const { runtime, headers, call } = await startPaired("video-subtitles-");
+    const account = (await call("/v1/status")).body.account.id;
+    const upload = (target, text) => fetch(`${runtime.baseUrl}/v1/video-analysis/12345678/subtitles?account=${target}`, {
+      method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify({ text }),
+    });
+    const content = target => call(`/v1/knowledge/video-content?account=${target}`);
+    const srt = "\uFEFF1\r\n00:00:00,000 --> 00:00:01,050\r\n<i>开头</i>\r\n第二行";
+    expect((await upload("", srt)).status).toBe(400);
+    expect((await upload("another", srt)).status).toBe(409);
+    expect((await content("")).status).toBe(400);
+    expect((await content("another")).status).toBe(409);
+    expect(await (await upload(account, srt)).json()).toEqual({ count: 1 });
+    expect((await upload(account, "00:02.000 --> 00:01.000\n无效")).status).toBe(400);
+    expect((await content(account)).body.tracks).toEqual([{ videoId: "12345678", kind: "subtitle", lines: [{ text: "开头\n第二行", startMs: 0 }] }]);
+    const vtt = "WEBVTT\n\nNOTE 编辑记录\n\ncue1\n01:18.040 --> 01:19.050 align:start\n光线 &amp; 折射";
+    expect((await upload(account, vtt)).status).toBe(200);
+    expect((await content(account)).body.tracks).toEqual([{ videoId: "12345678", kind: "subtitle", lines: [{ text: "光线 & 折射", startMs: 78040 }] }]);
+    expect((await call(`/v1/video-analysis/12345678?account=${account}`)).body.results).toEqual([]);
+  });
+
+  it("keeps video semantic vectors scoped to the expected Douyin account and clears them with history", async () => {
+    const { runtime, headers, call } = await startPaired("semantic-videos-");
+    const hash = "a".repeat(64), vector = Buffer.from(Float32Array.of(1, ...new Float32Array(511)).buffer).toString("base64");
+    const account = (await call("/v1/status")).body.account.id;
+    const post = (target, args) => fetch(`${runtime.baseUrl}/v1/knowledge/video-vectors?account=${target}`, {
+      method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify({ signature: MODEL_SIGNATURE, ...args }),
+    });
+    expect((await post("", { hashes: [hash] })).status).toBe(400);
+    expect((await post("other", { items: [{ hash, vector }] })).status).toBe(409);
+    expect((await post(account, { items: [{ hash, vector: "bad" }] })).status).toBe(400);
+    expect((await post(account, { signature: "wrong", hashes: [hash] })).status).toBe(400);
+    expect(await (await post(account, { items: [{ hash, vector }] })).json()).toEqual({ saved: 1 });
+    expect((await post("other", { hashes: [hash] })).status).toBe(409);
+    expect(await (await post(account, { hashes: ["b".repeat(64), hash] })).json()).toEqual({ vectors: [null, vector] });
+    expect((await call(`/v1/records?account=${account}`, "DELETE")).status).toBe(200);
+    expect(await (await post(account, { hashes: [hash] })).json()).toEqual({ vectors: [null] });
+  });
+
+  it("searches only the expected Douyin account's local video passages", async () => {
+    const { runtime, headers } = await startPaired("recall-search-", async root => {
+      const dir = path.join(root, "video-analysis", "12345678", "results");
+      await mkdir(dir, { recursive: true });
+      await writeFile(path.join(dir, "captions.json"), JSON.stringify({ kind: "transcript", createdAt: "2026-12-19",
+        entries: [{ startMs: 0, text: "开头" }, { startMs: 78000, text: "光线折射" }] }));
+    });
+    const search = account => fetch(`${runtime.baseUrl}/v1/knowledge/video-search?account=${account}`, { method: "POST",
+      headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify({ terms: ["折射"] }) });
+    expect((await search("another-account")).status).toBe(409);
+    const status = await fetch(`${runtime.baseUrl}/v1/status`, { headers }).then(r => r.json());
+    expect(await (await search(status.account.id)).json()).toMatchObject({ hits: [
+      { videoId: "12345678", kind: "transcript", matches: [{ quote: "光线折射", startMs: 78000 }] },
+    ] });
+  });
+
   it("seeks the analyzed account's cached original with a playback key when there is no online login", async () => {
     const { runtime, headers } = await startPaired("analysis-replay-", async root => {
       const dir = path.join(root, "video-analysis", "12345678");

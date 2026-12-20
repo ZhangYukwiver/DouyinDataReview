@@ -17,6 +17,8 @@ import { createAssistant } from "./assistant/index.mjs";
 import { createLocalAi } from "./localAi.mjs";
 import { VideoAnalysis } from "./videoAnalysis.mjs";
 import { EmbeddingModel, KnowledgeBase } from "./knowledgeBase.mjs";
+import { LocalSpeech } from "./localSpeech.mjs";
+import { VideoAutoIndex } from "./videoAutoIndex.mjs";
 import { DouyinCollector } from "./douyinCollector.mjs";
 import { BrowserConnectionError, browserDirectories, connectExternalBrowser, listBrowserSources, openBrowserPage } from "./browserConnection.mjs";
 import { DesktopClientError, desktopDataDirectory, readDesktopIdentity, readDesktopSession } from "./desktopClient.mjs";
@@ -362,8 +364,12 @@ export async function startCollectorServer({
       });
       if (changed) assistant.foldersChanged(saved.revision);
     };
-    next.videoAnalysis = new VideoAnalysis({ directory, localAi, download: (id, signal) => next.downloadVideoForAnalysis(id, signal) });
+    next.speech = new LocalSpeech(dataDirectory);
+    next.videoAnalysis = new VideoAnalysis({ directory, localAi, speech: next.speech, readSubtitles: true,
+      download: (id, signal) => next.downloadVideoForAnalysis(id, signal), downloadSpeech: (id, _temp, signal) => next.downloadVideoForAnalysis(id, signal) });
     next.knowledge = new KnowledgeBase({ analysisRoot: next.videoAnalysis.root, directory, localAi });
+    next.autoIndex = new VideoAutoIndex(next, embeddingModel);
+    await next.autoIndex.restore();
     return next;
   };
   let collector = await openCollector(accounts.active());
@@ -1613,6 +1619,15 @@ export async function startCollectorServer({
       } catch (error) {
         sendJson(response, error.status || 500, { error: error.code || "analysis_error", message: error.status ? error.message : "无法读取视频笔记。" });
       }
+    } else if (url.pathname === "/v1/video-auto-index") {
+      const target = collector;
+      if (rejectStaleAccount(response, url)) return;
+      try {
+        target.assertReadPermission("videos");
+        if (request.method === "GET") sendJson(response, 200, target.autoIndex.view());
+        else if (request.method === "POST") sendJson(response, 200, await target.autoIndex.action(await readJsonBody(request, 64 * 1024)));
+        else sendJson(response, 405, { error: "method_not_allowed" });
+      } catch (error) { sendJson(response, error.status || 500, { error: error.code || "video_index_error", message: error.message || "后台视频索引暂不可用。" }); }
     } else if (url.pathname.startsWith("/v1/video-analysis/")) {
       const id = url.pathname.slice("/v1/video-analysis/".length);
       const target = collector;
@@ -1621,14 +1636,18 @@ export async function startCollectorServer({
         target.assertReadPermission("videos");
         // /v1/video-analysis/batch 是批量那一队，其余是单条作品
         const batch = id === "batch";
+        const subtitles = /^(\d{1,24})\/subtitles$/u.exec(id);
         if (request.method === "GET") sendJson(response, 200, batch ? target.videoAnalysis.batchView() : await target.videoAnalysis.view(id));
         else if (request.method === "DELETE") sendJson(response, 200, batch ? await target.videoAnalysis.cancelBatch() : await target.videoAnalysis.cancel(id));
         else if (request.method === "POST") {
-          const body = await readJsonBody(request, batch ? 256 * 1024 : 8 * 1024);
+          const body = await readJsonBody(request, subtitles ? 4 * 1024 * 1024 : batch ? 256 * 1024 : 8 * 1024);
           if (rejectWhileSwitching(response) || rejectStaleAccount(response, url)) return;
           if (target !== collector) throw Object.assign(new Error("当前账号已切换，请重新打开作品。"), { code: "account_changed", status: 409 });
           target.assertReadPermission("videos");
-          sendJson(response, 202, batch ? target.videoAnalysis.startBatch(body) : await target.videoAnalysis.start(id, body));
+          if (subtitles) {
+            if (!url.searchParams.get("account")) throw new AssistantError("invalid_request", "缺少字幕所属账号。");
+            sendJson(response, 200, await target.videoAnalysis.importSubtitles(subtitles[1], body));
+          } else sendJson(response, 202, batch ? target.videoAnalysis.startBatch(body) : await target.videoAnalysis.start(id, body));
         } else sendJson(response, 405, { error: "method_not_allowed" });
       } catch (error) {
         const invalid = error instanceof SyntaxError || error?.message === "body_too_large";
@@ -1664,11 +1683,23 @@ export async function startCollectorServer({
         target.assertReadPermission("videos");
         const route = `${request.method} ${url.pathname}`;
         const signature = url.searchParams.get("signature") ?? "";
-        const body = request.method === "POST" ? await readJsonBody(request, route.endsWith("/vectors") ? 512 * 1024 : 64 * 1024) : null;
+        const body = request.method === "POST" ? await readJsonBody(request, route.endsWith("vectors") ? 512 * 1024 : 64 * 1024) : null;
         if (route === "GET /v1/knowledge") sendJson(response, 200, await target.knowledge.view(signature));
         else if (route === "GET /v1/knowledge/pending") sendJson(response, 200, await target.knowledge.pending(signature));
         else if (route === "POST /v1/knowledge/vectors") sendJson(response, 200, await target.knowledge.saveVectors(body?.signature, body?.items));
         else if (route === "POST /v1/knowledge/search") sendJson(response, 200, await target.knowledge.search(body ?? {}));
+        else if (route === "POST /v1/knowledge/video-search") sendJson(response, 200, await target.knowledge.searchVideos(body ?? {}, abort.signal));
+        else if (route === "GET /v1/knowledge/video-content") {
+          if (!url.searchParams.get("account")) throw new AssistantError("invalid_request", "缺少作品索引所属账号。");
+          const content = await target.knowledge.videoContent(abort.signal);
+          if (rejectWhileSwitching(response) || rejectStaleAccount(response, url)) return;
+          sendJson(response, 200, content);
+        }
+        else if (route === "POST /v1/knowledge/video-vectors") {
+          if (!url.searchParams.get("account")) throw new AssistantError("invalid_request", "缺少作品索引所属账号。");
+          if (rejectWhileSwitching(response) || rejectStaleAccount(response, url)) return;
+          sendJson(response, 200, await target.knowledge.videoVectors(body ?? {}));
+        }
         else if (route === "POST /v1/knowledge/ask") {
           const config = parseAssistantConfig(body?.config);
           sendJson(response, 200, await target.knowledge.ask({ ...body, config, signal: abort.signal }));
@@ -1702,7 +1733,7 @@ export async function startCollectorServer({
           return;
         }
         if (body?.playback !== true && body?.keepExplore !== true) await explorer.close();
-        if (rejectWhileSwitching(response)) return;
+        if (rejectWhileSwitching(response) || rejectStaleAccount(response, url)) return;
         const job = collector.startVideoDownload(body?.url, { playback: body?.playback === true, quality, mode });
         sendJson(response, 202, { job });
       } catch (error) {
@@ -2057,7 +2088,10 @@ export async function startCollectorServer({
       sendJson(response, 200, { stopped, status: collector.getStatus() });
     } else if (request.method === "DELETE" && url.pathname === "/v1/records") {
       if (rejectStaleAccount(response, url)) return;
-      sendJson(response, 200, await collector.clearRecords());
+      const target = collector;
+      const cleared = await target.clearRecords();
+      await target.knowledge.clearVideoVectors();
+      sendJson(response, 200, cleared);
     } else if (request.method === "POST" && url.pathname === "/v1/records/import") {
       try {
         // 和应用里导入本应用导出文件的上限一致
@@ -2120,6 +2154,7 @@ export async function startCollectorServer({
       await accountWork?.catch(() => undefined);
       await browserWork;
       await clearPendingBrowser();
+      await collector.autoIndex?.suspend();
       await collector.videoAnalysis.stop();
       await assistant.close();
       await explorer.close();

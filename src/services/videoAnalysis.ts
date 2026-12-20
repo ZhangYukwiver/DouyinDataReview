@@ -3,7 +3,7 @@ import type { ExploreConnection } from "./explorer";
 import { collectorFetch, LocalCollectorError } from "./localCollector";
 
 export type VideoAnalysisKind = "transcript" | "script" | "notes";
-export type VideoAnalysisEngine = "bcut" | "qwen";
+export type VideoAnalysisEngine = "bcut" | "qwen" | "local";
 export type VideoAnalysisJobStatus = "running" | "completed" | "failed" | "cancelled";
 
 export interface VideoAnalysisEntry {

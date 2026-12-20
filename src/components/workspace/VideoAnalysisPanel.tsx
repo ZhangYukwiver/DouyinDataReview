@@ -5,6 +5,7 @@ import { isLocalAiRuntime, loadAssistantConfig, loadVideoModelConfig, resolveVid
 import { RUNTIME_LABELS } from "./AiRuntimeField";
 import { Markdown } from "./markdownView";
 import type { ExploreConnection } from "../../services/explorer";
+import { importVideoSubtitles } from "../../services/knowledge";
 import {
   cancelVideoAnalysis, getVideoAnalysis, startVideoAnalysis, videoAnalysisBatch,
   type StartVideoAnalysisInput, type VideoAnalysisBatch, type VideoAnalysisBatchItem,
@@ -13,16 +14,16 @@ import {
 
 const kinds = { script: "原片分镜脚本", notes: "学习笔记", transcript: "带时间戳的逐字稿" };
 // 排在前面的是首选：Qwen3-ASR 用不了时采集器自己改用必剪
-const engines = { qwen: "Qwen3-ASR", bcut: "必剪" };
+const engines = { qwen: "Qwen3-ASR", bcut: "必剪", local: "本机 SenseVoice" };
 const modelName = (config: AssistantConfig) => config.model || (isLocalAiRuntime(config.runtime) ? RUNTIME_LABELS[config.runtime] : "尚未设置");
 /** 每种输出各自用到什么，单条和批量说的是同一句 */
-const needs = (kind: VideoAnalysisKind, withFrames: boolean, model: string, videoModel?: string) =>
-  kind === "script" ? `优先把整段视频交给 ${videoModel ?? model} 拆镜头；它收不了视频时，改${videoModel ? `由 ${model} ` : "为"}逐张识别关键帧。台词取自语音转文字。`
+const needs = (kind: VideoAnalysisKind, withFrames: boolean, model: string, videoModel?: string, engine: VideoAnalysisEngine = "qwen") =>
+  engine === "local" ? "只在本机转写音轨，不上传音频；支持暂停和下次继续。" : kind === "script" ? `优先把整段视频交给 ${videoModel ?? model} 拆镜头；它收不了视频时，改${videoModel ? `由 ${model} ` : "为"}逐张识别关键帧。台词取自语音转文字。`
     : kind === "notes" ? `语音转文字后，${withFrames ? "连同关键帧一起" : ""}交给 ${model} 整理；讲到要看画面的地方会配上原片截图。` : "只用语音转文字，不需要 AI 模型。";
 /** 发给采集器的一次解析：逐字稿不带模型，本机 AI 只带运行时和模型名，分镜另带视频模型 */
 const analysisRequest = (kind: VideoAnalysisKind, engine: VideoAnalysisEngine, includeFrames: boolean, config: AssistantConfig, videoModel?: VideoModelConfig): StartVideoAnalysisInput => ({
   kind, engine, withFrames: kind === "script" || (kind === "notes" && includeFrames),
-  config: kind === "transcript" ? undefined : isLocalAiRuntime(config.runtime) ? { runtime: config.runtime, model: config.model } : config,
+  config: kind === "transcript" || engine === "local" ? undefined : isLocalAiRuntime(config.runtime) ? { runtime: config.runtime, model: config.model } : config,
   videoConfig: kind === "script" ? videoModel : undefined,
 });
 const timestamp = (ms: number) => `${Math.floor(ms / 60_000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}.${Math.floor(ms / 100) % 10}`;
@@ -140,10 +141,10 @@ export function VideoAnalysisBatchDialog({ connection, accountId, items, onClose
           <label><span>输出</span><select value={kind} disabled={busy} onChange={e => setKind(e.target.value as VideoAnalysisKind)}>
             {Object.entries(kinds).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>
           <label><span>转写</span><select value={engine} disabled={busy} onChange={e => setEngine(e.target.value as VideoAnalysisEngine)}>
-            {Object.entries(engines).map(([id, label]) => <option key={id} value={id}>{label}在线（免登录）</option>)}</select></label>
+            {Object.entries(engines).filter(([id]) => id !== "local" || kind === "transcript").map(([id, label]) => <option key={id} value={id}>{label}{id === "local" ? "（本机）" : "在线（免登录）"}</option>)}</select></label>
           {kind === "notes" && <label className="rv-analysis-check"><input type="checkbox" checked={includeFrames} disabled={busy}
             onChange={e => setIncludeFrames(e.target.checked)} /><span>结合画面</span></label>}
-          <p className="rv-analysis-disclosure">{needs(kind, kind === "script" || (kind === "notes" && includeFrames), modelName(config), videoModel?.model)}
+          <p className="rv-analysis-disclosure">{needs(kind, kind === "script" || (kind === "notes" && includeFrames), modelName(config), videoModel?.model, engine)}
             整批都按这一种做，排队一条一条来，做过的直接算完成。开始后可以关掉这个窗口接着用，回来点「解析进度」看。</p>
           <div className="rv-analysis-actions">
             <button className="rv-button rv-analysis-start" disabled={busy} onClick={() => void act({ ...analysisRequest(kind, engine, includeFrames, config, videoModel), items })}>开始解析（{items.length} 条）</button>
@@ -252,6 +253,23 @@ export function VideoAnalysisPanel({ connection, accountId, videoId, title, onSe
   }, [job]);
   useEffect(() => () => action.current?.abort(), []);
 
+  async function importCaptions(file: File) {
+    if (!accountId || action.current) return;
+    const controller = new AbortController();
+    action.current = controller;
+    setPending(true); setError("");
+    try {
+      if (file.size > 3 * 1024 * 1024) throw new Error("请使用 3 MB 以内的字幕文件。");
+      const { count } = await importVideoSubtitles(connection, accountId, videoId, await file.text(), controller.signal);
+      notify(`已导入 ${count} 条字幕，在搜索页刷新内容索引后可按大意查找。`);
+    } catch (cause) {
+      if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "字幕导入失败。");
+    } finally {
+      if (!controller.signal.aborted) setPending(false);
+      action.current = null;
+    }
+  }
+
   async function submit(operation: "start" | "cancel" | "voice") {
     if (action.current) return;
     read.current?.abort();
@@ -301,10 +319,18 @@ export function VideoAnalysisPanel({ connection, accountId, videoId, title, onSe
       <label><span>输出</span><select value={kind} disabled={pending || running} onChange={e => { setKind(e.target.value as VideoAnalysisKind); if (assistantNotes) selectKey(""); setError(""); }}>
         {Object.entries(kinds).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>
       <label><span>转写</span><select value={engine} disabled={pending || running} onChange={e => { setEngine(e.target.value as VideoAnalysisEngine); if (assistantNotes) selectKey(""); setError(""); }}>
-        {Object.entries(engines).map(([id, label]) => <option key={id} value={id}>{label}在线（免登录）</option>)}</select></label>
+        {Object.entries(engines).filter(([id]) => id !== "local" || kind === "transcript").map(([id, label]) => <option key={id} value={id}>{label}{id === "local" ? "（本机）" : "在线（免登录）"}</option>)}</select></label>
       {kind === "notes" && <label className="rv-analysis-check"><input type="checkbox" checked={includeFrames} disabled={pending || running}
         onChange={e => { setIncludeFrames(e.target.checked); if (assistantNotes) selectKey(""); }} /><span>结合画面</span></label>}
-      <p className="rv-analysis-disclosure">{needs(kind, withFrames, model, videoModel?.model)}{audioNotice}</p>
+      <p className="rv-analysis-disclosure">{needs(kind, withFrames, model, videoModel?.model, engine)}{engine === "local" ? "" : audioNotice}</p>
+      {accountId && /^\d+$/u.test(videoId) && !prepareSource && !assistantNotes && <details className="rv-analysis-disclosure">
+        <summary>导入本机字幕供搜索</summary>
+        <p>选择这条作品的 UTF-8 字幕，重新导入会替换原字幕，保留语音逐字稿。无需开始在线解析。</p>
+        <input aria-label="导入 SRT 或 VTT 字幕" type="file" accept=".srt,.vtt" disabled={pending || running} onChange={e => {
+          const file = e.target.files?.[0]; e.target.value = "";
+          if (file) void importCaptions(file);
+        }} />
+      </details>}
       <div className="rv-analysis-actions">{running ?
         <button className="rv-button rv-analysis-stop" disabled={pending} onClick={() => void submit("cancel")}><Square size={13} />取消解析</button> :
         <button className="rv-button rv-analysis-start" disabled={pending || (kind === "transcript" && Boolean(result))}

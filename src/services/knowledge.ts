@@ -12,6 +12,19 @@ const MODEL_FILES = ["config.json", "special_tokens_map.json", "tokenizer.json",
 export interface KnowledgeDocument { id: string; videoId: string; kind: VideoAnalysisKind; title: string; model: string; createdAt: string; chars: number; chunks: number }
 export interface KnowledgeView { documents: KnowledgeDocument[]; chunks: number; embedded: number; unique: number }
 export interface KnowledgeHit { id: string; documentId: string; videoId: string; kind: VideoAnalysisKind; title: string; label: string; quote: string; citation?: string }
+export interface VideoPassageHit {
+  videoId: string;
+  title: string;
+  kind: VideoAnalysisKind | "subtitle";
+  semantic?: boolean;
+  matches: Array<{ quote: string; startMs: number | null }>;
+  count: number;
+}
+export interface VideoTrack {
+  videoId: string;
+  kind: "transcript" | "subtitle" | "script";
+  lines: Array<{ text: string; startMs: number | null }>;
+}
 export interface KnowledgeAnswer {
   answer: string;
   sources: KnowledgeHit[];
@@ -21,6 +34,16 @@ export interface KnowledgeAnswer {
   citationWarning?: string;
 }
 export interface KnowledgeModelState { status: "idle" | "downloading" | "ready" | "failed"; received: number; total: number; message: string }
+export interface VideoAutoIndexState {
+  status: "off" | "ready" | "running" | "paused";
+  limit: number;
+  total: number;
+  done: number;
+  indexed: number;
+  empty: number;
+  failed: number;
+  message: string;
+}
 
 async function request<T>(connection: ExploreConnection, path: string, accountId: string | null, init: RequestInit = {}, timeoutMs = 30_000): Promise<T> {
   const query = accountId ? `${path.includes("?") ? "&" : "?"}account=${encodeURIComponent(accountId)}` : "";
@@ -58,6 +81,28 @@ export const saveVectors = (connection: ExploreConnection, accountId: string | n
 export const searchKnowledge = (connection: ExploreConnection, accountId: string | null, query: string, vector: Float32Array | null, signal?: AbortSignal) =>
   request<{ hits: KnowledgeHit[] }>(connection, "/v1/knowledge/search", accountId, post({ query, ...vectorBody(vector) }, signal));
 
+export const searchVideoPassages = (connection: ExploreConnection, accountId: string, terms: string[], signal: AbortSignal) =>
+  request<{ hits: VideoPassageHit[]; analyzedVideos?: number }>(connection, "/v1/knowledge/video-search", accountId, post({ terms }, signal));
+
+export const getVideoContent = (connection: ExploreConnection, accountId: string, signal: AbortSignal) =>
+  request<{ tracks: VideoTrack[] }>(connection, "/v1/knowledge/video-content", accountId, { signal });
+
+export const importVideoSubtitles = (connection: ExploreConnection, accountId: string, videoId: string, text: string, signal: AbortSignal) =>
+  request<{ count: number }>(connection, `/v1/video-analysis/${encodeURIComponent(videoId)}/subtitles`, accountId, post({ text }, signal));
+
+export async function readVideoVectors(connection: ExploreConnection, accountId: string, hashes: string[], signal: AbortSignal) {
+  const result = await request<{ vectors: (string | null)[] }>(connection, "/v1/knowledge/video-vectors", accountId, post({ signature: KNOWLEDGE_MODEL, hashes }, signal));
+  return result.vectors.map(value => {
+    if (!value) return null;
+    const raw = atob(value), bytes = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+    return new Float32Array(bytes.buffer);
+  });
+}
+
+export const saveVideoVectors = (connection: ExploreConnection, accountId: string, items: Array<{ hash: string; vector: Float32Array }>, signal: AbortSignal) =>
+  request<{ saved: number }>(connection, "/v1/knowledge/video-vectors", accountId, post({ signature: KNOWLEDGE_MODEL, items: items.map(({ hash, vector }) => ({ hash, vector: packVector(vector) })) }, signal));
+
 /** 本机 Codex / Claude 可能要几分钟才答完 */
 export const askKnowledge = (connection: ExploreConnection, accountId: string | null, question: string, vector: Float32Array | null, config: AssistantConfig, signal?: AbortSignal, previousQuestion = "") =>
   request<KnowledgeAnswer>(connection, "/v1/knowledge/ask", accountId,
@@ -65,6 +110,12 @@ export const askKnowledge = (connection: ExploreConnection, accountId: string | 
 
 export const getKnowledgeModel = (connection: ExploreConnection, signal?: AbortSignal) => request<KnowledgeModelState>(connection, "/v1/knowledge/model", null, { signal });
 export const prepareKnowledgeModel = (connection: ExploreConnection) => request<KnowledgeModelState>(connection, "/v1/knowledge/model", null, { method: "POST" });
+
+export const getVideoAutoIndex = (connection: ExploreConnection, accountId: string, signal?: AbortSignal) =>
+  request<VideoAutoIndexState>(connection, "/v1/video-auto-index", accountId, { signal });
+
+export const changeVideoAutoIndex = (connection: ExploreConnection, accountId: string, action: "pause" | "stop" | "resume" | "retry" | { action: "start"; limit: 100 | 500 | 0 }, signal?: AbortSignal) =>
+  request<VideoAutoIndexState>(connection, "/v1/video-auto-index", accountId, post(typeof action === "string" ? { action } : action, signal));
 
 /** 小端 float32 的 base64，和采集器、轻阅存的格式一样 */
 export function packVector(vector: Float32Array): string {
@@ -88,9 +139,13 @@ export class KnowledgeEmbedder {
       files[name] = await response.arrayBuffer();
     }
     const embedder = new KnowledgeEmbedder();
+    const stop = () => embedder.close();
+    signal.throwIfAborted();
+    signal.addEventListener("abort", stop, { once: true });
     try {
       await embedder.call({ type: "init", files }, Object.values(files));
     } catch (error) { embedder.close(); throw error; }
+    finally { signal.removeEventListener("abort", stop); }
     return embedder;
   }
 

@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from "react";
-import { Image, Platform, Pressable, ScrollView, StyleSheet, Text as RNText, type TextProps, useWindowDimensions, View } from "react-native";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { Image, Platform, Pressable, ScrollView, StyleSheet, Text as RNText, TextInput, type TextProps, useWindowDimensions, View } from "react-native";
 import {
   ArrowRight, BookOpen, ChartColumn, Check, ChevronRight, Database, Eye, Flame, Funnel, Info, LayoutGrid, MessageCircle, Palette,
   Plus, RefreshCw, Search, Settings, Sparkles, UserRound, UsersRound,
@@ -10,9 +10,13 @@ import { buildSparks, SPARK_LIT_DAYS } from "../../domain/chatSparks";
 import { progressPercentOf } from "../../domain/profile";
 import type { PersonalRecordCollection, PersonalVideoRecord } from "../../domain/personalRecords";
 import type { UserIdentity } from "../../services/appStyle";
-import type { ExploreConnection } from "../../services/explorer";
+import { closeExplore, readExplore, type ExploreConnection } from "../../services/explorer";
 import { useRecordCover } from "../../services/recordCovers";
-import { searchRecords } from "../../services/recordSearch";
+import { searchVideoPassages, type VideoPassageHit } from "../../services/knowledge";
+import { buildVideoLibrary, filterVideos, findVideos, passageTerms, videoQuery, VIDEO_SOURCES, type VideoMatch, type VideoType } from "../../services/videoSearch";
+import { mergeVideoMatches, semanticQuery, similarVideos } from "../../services/videoSemantic";
+import { useVideoSemantic } from "./useVideoSemantic";
+import { useVideoAutoIndex } from "./useVideoAutoIndex";
 import { BadgeGrid } from "./AchievementShelf";
 import { ACHIEVEMENTS, useAchievements } from "./achievements";
 import { useCreator } from "./CreatorKit";
@@ -45,7 +49,7 @@ function Cover({ record, connection, owner, width, height, progress, privacy, la
       {cover.coverUrl && !privacy ? (web
         ? <img alt="" loading="lazy" onError={cover.onError} referrerPolicy="no-referrer" src={cover.coverUrl} style={{ width: "100%", height: "100%", objectFit: "cover" }} />
         : <Image source={{ uri: cover.coverUrl }} style={StyleSheet.absoluteFill} />)
-        : <Text numberOfLines={3} style={st.coverTitle}>{privacy ? "" : record.title}</Text>}
+        : <Text numberOfLines={width < 80 ? 2 : 3} style={[st.coverTitle, width < 80 && st.searchCoverTitle]}>{privacy ? "" : record.title}</Text>}
       {record.durationSeconds ? <Text style={st.coverBadge}>{formatDuration(record.durationSeconds)}</Text> : null}
       {label ? <Text style={[st.coverBadge, st.coverLabel]}>{label}</Text> : null}
       {progress != null ? <View style={st.coverBar}><View style={[st.coverBarFill, { width: `${Math.max(3, Math.min(100, progress))}%` }]} /></View> : null}
@@ -73,13 +77,13 @@ function Avatar({ name, size = 40, index = 0, uri, privacy }: { name: string | n
   );
 }
 
-function Head({ title, sub, more }: { title: string; sub?: string; more?: { label: string; go: () => void } }) {
+function Head({ title, sub, more }: { title: string; sub?: string; more?: { label: string; go: () => void; testID?: string } }) {
   return (
     <View style={st.head}>
       <Text accessibilityRole="header" style={st.h2}>{title}</Text>
       {sub ? <Text style={st.headSub}>{sub}</Text> : null}
       {more ? (
-        <Pressable accessibilityRole="button" onPress={more.go} style={[st.more, pointer]}>
+        <Pressable accessibilityRole="button" onPress={more.go} testID={more.testID} style={[st.more, pointer]}>
           <Text style={st.moreText}>{more.label}</Text>
           <ChevronRight color={color.textMuted} size={14} strokeWidth={2} />
         </Pressable>
@@ -502,112 +506,284 @@ export interface SearchPageProps {
   privacy: boolean;
   connection: ExploreConnection | null;
   owner: string | null;
-  onPlay: (record: PersonalVideoRecord, list: PersonalVideoRecord[]) => void;
+  searchConnection: ExploreConnection | null;
+  pageWidth: number;
+  showInput: boolean;
+  onPlay: (record: PersonalVideoRecord, list: PersonalVideoRecord[], startMs?: number) => void;
   onSearchDouyin: (query: string) => void;
   onOpenChat: () => void;
   onAskAi: () => void;
   onQuery: (query: string) => void;
 }
 
-const SOURCE_LABEL = { watch_history: "看过", liked_videos: "喜欢", favorite_videos: "收藏" } as const;
+const FILTERS = { all: "全部", ...VIDEO_SOURCES, chat: "聊天正文" };
+const TYPES = { all: "全部类型", video: "视频", image: "图文" };
+const SEARCH_MODES = { combined: "综合", semantic: "按大意", keyword: "仅关键词" };
+type SearchFilter = keyof typeof FILTERS;
+const highlightPattern = (terms: string[]) => new RegExp(`(${terms.map(term => term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`, "giu");
+const highlight = (text: string, pattern: RegExp) => text.split(pattern).map((part, i) => i % 2 ? <Text key={i} style={st.mark}>{part}</Text> : part);
+
+function useVideoPassages(connection: ExploreConnection | null, owner: string | null, terms: string[], library: ReturnType<typeof buildVideoLibrary>) {
+  const [reply, setReply] = useState<{ terms: string[]; hits: VideoPassageHit[]; analyzedVideos?: number; error?: string }>();
+  useEffect(() => {
+    if (!connection || !owner || !terms.length) return;
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]);
+        let result = await searchVideoPassages(connection, owner, terms, signal);
+        const words = result.analyzedVideos ? passageTerms(terms) : [];
+        if (words.length) {
+          const first = findVideos(library, terms, result.hits)[0];
+          if (!first || first.related) {
+            result = await searchVideoPassages(connection, owner, words, signal);
+          }
+        }
+        if (!controller.signal.aborted) setReply({ terms, ...result });
+      } catch {
+        if (!controller.signal.aborted) setReply({ terms, hits: [], error: "暂时无法搜索解析原文，仍可查找本机记录和聊天。" });
+      }
+    }, 220);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [connection, owner, terms, library]);
+  return connection && owner && terms.length && reply?.terms === terms ? reply : undefined;
+}
+
+function ResolveShortLink({ link, connection, onQuery }: { link: string; connection: ExploreConnection | null; onQuery: (query: string) => void }) {
+  const [state, setState] = useState<"idle" | "pending" | "failed">("idle");
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), [connection, link]);
+  async function resolve() {
+    if (!connection || state === "pending") return;
+    const controller = new AbortController();
+    request.current = controller;
+    setState("pending");
+    try {
+      const page = await readExplore(connection, { kind: "detail", link }, controller.signal);
+      void closeExplore(connection, [page.sessionId]).catch(() => {});
+      const id = page.video?.videoId;
+      if (!id || !/^\d{8,24}$/u.test(id)) throw new Error();
+      if (!controller.signal.aborted) onQuery(id);
+    } catch {
+      if (!controller.signal.aborted) setState("failed");
+    }
+  }
+  return <View style={[st.card, st.cardPad, { alignItems: "flex-start", gap: 10 }]}>
+    <Text style={st.metaStrong}>{state === "failed" ? "短链接解析失败，请重试或粘贴作品编号。" : "本机没有保存这条短链接。请粘贴作品长链接或编号。"}{connection ? "也可以联网向抖音查询作品编号。" : ""}</Text>
+    {connection ? <Button label={state === "pending" ? "正在解析…" : "联网解析短链接"} disabled={state === "pending"} onPress={resolve} /> : null}
+  </View>;
+}
+
+function VideoResult({ row, pattern: exactPattern, play, owner, scope, onQuery }: {
+  row: VideoMatch; pattern: RegExp; play: (startMs?: number) => void; owner: string | null; scope: SearchFilter; onQuery: (query: string) => void;
+}) {
+  const { record, sources, watchedAt } = row;
+  const pattern = row.related ? highlightPattern(row.related) : exactPattern;
+  const passages = row.passages.filter(hit => !["transcript", "subtitle", "script", "notes"].includes(scope) || hit.kind === scope);
+  const labels = sources.map(source => source === "watch_history" && watchedAt ? `${formatShortDate(watchedAt)} 看过` : VIDEO_SOURCES[source]);
+  return <View style={[st.card, st.videoResult]}>
+    {row.semantic ? <View style={st.head}><Sparkles color={color.accent} size={14} /><Text style={st.metaStrong}>语义相近 · {row.passages.length ? "根据视频内容推荐" : "根据标题和话题推荐"}</Text></View> : null}
+    {row.related ? <View style={st.searchFilters}>
+      <Text style={st.metaStrong}>可能相关 · 按「{row.related.join(" + ")}」匹配</Text>
+      <Pressable accessibilityRole="button" onPress={() => onQuery(row.related!.join(" "))} style={pointer}><Text style={st.moreText}>用这些词搜</Text></Pressable>
+    </View> : null}
+    <Pressable accessibilityRole="button" accessibilityLabel={`打开${record.title}`} disabled={!record.url} onPress={() => play()} style={[st.videoInfo, record.url && pointer]}>
+      <Cover record={record} connection={null} owner={owner} width={60} height={80} privacy={false} />
+      <View style={[st.grow, { gap: 6 }]}>
+        <Text style={st.resultTitle}>{highlight(record.title, pattern)}</Text>
+        {record.author ? <Text style={st.metaStrong}>{highlight(record.author, pattern)}</Text> : null}
+        <Text style={st.meta}>{labels.join(" · ")}{record.url ? "" : "  ·  缺少作品链接"}</Text>
+      </View>
+      {record.url ? <ChevronRight color={color.textMuted} size={16} /> : null}
+    </Pressable>
+    {row.details.map(([detail, label]) => <Text key={detail} style={st.metaStrong}>{label} · {highlight(detail, pattern)}</Text>)}
+    {passages.map(hit => <View key={hit.kind} style={st.passage}>
+      <Text style={st.meta}>{VIDEO_SOURCES[hit.kind]}{hit.semantic ? hit.kind === "script" ? "屏幕文字 · 意思相近" : " · 意思相近" : ""}{hit.count > 1 ? ` · 命中 ${hit.count} 处` : ""}{hit.count > hit.matches.length ? `，展示 ${hit.matches.length} 处` : ""}</Text>
+      {hit.matches.map(({ quote, startMs }, i) => <View style={st.quoteLine} key={i}>
+        <Text selectable style={st.quote}>{highlight(quote, pattern)}</Text>
+        {web && record.url && record.mediaType !== "image" && startMs !== null ? <Pressable accessibilityRole="button" onPress={() => play(startMs)} style={[st.timeButton, pointer]}>
+          <Text style={st.timeText}>从 {formatDuration(Math.floor(startMs / 1000))} 播放</Text>
+        </Pressable> : null}
+      </View>)}
+    </View>)}
+  </View>;
+}
 
 export function SearchPage(props: SearchPageProps) {
   const { query, privacy } = props;
-  const q = query.trim();
-  const { width } = useWindowDimensions();
-  const inner = Math.min(1240, width - 56);
+  const q = privacy ? "" : query.trim();
+  const inner = Math.min(1240, props.pageWidth - (props.pageWidth < 720 ? 28 : 56));
   const stacked = inner < 980;
-  const [scope, setScope] = useState<"all" | "mine" | "chat">("all");
-  const mine = useMemo(() => {
-    if (!q) return [];
-    const seen = new Set<string>();
-    const rows: Array<{ record: PersonalVideoRecord; label: string }> = [];
-    for (const type of ["liked_videos", "favorite_videos", "watch_history"] as const) {
-      for (const record of searchRecords(props.records[type], q)) {
-        const key = record.videoId ?? record.id;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        rows.push({ record, label: SOURCE_LABEL[type] });
-      }
-    }
-    return rows;
-  }, [props.records, q]);
+  const [scope, setScope] = useState<SearchFilter>("all");
+  const [month, setMonth] = useState("");
+  const [type, setType] = useState<VideoType>("all");
+  const [mode, setMode] = useState<keyof typeof SEARCH_MODES>("combined");
+  const [refresh, refreshContent] = useState(0);
+  const preference = `content-insights.video-semantic.${props.owner}`;
+  const [enabled, setEnabled] = useState(() => {
+    try { return web && !!props.owner && globalThis.localStorage?.getItem(preference) === "on"; }
+    catch { return false; }
+  });
+  const toggleSemantic = (value: boolean) => {
+    setMode("combined");
+    setEnabled(value);
+    try { globalThis.localStorage?.setItem(preference, value ? "on" : "off"); }
+    catch { /* 浏览器不允许保存时，本次页面仍可使用。 */ }
+  };
+  const scroll = useRef<ScrollView>(null);
+  const [limit, setLimit] = useState(20);
+  const resetFilters = () => { setMonth(""); setType("all"); setScope("all"); };
+  useEffect(() => {
+    setLimit(20);
+    scroll.current?.scrollTo({ y: 0, animated: false });
+    if (!q) resetFilters();
+  }, [q, scope, month, type, mode, enabled]);
+  const { terms, shortLink } = useMemo(() => videoQuery(q), [q, refresh]);
+  const pattern = useMemo(() => highlightPattern(terms), [terms]);
+  const library = useMemo<ReturnType<typeof buildVideoLibrary>>(() => privacy ? new Map() : buildVideoLibrary(props.records, props.chatMessages, props.chatConversations),
+    [props.records, props.chatMessages, props.chatConversations, privacy]);
+  const months = useMemo(() => {
+    const choices = new Set<string>();
+    for (const item of library.values()) for (const key of item.watches.keys()) choices.add(key);
+    return [...choices].sort().reverse();
+  }, [library]);
+  const connection = shortLink ? null : props.searchConnection;
+  const reply = useVideoPassages(connection, props.owner, terms, library);
+  const available = web && !privacy && props.owner && props.searchConnection;
+  const description = semanticQuery(terms);
+  const semantic = useVideoSemantic(enabled && available ? available : null, props.owner, library, mode === "keyword" ? "" : description, refresh);
+  const autoIndex = useVideoAutoIndex(available ? props.searchConnection : null, props.owner, Boolean(available));
+  const onlyMeaning = mode === "semantic" && !!semantic.scores;
+  const pending = Boolean(connection && props.owner && terms.length && !reply) || semantic.searching;
+  const keyword = useMemo(() => findVideos(library, terms, reply?.hits ?? []), [library, terms, reply]);
+  const matches = useMemo(() => {
+    if (!semantic.scores) return keyword;
+    const related = similarVideos(library, semantic.scores, month, type);
+    return onlyMeaning ? related : mergeVideoMatches(keyword, related);
+  }, [library, keyword, semantic.scores, month, type, onlyMeaning]);
+  const { videos, counts } = useMemo(() => filterVideos(library, matches, month, type), [library, matches, month, type]);
+  const mine = useMemo(() => scope === "all" || scope === "chat" ? videos : videos.filter(row => row.sources.includes(scope)), [videos, scope]);
+  const list = useMemo(() => mine.map(row => row.record), [mine]);
+  const names = useMemo(() => new Map(props.chatConversations.map(row => [row.id, row])), [props.chatConversations]);
   const chats = useMemo(() => {
-    if (!q || privacy) return [];
-    const lower = q.toLowerCase();
-    const names = new Map(props.chatConversations.map((row) => [row.id, row]));
-    return props.chatMessages.filter((message) => message.text?.toLowerCase().includes(lower)).slice(-30).reverse()
-      .map((message) => ({ message, row: message.conversationId ? names.get(message.conversationId) ?? null : null }));
-  }, [privacy, props.chatConversations, props.chatMessages, q]);
-  const leftWidth = inner - (stacked ? 0 : 400);
-  const tileGap = 16;
-  const perRow = Math.max(2, Math.floor((leftWidth + tileGap) / (150 + tileGap)));
-  const tileWidth = Math.floor(((leftWidth - tileGap * (perRow - 1)) / perRow) * 10) / 10;
-  const list = mine.map((row) => row.record);
-
-  const results = !q ? (
+    if (!terms.length) return [];
+    return props.chatMessages.filter(message => {
+      const contact = message.conversationId ? names.get(message.conversationId) : null;
+      if (!message.text || message.conversationType === "group" || contact?.kind === "group") return false;
+      const text = [message.text, message.senderName, message.conversationName, contact?.name].join("\n").toLowerCase();
+      return terms.every(term => text.includes(term));
+    }).reverse();
+  }, [props.chatMessages, terms, names]);
+  const totals = { all: videos.length, ...counts, chat: chats.length };
+  const filtered = month || type !== "all" || scope !== "all";
+  const status = pending ? "正在搜索解析原文…" : !reply ? "当前仅搜索本机记录和聊天，未连接此账号的解析库。"
+    : reply.error ?? (reply.analyzedVideos === 0 ? "当前账号暂无字幕、逐字稿、笔记和分镜可搜。"
+    : reply.analyzedVideos ? `搜索本机记录和 ${reply.analyzedVideos} 个已解析作品的原文。` : "仅搜索本机记录和已生成的解析原文。");
+  if (privacy) return <View style={st.searchEmpty}><Text style={st.metaStrong}>隐私模式已开启，关闭后可搜索本机记录。</Text></View>;
+  const semanticControls = available && (enabled || !q || !!description) ? <View style={[st.card, st.semanticBar]} testID="video-semantic">
+    <View style={st.searchFilters}>
+      <Sparkles color={color.accent} size={16} />
+      <Text style={st.metaStrong}>{enabled ? "本机语义搜索" : "本机视频索引"}</Text>
+      {enabled ? <>
+        {(!q || !!description) && (Object.keys(SEARCH_MODES) as (keyof typeof SEARCH_MODES)[]).map(key => <Pressable key={key} accessibilityRole="button"
+          accessibilityState={{ selected: mode === key }} onPress={() => setMode(key)} style={[st.chip, mode === key && st.chipOn, pointer]}>
+          <Text style={[st.chipText, mode === key && { color: ON }]}>{SEARCH_MODES[key]}</Text>
+        </Pressable>)}
+        <Pressable accessibilityRole="button" onPress={() => toggleSemantic(false)} style={[pointer, { marginLeft: "auto" }]}><Text style={st.moreText}>关闭语义搜索</Text></Pressable>
+      </> : <Button label="开启语义搜索" onPress={() => toggleSemantic(true)} />}
+    </View>
+    <Text style={st.meta}>{enabled ? semantic.message : "用自己的话描述视频。首次需下载约 95 MB 模型并建立索引，记录多时可能需要数十分钟。作品和搜索词留在本机。"}</Text>
+    {enabled && semantic.failed ? <Button label="重试" onPress={semantic.retry} /> : enabled ? <View style={st.searchFilters}>
+      <Text style={st.meta}>在「解析视频」中导入字幕或生成逐字稿，也可在内容库批量解析。</Text>
+      <Pressable accessibilityRole="button" onPress={() => refreshContent(v => v + 1)} style={pointer}><Text style={st.moreText}>刷新内容索引</Text></Pressable>
+    </View> : null}
+    {autoIndex.value ? <View style={st.searchFilters}>
+      <Text style={st.meta}>后台转写和索引 · {autoIndex.value.done}/{autoIndex.value.total}{autoIndex.value.failed ? ` · 失败 ${autoIndex.value.failed}` : ""}{autoIndex.value.status === "paused" ? " · 已暂停" : autoIndex.value.status === "running" ? " · 运行中" : ""}</Text>
+      {autoIndex.value.status === "running" ? <Button label="暂停" onPress={autoIndex.pause} /> : autoIndex.value.status === "paused" ? <Button label="继续" onPress={autoIndex.resume} /> : null}
+      {autoIndex.value.failed ? <Button label="重试失败项" onPress={autoIndex.retry} /> : null}
+      {autoIndex.value.status !== "running" ? <><Button label="最近 100 条" onPress={() => autoIndex.start(100)} /><Button label="最近 500 条" onPress={() => autoIndex.start(500)} /><Button label="全部历史" onPress={() => autoIndex.start(0)} /></> : null}
+    </View> : <View style={st.searchFilters}>
+      <Text style={st.meta}>后台转写并索引观看历史，完成后可按视频大意查找。任务在采集器后台运行，支持暂停后继续。</Text>
+      <Button label="最近 100 条" onPress={() => autoIndex.start(100)} />
+      <Button label="全部历史" onPress={() => autoIndex.start(0)} />
+    </View>}
+    {autoIndex.error ? <Text style={st.meta}>{autoIndex.error}</Text> : null}
+  </View> : null;
+  const results = !terms.length ? (
     <View style={[st.card, st.cardPad, st.searchEmpty]}>
       <Search color={color.textMuted} size={28} strokeWidth={1.8} />
-      <Text style={st.rowTitle}>在顶上输入，一次搜三个地方</Text>
-      <Text style={st.meta}>我看过、点赞、收藏的视频 · 我的聊天 · 抖音上的视频和用户</Text>
-      {props.connection ? null : <Text style={st.meta}>连上采集器后还能直接搜抖音。</Text>}
+      <Text style={st.rowTitle}>找回刷过的抖音视频</Text>
+      <Text style={st.meta}>试试标题、作者、话题、音乐、分享人、聊天对象，或粘贴作品链接和编号。</Text>
+      <Text style={st.meta}>字幕、口播、笔记和分镜只搜索本机已有的内容。</Text>
     </View>
   ) : <>
-    <View style={st.chipsWrap}>
-      {([["all", "全部"], ["mine", `我看过的 ${mine.length}`], ["chat", `聊天 ${chats.length}`]] as const).map(([key, label]) => (
-        <Pressable key={key} accessibilityRole="tab" accessibilityState={{ selected: scope === key }} onPress={() => setScope(key)} style={[st.chip, scope === key && st.chipOn, pointer]}>
-          <Text style={[st.chipText, scope === key && { color: ON }]}>{label}</Text>
+    <View accessibilityRole="tablist" style={st.chipsWrap}>
+      {(Object.keys(FILTERS) as SearchFilter[]).map(key => (
+        <Pressable key={key} accessibilityRole="tab" accessibilityState={{ selected: scope === key }} aria-selected={scope === key} onPress={() => setScope(key)} style={[st.chip, scope === key && st.chipOn, pointer]}>
+          <Text style={[st.chipText, scope === key && { color: ON }]}>{FILTERS[key]} {totals[key]}</Text>
         </Pressable>
       ))}
-      <Pressable accessibilityRole="button" onPress={() => props.onSearchDouyin(q)} style={[st.chip, pointer]} testID="search-douyin">
-        <Text style={st.chipText}>去抖音搜「{q}」</Text>
-      </Pressable>
     </View>
+    {shortLink && !matches.length ? <ResolveShortLink key={q} link={shortLink} connection={props.searchConnection} onQuery={props.onQuery} /> : null}
     {scope !== "chat" ? <>
-      <Head sub={`${mine.length} 条`} title="我看过的" />
-      {mine.length ? (
-        <View style={st.tiles}>
-          {mine.slice(0, scope === "mine" ? 60 : perRow * 2).map(({ record, label }) => (
-            <Tile key={record.id} connection={props.connection} label={label} meta={`${label} · ${formatShortDate(record.occurredAt)}`} onPress={() => props.onPlay(record, list)}
-              owner={props.owner} privacy={privacy} record={record} width={tileWidth} />
-          ))}
-        </View>
-      ) : <Text style={st.meta}>没在看过、喜欢、收藏里找到「{q}」。</Text>}
+      <View style={st.searchFilters}>
+        {web ? <select aria-label="观看月份" value={month} onChange={event => setMonth(event.target.value)}
+          style={{ fontFamily: font.body, height: 32, fontSize: 13, padding: "0 10px", borderRadius: 16, border: `1px solid ${color.frame}`, backgroundColor: color.surface, color: color.text }}>
+          <option value="">全部观看月份</option>
+          {months.map(value => <option key={value} value={value}>{value.replace("-", " 年 ")} 月看过</option>)}
+        </select> : <ScrollView horizontal contentContainerStyle={{ gap: 8 }}>{["", ...months].map(value =>
+          <Button key={value} label={value ? `${value} 看过` : "全部观看月份"} kind={month === value ? "solid" : "line"} onPress={() => setMonth(value)} />)}</ScrollView>}
+        {(Object.keys(TYPES) as VideoType[]).map(key => <Pressable key={key} accessibilityRole="button" accessibilityState={{ selected: type === key }}
+          onPress={() => setType(key)} style={[st.chip, type === key && st.chipOn, pointer]}>
+          <Text style={[st.chipText, type === key && { color: ON }]}>{TYPES[key]}</Text>
+        </Pressable>)}
+        {filtered ? <Pressable accessibilityRole="button" onPress={resetFilters} style={pointer}><Text style={st.moreText}>清除筛选</Text></Pressable> : null}
+      </View>
+      <Head sub={`${mine.length} 条`} title="抖音作品" more={{ label: "去抖音搜", go: () => props.onSearchDouyin(q), testID: "search-douyin" }} />
+      {!shortLink ? <Text accessibilityLiveRegion="polite" style={st.meta}>{semantic.searching ? "正在按大意查找…" : onlyMeaning ? "按标题、话题、字幕和口播的相似程度显示，最多 100 个作品。" : status}</Text> : null}
+      {mine.slice(0, limit).map(row => <VideoResult key={row.key} row={row} pattern={pattern} owner={props.owner} scope={scope} onQuery={props.onQuery}
+        play={startMs => props.onPlay(row.record, list, startMs)} />)}
+      {mine.length > limit ? <Button label={`查看更多（剩余 ${mine.length - limit} 条）`} onPress={() => setLimit(limit + 20)} /> : null}
+      {!mine.length && !pending && (!shortLink || matches.length) ? <Text style={st.meta}>{filtered ? "当前筛选下没有匹配的作品，试试清除筛选。" : "本机没找到匹配的作品，试试其他线索。"}</Text> : null}
     </> : null}
-    {scope !== "mine" ? <>
-      <Head more={chats.length ? { label: "去消息", go: props.onOpenChat } : undefined} sub={privacy ? "隐私模式下不搜聊天" : `${chats.length} 条`} title="我的聊天" />
+    {scope === "all" || scope === "chat" ? <>
+      <Head more={chats.length ? { label: "去消息", go: props.onOpenChat } : undefined} sub={`${chats.length} 条`} title="我的聊天" />
       {chats.length ? (
         <View style={st.card}>
-          {chats.slice(0, scope === "chat" ? 30 : 5).map(({ message, row }, index) => (
-            <View key={message.id} style={[st.chatHit, index > 0 && st.setRowLine]}>
+          {chats.slice(0, scope === "chat" ? limit : 5).map((message, index) => {
+            const row = message.conversationId ? names.get(message.conversationId) : null;
+            return <View key={message.id} style={[st.chatHit, index > 0 && st.setRowLine]}>
               <Avatar index={index} name={row?.name ?? message.senderName} size={36} uri={row?.avatarUrl} />
               <View style={st.grow}>
-                <Text numberOfLines={1} style={st.rowTitle}>{row?.name ?? message.conversationName ?? "聊天"}</Text>
-                <Text numberOfLines={1} style={st.chatText}>{message.senderName ? `${message.senderName}：` : ""}{message.text}</Text>
+                <Text numberOfLines={1} style={st.rowTitle}>{highlight(row?.name ?? message.conversationName ?? "聊天", pattern)}</Text>
+                <Text style={st.chatText}>{highlight(`${message.senderName ? `${message.senderName}：` : ""}${message.text ?? ""}`, pattern)}</Text>
               </View>
               <Text style={st.meta}>{formatShortDate(message.sentAt)}</Text>
-            </View>
-          ))}
+            </View>;
+          })}
         </View>
-      ) : privacy ? null : <Text style={st.meta}>聊天里没有「{q}」。</Text>}
+      ) : <Text style={st.meta}>聊天里没有「{q}」。</Text>}
+      {scope === "chat" && chats.length > limit ? <Button label="更多聊天记录" onPress={() => setLimit(limit + 20)} /> : null}
     </> : null}
   </>;
 
   return (
-    <ScrollView contentContainerStyle={[st.page, { width: inner }]} testID="search-page">
+    <ScrollView ref={scroll} contentContainerStyle={[st.page, { width: inner }]} testID="search-page">
+      {props.showInput ? <TextInput testID="video-search-input" accessibilityLabel="搜索抖音记录" placeholder="搜标题、聊天对象、原文、链接或编号" placeholderTextColor={color.textMuted}
+        style={[st.card, st.searchInput]} value={query} onChangeText={props.onQuery} /> : null}
       <View style={[st.split, stacked && { flexDirection: "column" }]}>
-        <View style={[st.grow, { gap: 14 }]}>{results}</View>
+        <View style={[!stacked && st.grow, { gap: 14 }]}>{semanticControls}{results}</View>
         <View style={[{ gap: 18 }, !stacked && { width: 380 }]}>
           <View style={[st.card, st.cardPad, st.aiCard]}>
             <View style={st.head}><Sparkles color={ON} size={18} strokeWidth={2} /><Text style={[st.h2, { color: ON }]}>问 AI</Text></View>
             <Text style={st.aiText}>{q ? `根据你看过和收藏的内容回答「${q}」相关的问题，回答里带出处。` : "问它你看过什么、常看谁、某个视频说了什么。"}</Text>
             <Button icon={MessageCircle} kind="white" label="打开 AI 助手" onPress={props.onAskAi} testID="search-ask-ai" />
           </View>
-          {props.connection ? <HotTopicsCard connection={props.connection} onSearch={(topic) => { props.onQuery(topic); props.onSearchDouyin(topic); }} /> : null}
+          {!q && props.connection ? <HotTopicsCard connection={props.connection} onSearch={(topic) => { props.onQuery(topic); props.onSearchDouyin(topic); }} /> : null}
           {q ? null : (
             <View style={[st.card, st.cardPad]}>
               <Head title="也可以这样搜" />
-              {["抖音主页链接：直接打开这个人的主页", "视频链接：直接打开这条视频", "#话题：按话题搜你看过的"].map((line) => (
+              {["用空格组合多个线索，如「小林 折射」", "按来源、观看月份和作品类型筛选", "点原文旁的时间，回到对应片段"].map((line) => (
                 <View key={line} style={st.tipRow}><UsersRound color={color.textMuted} size={15} strokeWidth={2} /><Text style={st.meta}>{line}</Text></View>
               ))}
             </View>
@@ -675,6 +851,8 @@ const st = StyleSheet.create({
   person: { flex: 1, minWidth: 0, alignItems: "center" },
   personName: { color: color.text, fontSize: 12, marginTop: 6, maxWidth: "100%" },
   chipsWrap: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 12 },
+  searchFilters: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 },
+  semanticBar: { paddingVertical: 12, paddingHorizontal: 16, gap: 5, borderRadius: 16 },
   chip: { height: 32, flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 14, borderRadius: 16, backgroundColor: color.surfaceMuted },
   chipOn: { backgroundColor: color.accentAction },
   chipText: { color: color.textSecondary, fontSize: 13 },
@@ -713,6 +891,17 @@ const st = StyleSheet.create({
   knobOn: { alignSelf: "flex-end" },
   // 搜索
   searchEmpty: { alignItems: "center", gap: 8, paddingVertical: 48 },
+  searchInput: { fontFamily: font.body, fontSize: 15, color: color.text, height: 44, paddingHorizontal: 16 },
+  searchCoverTitle: { color: color.textSecondary, fontSize: 12, lineHeight: 17, left: 6, right: 6, textAlign: "center" },
+  videoResult: { padding: 16, gap: 12 },
+  videoInfo: { flexDirection: "row", gap: 14, alignItems: "center" },
+  resultTitle: { fontSize: 16, fontWeight: "600", color: color.text, lineHeight: 23 },
+  passage: { gap: 8, borderTopColor: color.borderSoft, borderTopWidth: 1, paddingTop: 10 },
+  quoteLine: { flexDirection: "row", alignItems: "center", gap: 10, flexWrap: "wrap" },
+  quote: { flexGrow: 1, flexBasis: 180, color: color.text, fontSize: 14, lineHeight: 22 },
+  mark: { fontWeight: "700", color: color.accentAction, backgroundColor: color.accentSoft },
+  timeButton: { backgroundColor: color.accentSoft, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 16 },
+  timeText: { color: color.accentAction, fontSize: 13, fontWeight: "600" },
   chatHit: { flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 18, paddingVertical: 12 },
   chatText: { color: color.textSecondary, fontSize: 13, marginTop: 2 },
   aiCard: { gap: 12, backgroundColor: color.black, borderColor: color.black },
