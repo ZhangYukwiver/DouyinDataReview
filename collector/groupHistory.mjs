@@ -47,6 +47,11 @@ export class GroupHistory {
     return this.open().prepare("SELECT newest, older FROM history WHERE room=?").get(room);
   }
 
+  message(room, id) {
+    const row = this.open().prepare("SELECT body FROM messages WHERE room=? AND id=?").get(room, id);
+    return row && JSON.parse(row.body);
+  }
+
   counts(room, self) {
     return this.open().prepare("SELECT count(*) AS messageCount, count(*) FILTER (WHERE sender=?) AS ownMessageCount FROM messages WHERE room=?").get(self, room);
   }

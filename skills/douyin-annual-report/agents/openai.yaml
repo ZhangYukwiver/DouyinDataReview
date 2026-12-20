@@ -1,0 +1,4 @@
+interface:
+  display_name: "抖音年度报告"
+  short_description: "扫码生成抖音野兽海报或内容年志。如需更长时间的记录，请使用 DouyinDataReview 桌面版持续采集。"
+  default_prompt: "用 $douyin-annual-report 帮我登录抖音并采集数据，制作今年的个人年度报告。"

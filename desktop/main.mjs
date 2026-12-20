@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { MCP_BRIDGE } from "../collector/assistant/index.mjs";
 import { browserDirectories, connectExternalBrowser } from "../collector/browserConnection.mjs";
 import { startCollectorServer } from "../collector/server.mjs";
 import { createAppUpdateController } from "./appUpdater.mjs";
@@ -14,6 +15,13 @@ import { createInAppBrowserConnector } from "./inAppBrowser.mjs";
 import { startStaticServer } from "./staticServer.mjs";
 import { isVideoDownload, readVideoDownloadDirectory, saveVideoCopies, uniqueSavePath, writeVideoDownloadDirectory } from "./videoDownloads.mjs";
 import { isSameOriginUrl, isStoryUrl } from "./windowPolicy.mjs";
+
+// 旧 MCP 配置可能漏传 ELECTRON_RUN_AS_NODE。macOS 在初始化桌面会话前换成后台进程，
+// 只运行应用自带的转发脚本，不执行命令行指定的文件。
+const mcpLaunch = process.argv.some(arg => path.basename(arg) === "mcpStdio.mjs");
+if (mcpLaunch && process.platform === "darwin") {
+  process.execve(process.helperExecPath, [process.helperExecPath, MCP_BRIDGE], { ...process.env, ELECTRON_RUN_AS_NODE: "1" });
+}
 
 const APP_ID = "com.zhangyukwiver.contentinsights";
 const APP_NAME = "DouyinDataReview";
@@ -456,13 +464,18 @@ async function launch() {
   appUpdateController.start();
 }
 
-const hasSingleInstanceLock = app.requestSingleInstanceLock();
-if (!hasSingleInstanceLock) {
+// 其他平台的旧 MCP 配置也不申请单实例锁，不唤醒已有窗口。
+if (mcpLaunch) {
+  await import("../collector/mcpStdio.mjs");
+  process.stdin.once("end", () => app.quit());
+} else if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on("second-instance", showMainWindow);
-  // macOS 点程序坞图标把收进托盘的窗口叫回来
-  app.on("activate", showMainWindow);
+  // macOS 点程序坞、从访达重新打开都走 activate。命令行重复启动不代表用户要切回窗口。
+  if (process.platform === "darwin") app.on("activate", showMainWindow);
+  else app.on("second-instance", (_event, argv) => {
+    if (!argv.includes(HIDDEN_ARG)) showMainWindow();
+  });
 
   app.whenReady().then(launch).catch((error) => {
     dialog.showErrorBox(APP_NAME, error instanceof Error ? error.message : "应用启动失败。");

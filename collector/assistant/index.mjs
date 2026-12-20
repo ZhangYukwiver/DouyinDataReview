@@ -21,7 +21,7 @@ const MAX_EXTERNAL_PER_TURN = 10;
 const WAIT_MS = 8_000;
 const PACKAGED_PORT = 47652;
 // 打包后转发程序解在 app.asar.unpacked 里，外面的进程才读得到
-const MCP_BRIDGE = fileURLToPath(new URL("../mcpStdio.mjs", import.meta.url)).replace(/app\.asar(?=[\\/])/u, "app.asar.unpacked");
+export const MCP_BRIDGE = fileURLToPath(new URL("../mcpStdio.mjs", import.meta.url)).replace(/app\.asar(?=[\\/])/u, "app.asar.unpacked");
 const SHOWN_MESSAGES = 200;
 
 function playbackSnapshot(video) {
@@ -302,9 +302,14 @@ export function createAssistant({ dataDirectory, baseUrl, pairing, collector, ac
     runtimes: async (fresh) => ({ runtimes: await Promise.all(Object.keys(LOCAL_RUNTIMES).map((id) => localAi.status(id, { fresh }))) }),
     /** 设置 → AI 里给用户自己的 AI 客户端的接入方式：用应用自带的运行环境跑转发程序，不用另装 Node。 */
     mcpClient(port) {
-      const env = process.versions.electron ? { ELECTRON_RUN_AS_NODE: "1" } : {};
+      const env = {};
       // 从源码运行（4765 端口、.local-data）时转发程序猜不到地址和令牌位置
       if (port !== PACKAGED_PORT) Object.assign(env, { DY2_MCP_URL: `http://127.0.0.1:${port}/mcp`, DY2_MCP_TOKEN_FILE: mcpTokenFile });
+      // macOS 用后台 Helper。把 Node 模式写进命令，客户端漏传 env 也不会启动图形应用。
+      if (process.platform === "darwin" && process.helperExecPath) {
+        return { command: "/usr/bin/env", args: ["ELECTRON_RUN_AS_NODE=1", process.helperExecPath, MCP_BRIDGE], env };
+      }
+      if (process.versions.electron) env.ELECTRON_RUN_AS_NODE = "1";
       return { command: process.execPath, args: [MCP_BRIDGE], env };
     },
     /** 用户自己的 AI 客户端发来的 /mcp 请求。 */
