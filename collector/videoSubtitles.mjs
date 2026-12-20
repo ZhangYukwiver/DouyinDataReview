@@ -16,7 +16,7 @@ export function parseSubtitles(source) {
     if (!timing) continue;
     const startMs = milliseconds(timing[1]), endMs = milliseconds(timing[2]);
     if (!Number.isSafeInteger(startMs) || !Number.isSafeInteger(endMs) || endMs <= startMs) continue;
-    const text = lines.slice(index + 1).join("\n").replace(/<[^>\n]+>/gu, "").replace(/&lt;/gu, "<").replace(/&gt;/gu, ">").replace(/&amp;/gu, "&").replace(/[<>]/gu, "").trim();
+    const text = lines.slice(index + 1).join("\n").replace(/<[^>\n]+>/gu, "").replace(/&amp;/gu, "&").trim();
     if (text) entries.push({ text, startMs, endMs });
   }
   return entries.sort((a, b) => a.startMs - b.startMs);
