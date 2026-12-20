@@ -3,10 +3,14 @@ import { hasChatShareEvidence } from "../domain/chatRecords";
 import { foldsWithPrevious, formatChatTime, showsTimeDivider } from "../components/workspace/chatStudioTime";
 import { parseStudioImport, type StudioConversation, type StudioMessage } from "./chatStudio";
 import type { buildConversationExport } from "./conversationExport";
+import { videoLinks, type ChatExportContent } from "./chatExportContent";
+import type { MediaFiles } from "./chatMediaExport";
 
 export type ConversationExportData = ReturnType<typeof buildConversationExport>;
 
 export interface ConversationHtmlOptions {
+  /** 同一份导出包里已保存的原图和视频，按消息顺序索引。 */
+  files?: MediaFiles;
   /** 好友火花天数（单聊顶栏显示，0 则隐藏）。 */
   sparkDays?: number;
   /** 顶栏状态副标题。 */
@@ -158,7 +162,26 @@ function renderCoverCardHtml({
   return wrapLink(url, card, photo ? "打开分享的图文" : "打开分享的视频");
 }
 
-function renderMessageBodyHtml(message: StudioMessage): string {
+function renderMessageBodyHtml(message: StudioMessage, content?: ChatExportContent, files?: string[]): string {
+  const local = files?.filter(name => /^(?:原图|视频)_\d+(?:_\d+)?\.(?:jpg|png|gif|webp|avif|heic|heif|mp4|webm)$/u.test(name));
+  if (local?.length) {
+    if (message.type === "image") {
+      if (/\.hei[cf]$/u.test(local[0]!)) {
+        return `<a class="cs-link cs-bubble" href="${local[0]}" download>保存原图（${local[0]!.slice(-4).toUpperCase()}）</a>`;
+      }
+      return `<a class="cs-link" href="${local[0]}" aria-label="查看原图"><div class="cs-media"><img src="${local[0]}" alt="聊天图片" loading="lazy"></div></a>`;
+    }
+    const videos = local.map(name => `<video class="cs-media" src="${name}" controls preload="metadata" playsinline></video>`).join("");
+    if (message.type === "share" && message.share?.title) {
+      return videos + wrapLink(message.share.url, `<div class="cs-bubble">${escapeHtml(message.share.title)}</div>`, "打开原作品");
+    }
+    if (message.type === "video" || message.type === "share" || (content?.includes("video") && !content.includes("text"))) return videos;
+    return renderMessageBodyHtml(message, content) + videos;
+  }
+  if ((content === null && message.type === "video") || (content?.includes("video") && !(message.type === "text" && content.includes("text")))) {
+    const links = videoLinks(message);
+    if (links.length) return '<div class="cs-bubble">' + links.map(url => wrapLink(url, escapeHtml(url), "打开视频")).join("") + "</div>";
+  }
   switch (message.type) {
     case "image":
     case "sticker": {
@@ -396,6 +419,7 @@ html, body {
 
 .cs-media, .cs-sticker { position: relative; overflow: hidden; }
 .cs-media { border-radius: var(--cs-card-radius); }
+video.cs-media { max-width: var(--cs-bubble-max); max-height: 360px; }
 .cs-media > img { display: block; max-width: var(--cs-media-width); max-height: var(--cs-image-max-height); min-width: 60px; }
 .cs-media-empty { display: grid; place-items: center; width: 132px; height: 132px; background: #e3e3e3; color: #b4b4b4; }
 .cs-media-empty.is-sticker { width: 96px; height: 96px; border-radius: 10px; }
@@ -489,7 +513,7 @@ document.addEventListener("error",function(e){
 
 export function studioConversationHtml(
   conversation: StudioConversation,
-  options: { notes?: readonly string[]; now?: Date } = {},
+  options: { notes?: readonly string[]; now?: Date; chatContent?: ChatExportContent; files?: MediaFiles } = {},
 ): string {
   const group = conversation.type === "group";
   const members = new Map(conversation.members.map((member) => [member.id, member]));
@@ -538,7 +562,7 @@ export function studioConversationHtml(
     rows.push(
       `<div class="cs-row${mine ? " is-mine" : ""}${folded ? " is-folded" : ""}">`
       + renderAvatarHtml(sender?.avatar)
-      + `<div class="cs-content">${nameHtml}${renderMessageBodyHtml(message)}${quoteHtml}</div>`
+      + `<div class="cs-content">${nameHtml}${renderMessageBodyHtml(message, options.chatContent, options.files?.get(index))}${quoteHtml}</div>`
       + `</div>`,
     );
   });
@@ -584,6 +608,8 @@ export function conversationHtml(
     status: options.status ?? parsed.status,
   };
   return studioConversationHtml(conversation, {
+    chatContent: data.chatContent,
+    files: options.files,
     notes: options.notes ?? data.warnings,
     now: options.now,
   });

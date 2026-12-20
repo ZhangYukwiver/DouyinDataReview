@@ -63,6 +63,11 @@ export interface ChatMessage {
   callDurationSeconds: number | null;
 }
 
+export function isOwnMessage(message: ChatMessage, selfId: string | null): boolean {
+  if (selfId) return message.senderId?.trim() === selfId;
+  return Boolean(message.senderName && /^(我|本人|自己)$/u.test(message.senderName.trim()));
+}
+
 export function groupSenderName(message: Pick<ChatMessage, "senderName" | "senderNumber" | "senderId">) {
   return message.senderName?.trim() || (message.senderNumber ? `群成员 #${message.senderNumber}` : message.senderId ? "群成员" : "未知成员");
 }

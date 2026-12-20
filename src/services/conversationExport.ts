@@ -1,4 +1,6 @@
 import { conversationHtml, studioConversationHtml, type ConversationHtmlOptions } from "./conversationHtml";
+import { CHAT_EXPORT_TYPES, filterChatExport, videoLinks, type ChatExportContent } from "./chatExportContent";
+import { saveChatFiles, withMediaFiles, type ChatMediaOptions, type MediaFiles } from "./chatMediaExport";
 import { buildDataExport } from "./exportData";
 import type { CollectorSnapshot } from "./localCollector";
 import { groupSenderName, type ChatConversationSummary, type ChatMessage } from "../domain/chatRecords";
@@ -20,7 +22,8 @@ function localStamp(value: string | null): string {
  * Select by immutable conversation ID, never by nickname or visible list size.
  * 群聊消息由调用方从本机按时间和成员筛选，note 写明范围。
  */
-export function buildConversationExport(conversation: ChatConversationSummary, messages: readonly ChatMessage[], note?: string) {
+export function buildConversationExport(conversation: ChatConversationSummary, messages: readonly ChatMessage[], note?: string,
+  content: ChatExportContent = null, selfId: string | null = null, downloadVideos = false) {
   const group = conversation.kind === "group";
   if (!group && conversation.kind !== "friend") throw new Error("仅支持导出好友和群聊的聊天记录。");
   const selected = messages.filter(message => message.conversationId === conversation.id && (group || message.conversationType !== "group"));
@@ -32,22 +35,28 @@ export function buildConversationExport(conversation: ChatConversationSummary, m
     chatMessages: selected,
     updatedAt: null,
   };
-  const data = buildDataExport(snapshot, { chat: true });
-  data.warnings.push(note ?? "仅包含此好友已保存的本地消息，不保证完整历史；媒体保留链接，未下载媒体或执行语音转写。");
+  const data = filterChatExport(buildDataExport(snapshot, { chat: true }), content, selfId, downloadVideos);
+  data.warnings.push(note ?? "仅包含此好友已保存的本地消息，不保证完整历史。语音未转写。");
+  if (content) data.warnings.push("导出内容：" + content.map(type => CHAT_EXPORT_TYPES[type]).join("、"));
   return data;
 }
 
-export function conversationText(data: ReturnType<typeof buildConversationExport>, selfId: string | null): string {
+export function conversationText(data: ReturnType<typeof buildConversationExport>, selfId: string | null, files?: MediaFiles): string {
+  if (data.chatContent?.every(type => type === "image" || type === "video")) {
+    return data.chatMessages.flatMap(message => message.type === "image" ? [message.mediaUrl || "[图片链接未提供]"] : videoLinks(message)).join("\r\n");
+  }
   const group = data.chatConversations[0]?.kind === "group";
   const lines = [data.chatConversations[0]?.name ?? (group ? "群聊" : "好友聊天"), ...data.warnings, ""];
-  for (const message of data.chatMessages) {
+  for (const [index, message] of data.chatMessages.entries()) {
     const own = selfId && message.senderId === selfId;
     const sender = own ? "我" : group ? groupSenderName(message) : message.senderName || "对方";
     lines.push(`[${localStamp(message.sentAt)}] ${sender}`);
     lines.push(message.text || `[${message.type}]`);
     if (message.share?.title) lines.push(message.share.title);
     if (message.share?.url) lines.push(message.share.url);
-    if (message.mediaUrl) lines.push(message.mediaUrl);
+    const local = files?.get(index);
+    if (local) lines.push(...local);
+    else if (message.mediaUrl) lines.push(message.mediaUrl);
     lines.push("");
   }
   return lines.join("\r\n");
@@ -58,30 +67,51 @@ export function conversationExportName(name: string | null, extension: Conversat
   return `抖音聊天_${safe}_${localDay(new Date())}.${extension}`;
 }
 
-export function saveConversationExport(
+function conversationBlob(
   data: ReturnType<typeof buildConversationExport>,
   selfId: string | null,
   format: ConversationExportFormat,
+  files: MediaFiles,
   options?: ConversationHtmlOptions,
-): void {
+) {
   const text = format === "json"
-    ? JSON.stringify(selfId ? { ...data, selfId } : data, null, 2)
+    ? JSON.stringify(withMediaFiles(selfId ? { ...data, selfId } : data, files), null, 2)
     : format === "html"
-      ? conversationHtml(data, selfId, options)
-      : "\uFEFF" + conversationText(data, selfId);
+      ? conversationHtml(data, selfId, { ...options, files })
+      : "\uFEFF" + conversationText(data, selfId, files);
   const mime = format === "json"
     ? "application/json;charset=utf-8"
     : format === "html"
       ? "text/html;charset=utf-8"
       : "text/plain;charset=utf-8";
-  const url = URL.createObjectURL(new Blob([text], { type: mime }));
+  return new Blob([text], { type: mime });
+}
+
+function saveFile(blob: Blob, download: string) {
+  const url = URL.createObjectURL(blob);
   try {
-    const link = Object.assign(document.createElement("a"), { href: url, download: conversationExportName(data.chatConversations[0]?.name ?? null, format,
-      data.chatConversations[0]?.kind === "group" ? "群聊" : "好友聊天") });
+    const link = Object.assign(document.createElement("a"), { href: url, download });
     document.body.append(link);
     link.click();
     link.remove();
   } finally { setTimeout(() => URL.revokeObjectURL(url), 60_000); }
+}
+
+export function saveConversationExport(
+  data: ReturnType<typeof buildConversationExport>, selfId: string | null, format: ConversationExportFormat | "media",
+  options: ConversationHtmlOptions & Partial<ChatMediaOptions> = {},
+) {
+  const row = data.chatConversations[0];
+  const name = conversationExportName(row?.name ?? null, format === "media" ? "txt" : format, row?.kind === "group" ? "群聊" : "好友聊天");
+  return saveChatFiles(data.chatMessages, data.chatContent ?? null, {
+    target: options.target ?? null, downloadVideos: options.downloadVideos ?? false,
+    signal: options.signal ?? new AbortController().signal, onProgress: options.onProgress ?? (() => {}),
+  }, { name, save: saveFile, record: format === "media" ? undefined : files => conversationBlob(data, selfId, format, files, options) });
+}
+
+export function saveChatVideo(message: ChatMessage, target: ChatMediaOptions["target"], signal: AbortSignal) {
+  const name = conversationExportName(message.conversationName, "txt", "视频");
+  return saveChatFiles([message], ["video"], { target, signal, downloadVideos: true, onProgress: () => {} }, { name, save: saveFile });
 }
 
 /** 范围里每个发过言的人和条数，发得多的在前；名字取最近一条消息上的（改过群昵称以新的为准） */

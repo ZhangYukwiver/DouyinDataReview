@@ -408,6 +408,7 @@ export async function signDirectHistoryUrl(unsignedUrl, { userAgent } = {}) {
 }
 
 export const DIRECT_API_PATHS = new Set([
+  "/aweme/v1/web/maya/story/batch_play_info/v1/",
   "/aweme/v1/web/im/message/audio/recognition/", "/aweme/v1/web/im/resource/list/aggregation/",
   "/aweme/v1/web/query/user/",
   "/webcast/feed/", "/webcast/web/feed/follow/",

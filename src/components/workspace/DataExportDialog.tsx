@@ -2,6 +2,9 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import type { ChatConversationSummary, ChatMessage } from "../../domain/chatRecords";
 import { extendLiveHistory, loadGroupMessages, type GroupConnection, type LiveHistory } from "../../services/chatLive";
+import { CHAT_EXPORT_TYPES, selectChatMessages, type ChatExportContent, type ChatExportType } from "../../services/chatExportContent";
+import type { ChatExportProgress } from "../../services/chatMediaExport";
+import type { VoiceTarget } from "../../services/chatVoice";
 import { buildConversationExport, groupSenders, saveConversationExport, type ConversationExportFormat } from "../../services/conversationExport";
 import type { CollectorSnapshot } from "../../services/localCollector";
 import type { DataExportSelection } from "../../services/exportData";
@@ -9,29 +12,92 @@ import { ease, useCountUp } from "./motion";
 import { workspaceColors as color } from "./workspaceTheme";
 
 const RANGES = [{ label: "全部", days: 0 }, { label: "近一年", days: 365 }, { label: "近 30 天", days: 30 }, { label: "近 7 天", days: 7 }] as const;
+const CONTENT_TYPES = [null, ...Object.keys(CHAT_EXPORT_TYPES) as ChatExportType[]];
+
+function progressText(progress: ChatExportProgress) {
+  if (progress.phase === "zip") return "正在打包 ZIP…";
+  return `${progress.phase === "media" ? "正在下载媒体" : "正在转写语音"} ${progress.completed} / ${progress.total}…`;
+}
+
+function mediaAction(content: ChatExportContent, downloadVideos: boolean) {
+  if (!content || content.some(type => type !== "image" && type !== "video")) return null;
+  if (!content.includes("image")) return downloadVideos && content.includes("video") ? "下载视频文件" : null;
+  if (!content.includes("video")) return "导出原图";
+  return downloadVideos ? "导出原图和视频" : "导出原图和链接";
+}
+
+function ChatContentPicker({ value, onChange, count, disabled = false, downloadVideos, onVideoChange }: {
+  value: ChatExportContent;
+  onChange: (value: ChatExportContent) => void;
+  count: number;
+  disabled?: boolean;
+  downloadVideos: boolean;
+  onVideoChange: (download: boolean) => void;
+}) {
+  const toggle = (type: ChatExportType | null) => {
+    if (type === null) onChange(value === null ? [] : null);
+    else if (value?.includes(type)) onChange(value.filter(item => item !== type));
+    else onChange([...(value ?? []), type]);
+  };
+  return <View style={{ gap: 8 }}>
+    <View style={styles.statusRow}>
+      <Text style={[styles.text, { flex: 1 }]}>聊天内容（可多选）</Text>
+      <Text accessibilityLiveRegion="polite" style={styles.detail} testID="chat-export-count">
+        {value?.length === 0 ? "请至少选择一项" : count ? `已选 ${count.toLocaleString("zh-CN")} 条` : "没有匹配的消息"}
+      </Text>
+    </View>
+    <View style={styles.ranges}>
+      {CONTENT_TYPES.map(type => {
+        const checked = type === null ? value === null : value?.includes(type) ?? false;
+        const label = type === null ? "全部消息" : CHAT_EXPORT_TYPES[type];
+        return <Pressable key={type ?? "all"} accessibilityRole="checkbox" accessibilityLabel={label} aria-checked={checked}
+          accessibilityState={{ checked, disabled }} disabled={disabled} onPress={() => toggle(type)} testID={`chat-export-type-${type ?? "all"}`}
+          style={[styles.range, styles.contentType, checked && styles.checked]}>
+          <Text style={[styles.text, checked && styles.checkedText]}>{checked ? "✓ " : ""}{label}</Text>
+        </Pressable>;
+      })}
+    </View>
+    {value === null || value.includes("video") ? <View accessibilityRole="radiogroup" accessibilityLabel="视频导出方式" style={styles.statusRow}>
+      <Text style={styles.text}>视频</Text>
+      {[false, true].map(download => {
+        const checked = download === downloadVideos;
+        return <Pressable key={String(download)} accessibilityRole="radio" aria-checked={checked} accessibilityState={{ checked, disabled }}
+          disabled={disabled} onPress={() => onVideoChange(download)} style={[styles.range, checked && styles.selected]}
+          testID={download ? "chat-video-download" : "chat-video-links"}>
+          <Text style={styles.text}>{download ? "下载视频" : "仅导出链接"}</Text>
+        </Pressable>;
+      })}
+    </View> : null}
+  </View>;
+}
 
 export function DataExportDialog({ snapshot, onClose, onExport, progress = null }: {
   snapshot: CollectorSnapshot;
   onClose: () => void;
-  onExport: (selection: DataExportSelection, since: string | null) => void;
-  progress?: { completed: number; total: number } | null;
+  onExport: (selection: DataExportSelection, since: string | null, content: ChatExportContent, downloadVideos: boolean) => void;
+  progress?: ChatExportProgress | null;
 }) {
   const [selection, setSelection] = useState<DataExportSelection>({ watch_history: true, liked_videos: true, favorite_videos: true, chat: false });
+  const [content, setContent] = useState<ChatExportContent>(null);
+  const [downloadVideos, setDownloadVideos] = useState(false);
   const [days, setDays] = useState(0);
   // 时间范围只筛观看历史和聊天：喜欢、收藏抖音几乎不给时间
   const since = useMemo(() => (days ? new Date(Date.now() - days * 86_400_000).toISOString() : null), [days]);
-  const [watchCount, messageCount] = useMemo(() => {
+  const [watchCount, messages] = useMemo(() => {
     const from = since ? Date.parse(since) : null;
     const inRange = (at: string | null | undefined) => from === null || (at ? Date.parse(at) >= from : false);
-    return [snapshot.records.watch_history.filter(record => inRange(record.occurredAt)).length, snapshot.chatMessages.filter(message => inRange(message.sentAt)).length];
+    return [snapshot.records.watch_history.filter(record => inRange(record.occurredAt)).length,
+      since ? snapshot.chatMessages.filter(message => inRange(message.sentAt)) : snapshot.chatMessages] as const;
   }, [snapshot, since]);
+  const messageCount = useMemo(() => selectChatMessages(messages, selection.chat ? content : null, downloadVideos).length, [messages, selection.chat, content, downloadVideos]);
   const parts = [
     { key: "watch_history", label: "观看历史", count: watchCount, detail: `${watchCount} 条记录` },
     { key: "liked_videos", label: "喜欢的视频", count: snapshot.records.liked_videos.length, detail: `${snapshot.records.liked_videos.length} 条记录${days ? " · 不分时间" : ""}` },
     { key: "favorite_videos", label: "收藏的视频", count: snapshot.records.favorite_videos.length, detail: `${snapshot.records.favorite_videos.length} 条记录${days ? " · 不分时间" : ""}` },
-    { key: "chat", label: "聊天数据", count: messageCount, detail: `${messageCount} 条好友消息 · ${snapshot.chatConversations.length} 个会话（含群聊统计）` },
+    { key: "chat", label: "聊天数据", count: messageCount, detail: selection.chat && content
+      ? `${messageCount} 条好友消息 · 仅含匹配的会话` : `${messages.length} 条好友消息 · ${snapshot.chatConversations.length} 个会话（含群聊统计）` },
   ] as const;
-  const empty = !Object.values(selection).some(Boolean);
+  const empty = !Object.values(selection).some(Boolean) || (selection.chat && content !== null && !messageCount);
   const exporting = progress !== null;
   // 勾选和导出按钮联动：按钮上直接写要导出多少条，勾一项数字滚一次
   const total = useCountUp(parts.reduce((sum, part) => sum + (selection[part.key] ? part.count : 0), 0), 360);
@@ -39,28 +105,112 @@ export function DataExportDialog({ snapshot, onClose, onExport, progress = null 
     <View style={styles.backdrop}>
       <View accessibilityViewIsModal style={styles.dialog} testID="data-export-dialog">
         <Text accessibilityRole="header" style={styles.title}>选择导出数据</Text>
-        <Text style={styles.detail}>只导出勾选的本地数据。聊天中的语音会通过抖音转成文字，需要联网；未能转写的语音会保留原消息并注明原因。文件可重新导入。</Text>
-        <View accessibilityRole="radiogroup" accessibilityLabel="时间范围" style={styles.ranges}>
-          {RANGES.map(range => <Pressable key={range.days} accessibilityRole="radio" accessibilityState={{ checked: days === range.days, disabled: exporting }} aria-checked={days === range.days}
-            disabled={exporting} onPress={() => setDays(range.days)} style={[styles.range, days === range.days && styles.selected, ease("background-color,border-color", 160)]} testID={`data-export-range-${range.days}`}>
-            <Text style={[styles.text, days === range.days && { fontWeight: "600" }]}>{range.label}</Text>
+        <ScrollView contentContainerStyle={{ gap: 10 }}>
+          <Text style={styles.detail}>只导出勾选的本地数据，JSON 文件可重新导入。</Text>
+          <View accessibilityRole="radiogroup" accessibilityLabel="时间范围" style={styles.ranges}>
+            {RANGES.map(range => <Pressable key={range.days} accessibilityRole="radio" accessibilityState={{ checked: days === range.days, disabled: exporting }} aria-checked={days === range.days}
+              disabled={exporting} onPress={() => setDays(range.days)} style={[styles.range, days === range.days && styles.selected, ease("background-color,border-color", 160)]} testID={`data-export-range-${range.days}`}>
+              <Text style={[styles.text, days === range.days && { fontWeight: "600" }]}>{range.label}</Text>
+            </Pressable>)}
+          </View>
+          {days ? <Text style={styles.detail}>时间范围只筛观看历史和聊天。喜欢和收藏会全部导出。</Text> : null}
+          {parts.map(({ key, label, detail }) => <Pressable key={key} accessibilityRole="checkbox" accessibilityLabel={label}
+            accessibilityState={{ checked: selection[key], disabled: exporting }} aria-checked={selection[key]} disabled={exporting}
+            onPress={() => setSelection(current => ({ ...current, [key]: !current[key] }))}
+            style={[styles.option, selection[key] && styles.selected, ease("background-color,border-color", 160)]} testID={`data-export-${key}`}>
+            <Text style={styles.text}>{selection[key] ? "✓ " : "○ "}{label}</Text><Text style={[styles.detail, { flexShrink: 1 }]}>{detail}</Text>
           </Pressable>)}
-        </View>
-        {days ? <Text style={styles.detail}>时间范围只筛观看历史和聊天；抖音不给喜欢、收藏的时间，这两类照样全部导出。</Text> : null}
-        {parts.map(({ key, label, detail }) => <Pressable key={key} accessibilityRole="checkbox" accessibilityLabel={label}
-          accessibilityState={{ checked: selection[key], disabled: exporting }} aria-checked={selection[key]} disabled={exporting}
-          onPress={() => setSelection(current => ({ ...current, [key]: !current[key] }))}
-          style={[styles.option, selection[key] && styles.selected, ease("background-color,border-color", 160)]} testID={`data-export-${key}`}>
-          <Text style={styles.text}>{selection[key] ? "✓ " : "○ "}{label}</Text><Text style={styles.detail}>{detail}</Text>
-        </Pressable>)}
-        {selection.chat ? <Text style={styles.detail}>聊天文件包含消息正文和会话信息，请确认保存位置。</Text> : null}
-        {empty ? <Text style={styles.detail}>请至少选择一部分数据。</Text> : null}
-        {progress ? <Text accessibilityLiveRegion="polite" style={styles.detail}>正在转写语音 {progress.completed} / {progress.total}…</Text> : null}
+          {selection.chat ? <>
+            <ChatContentPicker value={content} onChange={setContent} count={messageCount} disabled={exporting}
+              downloadVideos={downloadVideos} onVideoChange={setDownloadVideos} />
+            <Text style={styles.detail}>图片按原图保存，媒体文件与 JSON 打包为 ZIP。{content === null || content.includes("voice") ? "语音通过抖音联网转写，失败时保留原消息和原因。" : ""}</Text>
+          </> : null}
+          {!selection.chat && empty ? <Text style={styles.detail}>请至少选择一部分数据。</Text> : null}
+        </ScrollView>
+        {progress ? <Text accessibilityLiveRegion="polite" style={styles.detail}>{progressText(progress)}</Text> : null}
         <View style={styles.actions}>
           <Pressable accessibilityRole="button" onPress={onClose} style={styles.button} testID="data-export-cancel"><Text style={styles.text}>取消</Text></Pressable>
           <Pressable accessibilityRole="button" accessibilityLabel="导出所选数据" accessibilityState={{ disabled: empty || exporting }} disabled={empty || exporting}
-            onPress={() => onExport(selection, since)} style={[styles.button, styles.selected, (empty || exporting) && { opacity: 0.4 }]} testID="data-export-confirm"><Text style={styles.text}>{exporting ? "正在导出…" : empty ? "导出所选数据" : `导出 ${total.toLocaleString("zh-CN")} 条`}</Text></Pressable>
+            onPress={() => onExport(selection, since, selection.chat ? content : null, downloadVideos)} style={[styles.button, styles.selected, (empty || exporting) && { opacity: 0.4 }]} testID="data-export-confirm"><Text style={styles.text}>{exporting ? "正在导出…" : empty ? "导出所选数据" : `导出 ${total.toLocaleString("zh-CN")} 条`}</Text></Pressable>
         </View>
+      </View>
+    </View>
+  </Modal>;
+}
+
+interface ConversationExportProps {
+  target: VoiceTarget | null;
+  conversation: ChatConversationSummary;
+  messages: ChatMessage[];
+  selfId: string | null;
+  onClose: () => void;
+  sparkDays?: number;
+}
+
+function ConversationExportOptions({ conversation, messages, selfId, onClose, sparkDays, note, reading, target, onBusy }: ConversationExportProps & {
+  note?: string; reading?: boolean; onBusy?: (busy: boolean) => void;
+}) {
+  const [content, setContent] = useState<ChatExportContent>(null);
+  const [downloadVideos, setDownloadVideos] = useState(false);
+  const [progress, setProgress] = useState<ChatExportProgress | null>(null);
+  const controller = useRef<AbortController | null>(null);
+  useEffect(() => () => controller.current?.abort(), []);
+  const [result, setResult] = useState<string | null>(null);
+  useEffect(() => setResult(null), [messages, content, downloadVideos]);
+  const count = useMemo(() => selectChatMessages(messages, content, downloadVideos).length, [messages, content, downloadVideos]);
+  const blocked = Boolean(reading || progress) || !count;
+  const mediaOnly = mediaAction(content, downloadVideos);
+  const exportAs = async (format: ConversationExportFormat | "media") => {
+    if (controller.current) return;
+    const stop = new AbortController();
+    controller.current = stop;
+    setResult(null);
+    onBusy?.(true);
+    try {
+      const summary = conversation.kind === "group" && content === null
+        ? { ...conversation, ownMessageCount: messages.filter(message => selfId && message.senderId === selfId).length }
+        : conversation;
+      const data = buildConversationExport(summary, messages, note, content, selfId, downloadVideos);
+      const { saved, failed, parts } = await saveConversationExport(data, selfId, format, {
+        sparkDays, downloadVideos, target, signal: stop.signal, onProgress: setProgress,
+      });
+      setResult((format === "media" ? `已保存 ${saved} 个媒体文件` : `已导出 ${data.chatMessages.length.toLocaleString("zh-CN")} 条`)
+        + (failed ? `，${failed} 项失败，详见包内清单` : "") + (parts ? `。请将 ${parts} 个 ZIP 解压到同一目录。` : ""));
+    } catch (reason) {
+      if (!stop.signal.aborted) setResult(reason instanceof Error ? reason.message : "导出失败，请重试。");
+    } finally {
+      controller.current = null;
+      if (!stop.signal.aborted) { setProgress(null); onBusy?.(false); }
+    }
+  };
+  return <>
+    <ChatContentPicker value={content} onChange={setContent} count={count} disabled={Boolean(progress)}
+      downloadVideos={downloadVideos} onVideoChange={setDownloadVideos} />
+    <Text accessibilityLiveRegion="polite" style={styles.detail}>{progress ? progressText(progress) : mediaOnly
+      ? "单个文件直接保存，多个文件打包为 ZIP。"
+      : content?.length === 1 && content.includes("video") ? "文本格式每行一个链接。没有链接的直发视频请选择「下载视频」。"
+      : "图片保存原图，媒体文件与聊天记录打包为 ZIP。语音不转写。"}</Text>
+    {result ? <Text accessibilityRole="alert" style={styles.detail}>{result}</Text> : null}
+    <View style={styles.actions}>
+      <Pressable accessibilityRole="button" onPress={() => { controller.current?.abort(); onClose(); }} style={styles.button} testID={`${conversation.kind}-export-cancel`}><Text style={styles.text}>{progress ? "取消导出" : "关闭"}</Text></Pressable>
+      {mediaOnly ? <Pressable accessibilityRole="button" disabled={blocked} onPress={() => void exportAs("media")}
+        style={[styles.button, styles.checked, blocked && { opacity: 0.4 }]} testID={`${conversation.kind}-export-media`}>
+        <Text style={styles.checkedText}>{mediaOnly}</Text>
+      </Pressable> : (["html", "txt", "json"] as const).map(format => <Pressable key={format} accessibilityRole="button" accessibilityState={{ disabled: blocked }} disabled={blocked}
+        onPress={() => void exportAs(format)} style={[styles.button, format === "html" && styles.selected, blocked && { opacity: 0.4 }]} testID={`${conversation.kind}-export-${format}`}>
+        <Text style={styles.text}>{format === "html" ? "导出 HTML" : format === "txt" ? "导出文本" : "导出 JSON"}</Text>
+      </Pressable>)}
+    </View>
+  </>;
+}
+
+export function FriendExportDialog(props: ConversationExportProps) {
+  return <Modal transparent visible animationType="fade" onRequestClose={props.onClose}>
+    <View style={styles.backdrop}>
+      <View accessibilityViewIsModal style={styles.dialog} testID="friend-export-dialog">
+        <Text accessibilityRole="header" style={styles.title}>导出好友聊天记录</Text>
+        <Text numberOfLines={1} style={styles.detail}>{props.conversation.name} · 本地共 {props.messages.length.toLocaleString("zh-CN")} 条</Text>
+        <ConversationExportOptions {...props} />
       </View>
     </View>
   </Modal>;
@@ -82,8 +232,8 @@ export function GroupExportDialog({ connection, conversation, selfId, onClose }:
   const sinceMs = useMemo(() => (days ? Date.now() - days * 86_400_000 : 0), [days, refresh]);
   const [history, setHistory] = useState<LiveHistory | null>(null);
   const [reading, setReading] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [done, setDone] = useState<string | null>(null);
   // 记没勾的人：后面翻出来的新成员默认就在里面
   const [excluded, setExcluded] = useState<ReadonlySet<string>>(new Set());
   const historyRef = useRef<LiveHistory | null>(null);
@@ -103,67 +253,53 @@ export function GroupExportDialog({ connection, conversation, selfId, onClose }:
 
   const inRange = useMemo(() => (history?.messages ?? []).filter((message) => !sinceMs || sentMs(message) >= sinceMs), [history, sinceMs]);
   const senders = useMemo(() => groupSenders(inRange, selfId), [inRange, selfId]);
-  const chosen = inRange.filter((message) => !excluded.has(message.senderId ?? ""));
+  const chosen = useMemo(() => inRange.filter((message) => !excluded.has(message.senderId ?? "")), [inRange, excluded]);
   const pickedPeople = senders.filter((sender) => !excluded.has(sender.id)).length;
   const earliest = inRange.find(message => sentMs(message) > 0);
   const partial = !history?.historyComplete && (days === 0 || !history?.messages.some(message => sentMs(message) > 0 && sentMs(message) < sinceMs));
   const status = error ?? (reading ? "正在读取本地记录…" : `本地 ${inRange.length.toLocaleString("zh-CN")} 条${earliest ? `，最早到 ${day(sentMs(earliest))}` : ""}。${partial ? "历史可能尚未采集完整。" : ""}`);
   const rangeLabel = GROUP_RANGES.find((range) => range.days === days)?.label ?? "全部";
-  const exportAs = (format: ConversationExportFormat) => {
-    try {
-      const note = `群消息来自本地记录。范围：${rangeLabel}${sinceMs ? `（${day(sinceMs)} 起）` : ""}；成员：${pickedPeople === senders.length ? "全部" : pickedPeople > 10 ? `${pickedPeople} 人` : senders.filter((sender) => !excluded.has(sender.id)).map((sender) => sender.name).join("、")}。`
-        + `${partial ? "历史可能尚未采集完整。" : ""}媒体保留链接，语音未转写。`;
-      const own = chosen.filter((message) => selfId && message.senderId === selfId).length;
-      saveConversationExport(buildConversationExport({ ...conversation, kind: "group", ownMessageCount: own }, chosen, note), selfId, format);
-      setDone(`已导出 ${chosen.length.toLocaleString("zh-CN")} 条`);
-    } catch (reason) { setError(reason instanceof Error ? reason.message : "导出失败，请重试。"); }
-  };
+  const note = `群消息来自本地记录。范围：${rangeLabel}${sinceMs ? `（${day(sinceMs)} 起）` : ""}；成员：${pickedPeople === senders.length ? "全部" : pickedPeople > 10 ? `${pickedPeople} 人` : senders.filter((sender) => !excluded.has(sender.id)).map((sender) => sender.name).join("、")}。`
+    + `${partial ? "历史可能尚未采集完整。" : ""}语音未转写。`;
   const toggle = (id: string) => setExcluded((current) => {
     const next = new Set(current);
     if (!next.delete(id)) next.add(id);
     return next;
   });
-  const blocked = reading || chosen.length === 0;
   return <Modal transparent visible animationType="fade" onRequestClose={onClose}>
     <View style={styles.backdrop}>
       <View accessibilityViewIsModal style={styles.dialog} testID="group-export-dialog">
         <Text accessibilityRole="header" style={styles.title}>导出群聊记录</Text>
-        <Text style={styles.detail}>仅导出这台电脑已保存的群消息。文件包含正文和成员昵称，请确认保存位置。</Text>
         <View accessibilityRole="radiogroup" accessibilityLabel="时间范围" style={styles.ranges}>
           {GROUP_RANGES.map((range) => <Pressable key={range.days} accessibilityRole="radio" accessibilityState={{ checked: days === range.days }} aria-checked={days === range.days}
-            onPress={() => { setDone(null); setDays(range.days); }} style={[styles.range, days === range.days && styles.selected, ease("background-color,border-color", 160)]} testID={`group-export-range-${range.days}`}>
+            disabled={exporting} onPress={() => setDays(range.days)} style={[styles.range, days === range.days && styles.selected, ease("background-color,border-color", 160)]} testID={`group-export-range-${range.days}`}>
             <Text style={[styles.text, days === range.days && { fontWeight: "600" }]}>{range.label}</Text>
           </Pressable>)}
         </View>
         <View style={styles.statusRow}>
           <Text accessibilityLiveRegion="polite" style={[styles.detail, { flex: 1 }]} testID="group-export-status">{status}</Text>
           {reading ? <Pressable accessibilityRole="button" onPress={stopReading} style={styles.range} testID="group-export-stop"><Text style={styles.text}>停止</Text></Pressable>
-            : <Pressable accessibilityRole="button" onPress={() => { historyRef.current = null; setHistory(null); setDone(null); setRefresh(n => n + 1); }} style={styles.range}><Text style={styles.text}>刷新本地记录</Text></Pressable>}
+            : <Pressable accessibilityRole="button" disabled={exporting} onPress={() => { historyRef.current = null; setHistory(null); setRefresh(n => n + 1); }} style={styles.range}><Text style={styles.text}>刷新本地记录</Text></Pressable>}
         </View>
         <View style={styles.statusRow}>
           <Text style={[styles.text, { flex: 1 }]}>成员 {pickedPeople} / {senders.length}</Text>
-          <Pressable accessibilityRole="button" onPress={() => setExcluded(new Set())} style={styles.range} testID="group-export-all"><Text style={styles.text}>全选</Text></Pressable>
-          {selfId && senders.some((sender) => sender.id === selfId) ? <Pressable accessibilityRole="button" onPress={() => setExcluded(new Set(senders.filter((sender) => sender.id !== selfId).map((sender) => sender.id)))} style={styles.range} testID="group-export-self"><Text style={styles.text}>只选我</Text></Pressable> : null}
+          <Pressable accessibilityRole="button" disabled={exporting} onPress={() => setExcluded(new Set())} style={styles.range} testID="group-export-all"><Text style={styles.text}>全选</Text></Pressable>
+          {selfId && senders.some((sender) => sender.id === selfId) ? <Pressable accessibilityRole="button" disabled={exporting} onPress={() => setExcluded(new Set(senders.filter((sender) => sender.id !== selfId).map((sender) => sender.id)))} style={styles.range} testID="group-export-self"><Text style={styles.text}>只选我</Text></Pressable> : null}
         </View>
         <ScrollView style={styles.members} contentContainerStyle={{ gap: 6 }}>
           {senders.map((sender) => {
             const checked = !excluded.has(sender.id);
             return <Pressable key={sender.id} accessibilityRole="checkbox" accessibilityLabel={sender.name} accessibilityState={{ checked }} aria-checked={checked}
-              onPress={() => toggle(sender.id)} style={[styles.member, checked && styles.selected, ease("background-color,border-color", 160)]} testID={`group-export-member-${sender.id}`}>
+              disabled={exporting} onPress={() => toggle(sender.id)} style={[styles.member, checked && styles.selected, ease("background-color,border-color", 160)]} testID={`group-export-member-${sender.id}`}>
               <Text numberOfLines={1} style={[styles.text, { flex: 1 }]}>{checked ? "✓ " : "○ "}{sender.name}</Text>
               <Text style={styles.detail}>{sender.count.toLocaleString("zh-CN")} 条</Text>
             </Pressable>;
           })}
           {!senders.length && !reading ? <Text style={styles.detail}>这个范围里没有消息。</Text> : null}
         </ScrollView>
-        {done ? <Text accessibilityRole="alert" style={styles.detail}>{done}</Text> : null}
-        <View style={styles.actions}>
-          <Pressable accessibilityRole="button" onPress={onClose} style={styles.button} testID="group-export-cancel"><Text style={styles.text}>关闭</Text></Pressable>
-          {(["html", "txt", "json"] as const).map((format) => <Pressable key={format} accessibilityRole="button" accessibilityState={{ disabled: blocked }} disabled={blocked}
-            onPress={() => exportAs(format)} style={[styles.button, format === "html" && styles.selected, blocked && { opacity: 0.4 }]} testID={`group-export-${format}`}>
-            <Text style={styles.text}>{format === "html" ? `导出 HTML ${chosen.length.toLocaleString("zh-CN")} 条` : format === "txt" ? "导出文本" : "导出 JSON"}</Text>
-          </Pressable>)}
-        </View>
+        <ConversationExportOptions conversation={conversation} messages={chosen}
+          selfId={selfId} onClose={onClose} note={note} reading={reading} onBusy={setExporting}
+          target={{ connection, accountId: connection.accountId }} />
       </View>
     </View>
   </Modal>;
@@ -174,13 +310,16 @@ const styles = StyleSheet.create({
   members: { maxHeight: 240 },
   member: { flexDirection: "row", alignItems: "center", gap: 8, borderWidth: 1, borderColor: color.border, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 6 },
   backdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.5)", justifyContent: "center", alignItems: "center", padding: 20 },
-  dialog: { width: "100%", maxWidth: 460, padding: 24, gap: 12, borderRadius: 12, backgroundColor: color.surface },
+  dialog: { width: "100%", maxWidth: 480, maxHeight: "100%", padding: 24, gap: 12, borderRadius: 12, backgroundColor: color.surface },
   title: { color: color.text, fontSize: 18, fontWeight: "600" },
   text: { color: color.text, fontSize: 14 },
   detail: { color: color.textSecondary, fontSize: 12, lineHeight: 19 },
-  option: { borderWidth: 1, borderColor: color.border, padding: 12, gap: 5, borderRadius: 6 },
+  option: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", borderWidth: 1, borderColor: color.border, padding: 10, gap: 8, borderRadius: 6 },
   ranges: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   range: { borderWidth: 1, borderColor: color.border, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 6 },
+  contentType: { flexBasis: "23%", flexGrow: 1, minWidth: 88, paddingHorizontal: 6, alignItems: "center" },
+  checked: { borderColor: color.button, backgroundColor: color.button },
+  checkedText: { color: color.buttonText, fontWeight: "600" },
   selected: { borderColor: color.accent, backgroundColor: color.surfaceMuted },
   actions: { flexDirection: "row", flexWrap: "wrap", justifyContent: "flex-end", gap: 10, marginTop: 4 },
   button: { borderWidth: 1, borderColor: color.border, paddingHorizontal: 14, paddingVertical: 10, borderRadius: 6 },

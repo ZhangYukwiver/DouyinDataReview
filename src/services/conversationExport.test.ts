@@ -7,6 +7,56 @@ const message = (id: number, conversationId = friend.id): ChatMessage => ({ id: 
   senderId: id % 2 ? "self" : "peer", senderName: null, sentAt: "2026-11-09T10:00:00Z", type: "text", text: `测试 ${id}`, mediaUrl: null, share: null, callDurationSeconds: null });
 
 describe("single conversation export", () => {
+  it("exports images and video URLs separately or together, in message order and within one conversation", () => {
+    const image = "https://p3.douyinpic.com/pic.jpg", clip = "https://www.douyin.com/video/123";
+    const cover = "https://p3.douyinpic.com/cover.jpg";
+    const card = { title: "分享标题", author: "作者", coverUrl: cover, url: clip };
+    const messages: ChatMessage[] = [
+      { ...message(1), type: "share", share: card, mediaUrl: cover },
+      { ...message(2), type: "image", text: "[图片]", mediaUrl: image },
+      { ...message(3), type: "share", share: { ...card, kind: "photo" } },
+      { ...message(4), type: "share", share: { ...card, kind: "profile" } },
+      { ...message(5), type: "share", share: card, text: "[分享图文]周末" },
+      { ...message(6), type: "video", mediaUrl: cover, posterUrl: cover },
+      { ...message(7), type: "sticker", mediaUrl: image },
+      { ...message(8, "friend-b"), type: "image", mediaUrl: image },
+      { ...message(9), type: "share", share: { ...card, url: null } },
+      message(10),
+      { ...message(11), type: "image", mediaUrl: null, text: "[仅看一次图片]" },
+    ];
+    expect(conversationText(buildConversationExport(friend, messages, undefined, ["image"]), null)).toBe(image);
+    expect(buildConversationExport(friend, messages, undefined, ["photo"]).chatMessages.map(m => m.id)).toEqual(["3", "5"]);
+    const videos = buildConversationExport(friend, messages, undefined, ["video"], "self");
+    expect(conversationText(videos, "self")).toBe(clip);
+    expect(JSON.stringify(videos)).not.toMatch(/cover\.jpg|分享标题|测试 1/u);
+    const both = buildConversationExport(friend, messages, undefined, ["image", "video"], "self");
+    expect(both.chatConversations[0]).toMatchObject({ messageCount: 2, ownMessageCount: 1 });
+    expect(both.chatMessages.map(m => m.id)).toEqual(["1", "2"]);
+    expect(conversationText(both, "self")).toBe(clip + "\r\n" + image);
+    const html = conversationHtml(both, "self");
+    expect(html).toContain('href="' + clip + '"');
+    expect(html).toContain('src="' + image + '"');
+    expect(html).not.toContain(cover);
+    expect(buildConversationExport(friend, messages).chatMessages[0]).toMatchObject({ share: card, mediaUrl: cover });
+    expect(() => buildConversationExport(friend, messages, undefined, [])).toThrow("没有符合");
+    expect(() => buildConversationExport(friend, messages, undefined, ["voice"])).toThrow("没有符合");
+  });
+  it("keeps direct video, comment source and pasted links without unrelated text or duplicate messages", () => {
+    const file = "https://v1.douyinvod.com/clip.mp4", url = "https://www.douyin.com/video/321";
+    const group = { ...friend, kind: "group" as const };
+    const messages: ChatMessage[] = [
+      { ...message(1), type: "video", mediaUrl: file, posterUrl: "https://p3.douyinpic.com/cover.jpg" },
+      { ...message(2), type: "comment", share: { url, author: null, title: "标题", coverUrl: null },
+        comment: { id: "c", author: "作者", text: "评论", mediaType: null, mediaUrl: null, sourceType: "video" } },
+      { ...message(3), text: "附言 https://v.douyin.com/Ab-C/ 和 " + url + "。" },
+      { ...message(4), text: "https://www.douyin.com/note/123 https://fakedouyin.com/video/987" },
+    ];
+    const data = buildConversationExport(group, messages, "近 7 天", ["video"], "self");
+    expect(conversationText(data, "self")).toBe([file, url, "https://v.douyin.com/Ab-C/", url].join("\r\n"));
+    expect(JSON.stringify(data)).not.toMatch(/附言|评论|封面|标题|cover\.jpg/u);
+    expect(conversationHtml(data, "self").match(/aria-label="打开视频"/gu)).toHaveLength(4);
+    expect(buildConversationExport(group, messages, "近 7 天", ["video", "text"]).chatMessages).toHaveLength(4);
+  });
   it("exports all 500 local messages, excludes a same-named friend and strips voice secrets", () => {
     const messages = Array.from({ length: 500 }, (_, id) => message(id));
     const sensitive = { ...message(501), voiceResource: { secret: "must-not-export" } };

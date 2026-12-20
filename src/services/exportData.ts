@@ -1,5 +1,6 @@
 import { buildDataExport, transcribeExportVoices } from "../../collector/dataExport.mjs";
 import type { PersonalRecordType } from "../domain/personalRecords";
+import { filterChatExport, type ChatExportContent } from "./chatExportContent";
 import type { ChatSendConnection } from "./chatSend";
 import { collectorFetch, LocalCollectorError, type CollectorSnapshot } from "./localCollector";
 import type { RecordFolders } from "./recordFolders";
@@ -9,13 +10,15 @@ export type DataExportSelection = Record<PersonalRecordType | "chat", boolean>;
 
 export async function buildDataExportWithVoice(snapshot: CollectorSnapshot, selection: DataExportSelection, options: {
   connection: ChatSendConnection | null; accountId: string | null; signal: AbortSignal;
+  chatContent?: ChatExportContent; selfId?: string | null; downloadVideos?: boolean;
   onProgress?: (progress: { completed: number; total: number }) => void;
   /** 只导这个时间之后的观看历史和聊天 */
   since?: string | null;
   /** 记录带上所在文件夹 */
   folders?: RecordFolders | null;
 }) {
-  const data = buildDataExport(snapshot, selection, { since: options.since, folders: options.folders });
+  const data = filterChatExport(buildDataExport(snapshot, selection, { since: options.since, folders: options.folders }),
+    selection.chat ? options.chatContent ?? null : null, options.selfId ?? null, options.downloadVideos);
   return transcribeExportVoices(data, async messageIds => {
     if (!options.connection || !options.accountId)
       throw new LocalCollectorError("voice_resource_missing", "请连接原账号后重新导出语音文字。");

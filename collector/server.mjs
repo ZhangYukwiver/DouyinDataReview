@@ -1981,18 +1981,31 @@ export async function startCollectorServer({
       sendJson(response, started ? 202 : 200, { started, status: collector.getStatus() });
     } else if (request.method === "POST" && url.pathname === "/v1/chat/send") {
       sendJson(response, 403, { error: "chat_send_disabled", message: "私信发送功能已关闭。" });
-    } else if (request.method === "POST" && ["/v1/chat/voice/transcribe", "/v1/chat/voice/audio", "/v1/chat/image"].includes(url.pathname)) {
+    } else if (request.method === "POST" && ["/v1/chat/voice/transcribe", "/v1/chat/voice/audio", "/v1/chat/image", "/v1/chat/image/original", "/v1/chat/video"].includes(url.pathname)) {
       if (rejectStaleAccount(response, url)) return;
       const audio = url.pathname.endsWith("/audio");
-      const image = url.pathname.endsWith("/image");
+      const originalOnly = url.pathname.endsWith("/original");
+      const image = originalOnly || url.pathname.endsWith("/image");
+      const video = url.pathname.endsWith("/video");
       const controller = new AbortController();
       const abort = () => controller.abort();
       response.once("close", abort);
-      const timeout = setTimeout(abort, 35_000);
+      const timeout = setTimeout(abort, video ? 180_000 : 35_000);
       try {
         const body = await readJsonBody(request, 2_048);
+        if (rejectWhileSwitching(response) || rejectStaleAccount(response, url)) return;
+        if (video) {
+          const file = await collector.chatVideo(body, { signal: controller.signal });
+          controller.signal.throwIfAborted();
+          if (rejectStaleAccount(response, url)) return;
+          response.setHeader("Cache-Control", "no-store");
+          if (file.url) return await proxyMediaStream(request, response, file);
+          response.writeHead(200, { "Content-Type": "video/mp4", "Content-Length": file.data.length });
+          response.end(file.data);
+          return;
+        }
         if (image) {
-          const { data, type } = await collector.chatImage(body, { signal: controller.signal });
+          const { data, type } = await collector.chatImage(body, { signal: controller.signal, originalOnly });
           controller.signal.throwIfAborted();
           response.writeHead(200, { "Content-Type": type, "Content-Length": data.length, "Cache-Control": "no-store" });
           response.end(data);

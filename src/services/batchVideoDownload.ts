@@ -1,7 +1,7 @@
 import { Zip, ZipPassThrough } from "fflate";
 import type { PersonalVideoRecord } from "../domain/personalRecords";
 import type { ExploreConnection } from "./explorer";
-import { fetchCollectorVideoFiles, getCollectorVideoDownload, LocalCollectorError, startCollectorVideoDownload, type DownloadMode, type DownloadQuality, type VideoDownloadFile, type VideoDownloadJob, type VideoEvidenceEntry } from "./localCollector";
+import { cancelCollectorVideoDownload, fetchCollectorVideoFiles, getCollectorVideoDownload, LocalCollectorError, startCollectorVideoDownload, type DownloadMode, type DownloadQuality, type VideoDownloadFile, type VideoDownloadJob, type VideoEvidenceEntry } from "./localCollector";
 import { downloadErrorText } from "./downloadProgress";
 
 export const MAX_BATCH_VIDEOS = 50;
@@ -73,16 +73,21 @@ function wait(signal: AbortSignal): Promise<void> {
   });
 }
 
-export async function loadBatchVideoFiles(connection: ExploreConnection, record: PersonalVideoRecord, remainingBytes: number, signal: AbortSignal, keepExplore = false, mode: DownloadMode = "combined", quality: DownloadQuality = "auto", onProgress?: (job: VideoDownloadJob) => void): Promise<DownloadedWork> {
+export async function loadBatchVideoFiles(connection: ExploreConnection & { accountId?: string | null }, record: Pick<PersonalVideoRecord, "url">, remainingBytes: number, signal: AbortSignal, keepExplore = false, mode: DownloadMode = "combined", quality: DownloadQuality = "auto", onProgress?: (job: VideoDownloadJob) => void): Promise<DownloadedWork> {
   signal.throwIfAborted();
   if (remainingBytes <= 0) throw new LocalCollectorError("batch_size_limit", BATCH_FULL);
   const deadline = Date.now() + 15 * 60 * 1000;
-  let job = await startCollectorVideoDownload(connection.baseUrl, connection.token, record.url!, signal, false, keepExplore, mode, quality);
-  while (job.status === "queued" || job.status === "running") {
-    if (Date.now() >= deadline) throw new LocalCollectorError("timeout", "视频下载超时，请稍后重试。");
-    await wait(signal);
-    job = await getCollectorVideoDownload(connection.baseUrl, connection.token, job.id, signal);
-    onProgress?.(job);
+  let job = await startCollectorVideoDownload(connection.baseUrl, connection.token, record.url!, signal, false, keepExplore, mode, quality, connection.accountId);
+  try {
+    while (job.status === "queued" || job.status === "running") {
+      if (Date.now() >= deadline) throw new LocalCollectorError("timeout", "视频下载超时，请稍后重试。");
+      await wait(signal);
+      job = await getCollectorVideoDownload(connection.baseUrl, connection.token, job.id, signal);
+      onProgress?.(job);
+    }
+  } catch (error) {
+    if (connection.accountId && signal.aborted) void cancelCollectorVideoDownload(connection.baseUrl, connection.token, job.id).catch(() => {});
+    throw error;
   }
   signal.throwIfAborted();
   if (job.status !== "complete") throw new LocalCollectorError(job.errorCode ?? "download_failed", job.error ?? "视频下载失败，请稍后重试。");
@@ -143,7 +148,7 @@ export async function createVideoBatchZip(items: BatchItem[]): Promise<Blob> {
   return zipVideoFiles(entries);
 }
 
-export async function zipVideoFiles(files: VideoDownloadFile[]): Promise<Blob> {
+export async function zipVideoFiles(files: VideoDownloadFile[], signal?: AbortSignal): Promise<Blob> {
   const parts: BlobPart[] = [];
   let zipError: Error | null = null;
   const zip = new Zip((error, chunk) => {
@@ -157,6 +162,7 @@ export async function zipVideoFiles(files: VideoDownloadFile[]): Promise<Blob> {
     const reader = file.blob.stream().getReader();
     try {
       while (true) {
+        signal?.throwIfAborted();
         const { done, value } = await reader.read();
         if (done) break;
         entry.push(value, false);

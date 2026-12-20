@@ -147,6 +147,7 @@
     ],
     "asar": true,
     "asarUnpack": [
+      "collector/chatVideoWorker.mjs",
       "collector/directSignerRunner.cjs",
       "collector/mcpStdio.mjs",
       "collector/openBrowserDebugging.ps1",

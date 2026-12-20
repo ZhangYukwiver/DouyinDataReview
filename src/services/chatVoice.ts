@@ -24,6 +24,13 @@ async function post(target: VoiceTarget, path: string, message: ChatMessage, sig
     ?? (response.status === 404 ? "当前采集器还不支持，请重启应用。" : "消息资源暂时取不到，请稍后再试。"));
 }
 
+/** 文件导出走原图专用接口。预览接口允许回退到大图。 */
+export async function loadChatMediaFile(target: VoiceTarget, message: ChatMessage, signal: AbortSignal): Promise<Blob> {
+  const image = message.type === "image";
+  const response = await post(target, image ? "/v1/chat/image/original" : "/v1/chat/video", message, signal, image);
+  return response.blob();
+}
+
 // 桌面图片策略允许 data:，不允许本地采集器地址。解码后的图片仅由当前消息组件持有。
 export async function loadChatImage(target: VoiceTarget, message: ChatMessage, original: boolean, signal: AbortSignal): Promise<string> {
   const response = await post(target, "/v1/chat/image", message, signal, original);

@@ -130,6 +130,8 @@ import { downloadErrorText, isDownloadCancelled } from "./src/services/downloadP
 import { DownloadTray } from "./src/components/workspace/DownloadTray";
 import { countAchievement, noteAchievementWorks, syncDataAchievements, unlockAchievement } from "./src/components/workspace/achievements";
 import { buildDataExportWithVoice, type DataExportSelection } from "./src/services/exportData";
+import type { ChatExportContent } from "./src/services/chatExportContent";
+import { saveChatFiles, withMediaFiles, type ChatExportProgress } from "./src/services/chatMediaExport";
 import { readRecordFolders, type RecordFolders } from "./src/services/recordFolders";
 import { CreatorWorkspace } from "./src/components/workspace/CreatorWorkspace";
 import { KnowledgeWorkspace } from "./src/components/workspace/KnowledgeWorkspace";
@@ -320,7 +322,7 @@ function AppContent() {
   };
   const [collectorSnapshot, setCollectorSnapshot] = useState<CollectorSnapshot | null>(null);
   const [exportSnapshot, setExportSnapshot] = useState<CollectorSnapshot | null>(null);
-  const [exportProgress, setExportProgress] = useState<{ completed: number; total: number } | null>(null);
+  const [exportProgress, setExportProgress] = useState<ChatExportProgress | null>(null);
   // 导出成功的轻提示：不用 alert，桌面版这时正弹着系统保存框，两个模态会叠在一起
   const [exportToast, setExportToast] = useState<string | null>(null);
   useEffect(() => { if (!exportToast) return; const timer = setTimeout(() => setExportToast(null), 3_500); return () => clearTimeout(timer); }, [exportToast]);
@@ -1737,24 +1739,34 @@ function AppContent() {
     setExportSnapshot(null);
   }
 
-  async function exportSelectedData(selection: DataExportSelection, since: string | null = null) {
+  async function exportSelectedData(selection: DataExportSelection, since: string | null, chatContent: ChatExportContent, downloadVideos: boolean) {
     if (!exportSnapshot || exportControllerRef.current) return;
     const controller = new AbortController();
     exportControllerRef.current = controller;
     try {
+      const connection = collectorToken ? { baseUrl: collectorUrl, token: collectorToken } : null;
+      const accountId = exportAccountRef.current;
       const data = await buildDataExportWithVoice(exportSnapshot, selection, {
-        connection: collectorToken ? { baseUrl: collectorUrl, token: collectorToken } : null,
-        accountId: exportAccountRef.current, signal: controller.signal,
+        connection, accountId, signal: controller.signal,
+        chatContent, downloadVideos, selfId: collectorStatus?.account?.uid ?? null,
         onProgress: setExportProgress, since, folders: exportFoldersRef.current,
       });
       controller.signal.throwIfAborted();
       // 带到秒：同一天导出多次不重名（文件名里不能有冒号）
       const fileName = `抖音数据_${new Date().toLocaleString("sv-SE").replace(" ", "_").replace(/:/g, "-")}.json`;
-      triggerBrowserDownload(new Blob([JSON.stringify(data)], { type: "application/json" }), fileName);
+      const { failed, zip, parts } = await saveChatFiles(data.chatMessages, chatContent, {
+        target: connection ? { connection, accountId } : null, downloadVideos,
+        signal: controller.signal, onProgress: setExportProgress,
+      }, {
+        name: fileName, save: triggerBrowserDownload,
+        record: files => new Blob([JSON.stringify(withMediaFiles(data, files))], { type: "application/json" }),
+      });
       countAchievement("export");
       setExportSnapshot(null);
-      if (data.warnings.length) showAlert("已导出，部分语音未转写", data.warnings.join("\n"));
-      else setExportToast(`已导出 ${fileName}`);
+      if (failed) data.warnings.push(`${failed} 项媒体下载失败，详见压缩包内的下载失败.txt。`);
+      if (parts) data.warnings.push(`请将 ${parts} 个 ZIP 解压到同一目录。`);
+      if (data.warnings.length) showAlert("导出完成", data.warnings.join("\n"));
+      else setExportToast(`已导出 ${zip ? fileName.replace(/\.json$/u, ".zip") : fileName}`);
     } catch (error) { if (!controller.signal.aborted) showAlert("无法导出数据", collectorErrorMessage(error)); }
     finally {
       if (exportControllerRef.current === controller) {
