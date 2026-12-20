@@ -6,6 +6,16 @@ function milliseconds(value) {
   return Number(parts[1] || 0) * 3600000 + Number(parts[2]) * 60000 + Number(parts[3]) * 1000 + Number(parts[4]);
 }
 
+function stripSubtitleMarkup(value) {
+  let output = "", inTag = false;
+  for (const character of value) {
+    if (character === "<") { inTag = true; continue; }
+    if (inTag) { if (character === ">") inTag = false; continue; }
+    output += character;
+  }
+  return output.replace(/&amp;/gu, "&").trim();
+}
+
 export function parseSubtitles(source) {
   const entries = [];
   for (const block of source.replace(/\r\n?/gu, "\n").trim().split(/\n[ \t]*\n+/u)) {
@@ -16,7 +26,7 @@ export function parseSubtitles(source) {
     if (!timing) continue;
     const startMs = milliseconds(timing[1]), endMs = milliseconds(timing[2]);
     if (!Number.isSafeInteger(startMs) || !Number.isSafeInteger(endMs) || endMs <= startMs) continue;
-    const text = lines.slice(index + 1).join("\n").replace(/<[^>\n]+>/gu, "").replace(/&amp;/gu, "&").replaceAll("<", "＜").replaceAll(">", "＞").trim();
+    const text = stripSubtitleMarkup(lines.slice(index + 1).join("\n"));
     if (text) entries.push({ text, startMs, endMs });
   }
   return entries.sort((a, b) => a.startMs - b.startMs);
