@@ -293,29 +293,50 @@ export class DirectChatClient {
     if (this.imageResources.size > 2000) this.imageResources.delete(this.imageResources.keys().next().value);
     return resource;
   }
-  async chatImage(conversationId, messageId, { original, signal, local }) {
+  async chatImage(conversationId, messageId, { original, originalOnly, signal, local }) {
     const cached = this.imageResources.get(messageId);
     if (cached?.conversationId === conversationId) {
-      try { return await fetchChatImage(cached.resource, { original, signal }); }
+      try { return await fetchChatImage(cached.resource, { original, originalOnly, signal }); }
       catch (error) { if (error.code !== "chat_image_unavailable") throw error; }
     }
-    // 旧版好友快照只有链接，签名也可能过期。只查询这条消息，不移动聊天翻页游标。
-    let conversation = this.conversations.get(conversationId);
-    if (!conversation && local) {
-      const info = await this.request("/v2/conversation/get_info_list", 610, [m(610, [m(1, [s(1, conversationId), n(3, 1)])])], { signal });
-      this.acceptConversations(protoChild(info.body, 610));
-      conversation = this.conversations.get(conversationId);
-    }
-    if (!conversation || conversation.type !== (local ? 1 : 2)) throw new ChatSendError("image_not_found", "找不到这条图片消息。", 404);
-    const response = await this.request("/v1/message/get_message_by_server_id", 211,
-      [m(211, [s(1, conversationId), n(2, conversation.type), n(3, conversation.shortId), n(4, messageId)])], { signal });
+    const buffer = await this.mediaMessage(conversationId, messageId, { local, signal, lookup: local || originalOnly });
     let resource;
-    normalizeChatPayload(response.buffer, { endpoint: { kind: "chat_messages", pathname: "/v1/message/get_by_id" },
+    normalizeChatPayload(buffer, { endpoint: { kind: "chat_messages", pathname: "/v1/message/get_by_id" },
       onImage: (message, raw) => {
         if (message.id === messageId && message.conversationId === conversationId) resource = this.rememberImage(message, raw);
       } });
     if (!resource) throw new ChatSendError("image_not_found", "图片已失效或暂时不可用。", 404);
-    return fetchChatImage(resource, { original, signal });
+    return fetchChatImage(resource, { original, originalOnly, signal });
+  }
+  // 只刷新指定消息，不移动聊天翻页游标。暂停接收时也可按本机保存的会话 ID 查目录。
+  async mediaMessage(conversationId, messageId, { local, signal, lookup }) {
+    let conversation = this.conversations.get(conversationId);
+    if (!conversation && lookup) {
+      const info = await this.request("/v2/conversation/get_info_list", 610, [m(610, [m(1, [s(1, conversationId), n(3, local ? 1 : 2)])])], { signal });
+      this.acceptConversations(protoChild(info.body, 610));
+      conversation = this.conversations.get(conversationId);
+    }
+    if (!conversation || conversation.type !== (local ? 1 : 2)) throw new ChatSendError("media_not_found", "找不到这条媒体消息的会话。", 404);
+    const response = await this.request("/v1/message/get_message_by_server_id", 211,
+      [m(211, [s(1, conversationId), n(2, conversation.type), n(3, conversation.shortId), n(4, messageId)])], { signal });
+    return response.buffer;
+  }
+  async chatVideoResource(conversationId, messageId, { local, signal }) {
+    const buffer = await this.mediaMessage(conversationId, messageId, { local, signal, lookup: true });
+    let resource;
+    normalizeChatPayload(buffer, { endpoint: { kind: "chat_messages", pathname: "/v1/message/get_by_id" },
+      onVideo: (message, video, itemId) => {
+        if (message.id === messageId && message.conversationId === conversationId && typeof video.tkey === "string")
+          resource = { tkey: video.tkey, skey: video.skey, itemId: itemId || 0 };
+      } });
+    if (!resource) throw new ChatSendError("video_unavailable", "抖音未返回这条私信视频的下载资料。", 404);
+    const result = await this.api.request("/aweme/v1/web/maya/story/batch_play_info/v1/", {
+      method: "POST", query: { app_name: "douyin_web" }, signal, contentType: "application/json; charset=UTF-8",
+      body: JSON.stringify({ req_infos: [{ item_id: resource.itemId, tos_key: resource.tkey, type: 2 }], with_caption: true }),
+    });
+    const info = result?.data?.play_infos?.[0]?.encrypted_url;
+    if (!info?.main_url && !info?.backup_url) throw new ChatSendError("video_unavailable", "这条私信视频已失效或暂不可用。", 404);
+    return { urls: [info.main_url, info.backup_url], skey: resource.skey };
   }
   /** before：调用方自己拿着的游标（上一页回的 cursor），按它翻、不动这里记的翻页位置；不给就按 older 走这里记的位置 */
   // known：会话目录里没有时（没在接收、只拿一页找某条消息）由调用方给出 { type, shortId }

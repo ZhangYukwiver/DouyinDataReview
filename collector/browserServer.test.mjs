@@ -102,7 +102,7 @@ describe("browser login HTTP handshake", () => {
         expect(await call(route, "POST", {})).toMatchObject({ status: 403, body: { error: "videos_read_disabled" } });
     }
     if (!readPermissions.chat) {
-      for (const route of ["/v1/chat/observe", "/v1/chat/messages", "/v1/chat/send", "/v1/chat/image"])
+      for (const route of ["/v1/chat/observe", "/v1/chat/messages", "/v1/chat/send", "/v1/chat/image", "/v1/chat/image/original", "/v1/chat/video"])
         expect(await call(route, "POST", {})).toMatchObject({ status: 403, body: { error: "chat_read_disabled" } });
       expect(await call("/v1/chat/streaks")).toMatchObject({ status: 403, body: { error: "chat_read_disabled" } });
     }

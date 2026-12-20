@@ -34,10 +34,13 @@ import {
 } from "./chatNormalizer.mjs";
 import { normalizeDirectSyncState } from "./store.mjs";
 import { GroupHistory } from "./groupHistory.mjs";
+import { isVideoAddress } from "./chatShare.mjs";
+import { downloadChatVideo } from "./chatVideo.mjs";
 import {
   ANALYSIS_DOWNLOAD_TIMEOUT_MS,
   ANALYSIS_MAX_MEDIA_BYTES,
   downloadDouyinVideo,
+  isAllowedMediaUrl,
   resolveDouyinStream,
   normalizeDouyinVideoUrl,
   videoIdFromUrl,
@@ -1627,23 +1630,46 @@ export class DouyinCollector {
     }
   }
 
-  async chatImage({ conversationId, messageId, original } = {}, { signal } = {}) {
+  // 导出请求只传会话与消息编号，不接受客户端指定的媒体地址。
+  storedChatMedia({ conversationId, messageId }, type) {
+    this.assertReadPermission("chat");
+    if (typeof conversationId !== "string" || !conversationId || typeof messageId !== "string" || !messageId)
+      throw new ChatSendError("invalid_request", "消息标识无效。", 400);
+    const item = this.snapshot.chatMessages.find(row => row.id === messageId && row.conversationId === conversationId)
+      ?? this.groupHistory.message(conversationId, messageId);
+    if (item?.type !== type || /^\[仅看一次/u.test(item.text ?? ""))
+      throw new ChatSendError("media_not_found", "未找到可导出的本地媒体消息。", 404);
+    return item;
+  }
+
+  async chatMediaClient(signal) {
+    if (this.chat?.client) return this.chat.client;
+    const api = await this.ensureDirectApi({ security: true, signal });
+    return api.chatClient ||= new DirectChatClient(api);
+  }
+
+  async chatVideo(input, { signal }) {
+    const message = this.storedChatMedia(input, "video");
+    const { id, mediaUrl, posterUrl, conversationId } = message;
+    if (mediaUrl && mediaUrl !== posterUrl && isAllowedMediaUrl(mediaUrl) && isVideoAddress(new URL(mediaUrl)))
+      return { url: mediaUrl, referer: "https://www.douyin.com/" };
+    if (!/^[1-9]\d{0,19}$/u.test(id)) throw new ChatSendError("invalid_request", "视频消息标识无效。", 400);
+    const client = await this.chatMediaClient(signal);
+    const resource = await client.chatVideoResource(conversationId, id, { local: message.conversationType !== "group", signal });
+    return { data: await downloadChatVideo(resource, signal) };
+  }
+
+  async chatImage({ conversationId, messageId, original } = {}, { signal, originalOnly = false } = {}) {
     this.assertReadPermission("chat");
     if (typeof messageId !== "string" || !/^[1-9]\d{0,19}$/u.test(messageId) || typeof conversationId !== "string" || !conversationId)
       throw new ChatSendError("invalid_request", "图片消息标识无效。", 400);
-    const local = this.snapshot.chatMessages.some(item => item.id === messageId && item.conversationId === conversationId
+    const local = originalOnly ? this.storedChatMedia({ conversationId, messageId }, "image").conversationType !== "group"
+      : this.snapshot.chatMessages.some(item => item.id === messageId && item.conversationId === conversationId
       && item.type === "image" && item.conversationType !== "group" && item.text !== "[仅看一次图片]");
-    let client = this.chat?.client;
-    if (local) {
-      if (!client) {
-        const api = await this.ensureDirectApi({ security: true, signal });
-        client = api.chatClient ||= new DirectChatClient(api);
-      }
-    } else {
-      client = this.chatClientForReading();
-      if (client.conversations.get(conversationId)?.type !== 2) throw new ChatSendError("image_not_found", "找不到这条群图片。", 404);
-    }
-    return client.chatImage(conversationId, messageId, { original: original === true, signal, local });
+    const client = local || originalOnly ? await this.chatMediaClient(signal) : this.chatClientForReading();
+    if (!local && !originalOnly && client.conversations.get(conversationId)?.type !== 2)
+      throw new ChatSendError("image_not_found", "找不到这条群图片。", 404);
+    return client.chatImage(conversationId, messageId, { original: original === true, originalOnly, signal, local });
   }
 
   async readChatStreaks() {

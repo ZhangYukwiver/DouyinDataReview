@@ -1135,9 +1135,10 @@ export async function startCollectorVideoDownload(
   keepExplore = false,
   mode: DownloadMode = "combined",
   quality: DownloadQuality = "auto",
+  accountId?: string | null,
 ): Promise<VideoDownloadJob> {
   if (!url.trim()) throw new LocalCollectorError("invalid_url", "该记录没有可下载的抖音链接。");
-  const value = await requestJson(baseUrl, "/v1/downloads", {
+  const value = await requestJson(baseUrl, accountId ? `/v1/downloads?account=${encodeURIComponent(accountId)}` : "/v1/downloads", {
     method: "POST",
     body: JSON.stringify({ url: url.trim(), ...(playback ? { playback: true } : {}), ...(keepExplore ? { keepExplore: true } : {}), ...(quality !== "auto" ? { quality } : {}), ...(mode !== "combined" ? { mode } : {}) }),
     signal,

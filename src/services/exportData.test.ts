@@ -88,6 +88,26 @@ describe("voice export", () => {
     { ...snapshot.chatMessages[0]!, id: "456", type: "voice", text: null },
   ] });
   const options = () => ({ connection: { baseUrl: "http://127.0.0.1:4765", token: "test-token" }, accountId: "account-a", signal: new AbortController().signal });
+  it("filters a chat backup by date and content before voice processing and recounts only matched friends", async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    const input = voiceSnapshot();
+    input.chatConversations = [
+      { ...snapshot.chatConversations[0]!, messageCount: 50, ownMessageCount: 20 },
+      { ...snapshot.chatConversations[0]!, id: "other", name: "未选中的会话" },
+    ];
+    const image = { ...snapshot.chatMessages[0]!, type: "image" as const, text: "[图片]", mediaUrl: "https://p3.douyinpic.com/pic.jpg" };
+    input.chatMessages.push({ ...image, id: "image", senderId: "me" }, { ...image, id: "old", conversationId: "other", sentAt: "2026-09-01T00:00:00Z" });
+    const data = await buildDataExportWithVoice(input, { ...none, chat: true, liked_videos: true }, {
+      ...options(), since: "2026-10-01T00:00:00Z", chatContent: ["image", "video"], selfId: "me",
+    });
+    expect(data.parts).toEqual(["liked_videos", "chat"]);
+    expect(data.records.liked_videos).toHaveLength(1);
+    expect(data.chatMessages.map(m => m.id)).toEqual(["image"]);
+    expect(data.chatConversations).toEqual([{ ...snapshot.chatConversations[0]!, ownMessageCount: 1 }]);
+    expect(parseExportedSnapshot(data)?.chatMessages[0]?.mediaUrl).toBe(image.mediaUrl);
+    expect(fetch).not.toHaveBeenCalled();
+  });
   it("exports native text, preserves failures, strips resource keys and round-trips long transcripts", async () => {
     const input = voiceSnapshot(), text = "这是转写的完整文字。".repeat(100);
     Object.assign(input.chatMessages[0]!, { voiceResource: { skey: "do-not-export" } });

@@ -31,19 +31,25 @@ export function chatImageResource(resource) {
   return { preview, original, skey: resource.skey };
 }
 
-function imageType(bytes) {
+function imageType(bytes, originalOnly) {
   const head = bytes.subarray(0, 12).toString("hex");
   if (head.startsWith("ffd8ff")) return "image/jpeg";
   if (head.startsWith("89504e470d0a1a0a")) return "image/png";
   if (/^47494638(37|39)61/u.test(head)) return "image/gif";
   if (/^52494646.{8}57454250/u.test(head)) return "image/webp";
-  if (/^.{8}66747970617669(66|73)/u.test(head)) return "image/avif";
+  if (bytes.toString("ascii", 4, 8) === "ftyp") {
+    const brand = bytes.toString("ascii", 8, 12);
+    if (brand === "avif" || brand === "avis") return "image/avif";
+    // 聊天预览仍用浏览器支持的格式，导出保留手机原图的编码。
+    if (originalOnly && /^hei[cxms]$/u.test(brand)) return "image/heic";
+    if (originalOnly && (brand === "mif1" || brand === "msf1")) return "image/heif";
+  }
   return null;
 }
 
-export async function fetchChatImage(resource, { original = false, signal, fetch = globalThis.fetch } = {}) {
+export async function fetchChatImage(resource, { original = false, originalOnly = false, signal, fetch = globalThis.fetch } = {}) {
   const { preview, original: full, skey } = resource;
-  const urls = original ? [...full, ...preview] : [...preview, ...full];
+  const urls = originalOnly ? full : original ? [...full, ...preview] : [...preview, ...full];
   for (const url of new Set(urls)) {
     signal?.throwIfAborted();
     try {
@@ -61,9 +67,9 @@ export async function fetchChatImage(resource, { original = false, signal, fetch
       }
       if (!length || length > MAX_BYTES) continue;
       const data = decryptChatMedia(Buffer.concat(chunks, length), skey);
-      const type = imageType(data);
+      const type = imageType(data, originalOnly);
       if (type) return { data, type };
     } catch { signal?.throwIfAborted(); }
   }
-  throw new DirectHistoryError("chat_image_unavailable", "图片暂时无法加载，请重试。");
+  throw new DirectHistoryError("chat_image_unavailable", originalOnly ? "原图已失效或未提供，未使用预览图。" : "图片暂时无法加载，请重试。");
 }

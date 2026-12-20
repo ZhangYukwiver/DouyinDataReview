@@ -18,6 +18,7 @@ import {
 import {
   Check,
   ChevronLeft,
+  Download,
   Flame,
   LockKeyhole,
   MessageCircle,
@@ -40,6 +41,7 @@ import {
 import {
   countChatMessages,
   groupSenderName,
+  isOwnMessage,
   type ChatConversationKind,
   type ChatConversationSummary,
   type ChatMessage,
@@ -65,10 +67,12 @@ import { CHAT_EMOJI } from "../../domain/chatEmoji";
 import { renderEmojiText } from "./emojiText";
 import { SparkCardPreview } from "./SparkCardPreview";
 import { useContextMenu, type MenuEntry } from "./ContextMenu";
-import { buildConversationExport, saveConversationExport, type ConversationExportFormat } from "../../services/conversationExport";
 import { studioHandoff, type StudioHandoff } from "../../services/chatStudioBridge";
-import { GroupExportDialog } from "./DataExportDialog";
+import { FriendExportDialog, GroupExportDialog } from "./DataExportDialog";
+import { saveChatVideo } from "../../services/conversationExport";
 import type { CommentRecipient } from "./CommentChatAvatar";
+
+export { isOwnMessage };
 
 type ChatRecipient = CommentRecipient & { id: string };
 
@@ -748,7 +752,7 @@ function ChatDetailPane({
 }) {
   const messageListRef = useRef<FlatList<ChatMessage>>(null);
   const [cardOpen, setCardOpen] = useState(false);
-  const [groupExportOpen, setGroupExportOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
   const stickToBottomRef = useRef(true);
   const group = row?.kind === "group" ? groupConnection : null;
@@ -803,32 +807,22 @@ function ChatDetailPane({
   }
 
   const visibleName = privacy ? (row.kind === "group" ? "群聊" : "好友") : row.name;
-  const exportConversation = (format: ConversationExportFormat) => {
-    try {
-      saveConversationExport(buildConversationExport({ id: row.id, kind: row.kind, name: row.name, avatarUrl: row.avatarUrl,
-        messageCount: row.messageCount, ownMessageCount: row.ownMessageCount }, row.messages), selfId, format, { sparkDays: spark?.days ?? 0 });
-      setExportError(null);
-    } catch (error) { setExportError(error instanceof Error ? error.message : "导出失败，请重试。"); }
-  };
+  const conversation = { id: row.id, kind: row.kind, name: row.name, avatarUrl: row.avatarUrl,
+    messageCount: row.messageCount, ownMessageCount: row.ownMessageCount };
   // 群聊只把当前已加载的消息带到演绎台。
   const studioMessages = group ? groupMessages.messages : row.messages;
   const openStudio = () => {
     if (!onOpenStudio) return;
     try {
-      onOpenStudio(studioHandoff({ id: row.id, kind: row.kind, name: row.name, avatarUrl: row.avatarUrl, messageCount: row.messageCount, ownMessageCount: row.ownMessageCount },
-        studioMessages, selfId, { sparkDays: spark?.days ?? 0 }));
+      onOpenStudio(studioHandoff(conversation, studioMessages, selfId, { sparkDays: spark?.days ?? 0 }));
       setExportError(null);
     } catch (error) { setExportError(error instanceof Error ? error.message : "没能打开演绎台，请重试。"); }
   };
   const more = useContextMenu();
   const moreRef = useRef<View>(null);
   const menuItems: MenuEntry[] = Platform.OS !== "web" || privacy ? [] : [
-    ...(row.kind === "friend" && row.messages.length > 0 ? [
-      { id: "html", label: "导出 HTML", onSelect: () => exportConversation("html") },
-      { id: "txt", label: "导出文本", onSelect: () => exportConversation("txt") },
-      { id: "json", label: "导出 JSON", onSelect: () => exportConversation("json") },
-    ] : []),
-    ...(group ? [{ id: "group", label: "导出记录", onSelect: () => setGroupExportOpen(true) }] : []),
+    ...(group || (row.kind === "friend" && row.messages.length > 0)
+      ? [{ id: "export", label: "导出记录", onSelect: () => setExportOpen(true) }] : []),
     ...(onOpenStudio && studioMessages.length > 0 ? [{ id: "studio-sep", separator: true as const }, { id: "studio", label: "送去演绎台", onSelect: openStudio }] : []),
   ];
   const openMore = () => {
@@ -929,8 +923,10 @@ function ChatDetailPane({
         </View>
       )}
 
-      {groupExportOpen && group ? <GroupExportDialog connection={group} conversation={{ id: row.id, kind: row.kind, name: row.name, avatarUrl: row.avatarUrl, messageCount: row.messageCount, ownMessageCount: row.ownMessageCount }}
-        onClose={() => setGroupExportOpen(false)} selfId={selfId} /> : null}
+      {exportOpen && !privacy && group ? <GroupExportDialog connection={group} conversation={conversation}
+        onClose={() => setExportOpen(false)} selfId={selfId} /> : null}
+      {exportOpen && !privacy && row.kind === "friend" ? <FriendExportDialog conversation={conversation}
+        target={voice} messages={row.messages} sparkDays={spark?.days ?? 0} onClose={() => setExportOpen(false)} selfId={selfId} /> : null}
       {cardOpen ? <MemorialCard group={group ? groupMessages.messages : null} onClose={() => setCardOpen(false)} privacy={privacy} row={row} selfId={selfId} spark={spark} /> : null}
     </View>
   );
@@ -1975,7 +1971,7 @@ export function MessageContent({ message, onOpenRecord, own = false, voice = nul
   }
   if (message.type === "voice") return <VoiceMessage message={message} own={own} voice={voice} />;
   if (message.type === "video") {
-    // 视频私信的文件是加密的，抖音网页也要先换播放地址；这里只占一个视频块，点开去抖音看
+    if (imWeb && voice) return <ChatVideo key={message.id} message={message} target={voice} />;
     return <View style={styles.imVideo}><View pointerEvents="none" style={styles.imCenter}><Image source={{ uri: IM_PLAY_ICON }} style={styles.imPlay} /></View>
       <ImText style={styles.imVideoText}>{message.callDurationSeconds !== null ? formatDuration(message.callDurationSeconds) : "视频消息"} · 请在抖音里查看</ImText></View>;
   }
@@ -1991,6 +1987,38 @@ export function MessageContent({ message, onOpenRecord, own = false, voice = nul
   if (message.type === "image") return <ImTip own={own}>[图片]</ImTip>;
   if (message.type === "unknown" && !message.text) return <ImTip own={own}>该消息类型暂不能展示</ImTip>;
   return <ImBubble own={own}><ImText style={[styles.imBody, own && styles.imBodyOwn, imSelectable]}>{renderEmojiText(message.text ?? chatPreview(message), 18)}</ImText></ImBubble>;
+}
+
+function ChatVideo({ message, target }: { message: ChatMessage; target: VoiceTarget }) {
+  const controller = useRef<AbortController | null>(null);
+  const [state, setState] = useState("下载视频");
+  const [error, setError] = useState("");
+  useEffect(() => () => controller.current?.abort(), []);
+  const download = async () => {
+    if (controller.current) { controller.current.abort(); return; }
+    const stop = new AbortController();
+    controller.current = stop;
+    setState("取消下载");
+    setError("");
+    try {
+      await saveChatVideo(message, target, stop.signal);
+      setState("再次下载");
+    } catch (reason) {
+      setState("下载视频");
+      if (!stop.signal.aborted) setError(reason instanceof Error ? reason.message : "下载失败，请重试。");
+    } finally { controller.current = null; }
+  };
+  return <View style={{ maxWidth: 245, gap: 6 }}>
+    <Pressable accessibilityRole="button" accessibilityLabel={state} testID="chat-video-save"
+      onPress={() => void download()} style={[styles.imVideo, imPointer]}>
+      <View style={styles.imCenter}>
+        {state === "取消下载" ? <ActivityIndicator color="#fff" /> : <Download color="#fff" size={26} />}
+        <ImText style={{ color: "#fff", marginTop: 8, fontSize: 13 }}>{state}</ImText>
+      </View>
+      {message.callDurationSeconds !== null ? <ImText style={styles.imVideoText}>{formatDuration(message.callDurationSeconds)}</ImText> : null}
+    </Pressable>
+    {error ? <ImText accessibilityRole="alert" style={{ color: color.danger, fontSize: 12 }}>{error}</ImText> : null}
+  </View>;
 }
 
 function ChatPhoto({ message, target }: { message: ChatMessage; target: VoiceTarget | null }) {
@@ -2351,12 +2379,6 @@ function ChatAvatar({
     </View>
   );
 }
-
-export function isOwnMessage(message: ChatMessage, selfId: string | null): boolean {
-  if (selfId) return message.senderId?.trim() === selfId;
-  return Boolean(message.senderName && /^(我|本人|自己)$/u.test(message.senderName.trim()));
-}
-
 
 function chatPreview(message: ChatMessage): string {
   const text = cleanText(message.text);

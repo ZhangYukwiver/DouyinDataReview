@@ -891,7 +891,9 @@ function parseMessageObject(value, fallbackConversationId = null, context = {}) 
     if (mediaUrl) message.posterUrl = mediaUrl;
     const media = normalizeImageUrl(contentForClassification.mediaUrl ?? contentForClassification.media_url);
     const playUrl = imageUrlFromValue(contentForClassification.video?.play_addr) ?? (media && isVideoAddress(new URL(media)) ? media : null);
-    if (playUrl) message.mediaUrl = playUrl;
+    message.mediaUrl = playUrl;
+    // 直发视频的播放资料只交给本次按 ID 读取的调用方，不写入消息或快照。
+    if (contentObject?.video?.tkey) context.onVideo?.(message, contentObject.video, contentObject.item_id);
   }
   if (share) message.share = share;
   if (duration !== null) message.callDurationSeconds = duration;
