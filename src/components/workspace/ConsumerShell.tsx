@@ -71,10 +71,12 @@ export interface ConsumerShellProps {
   extras?: React.ReactNode;
 }
 
+export const hasSearchInput = (width: number) => width >= 1100;
+
 export function ConsumerShell(props: ConsumerShellProps) {
   const { view, onChangeView: go, privacy } = props;
   const { width } = useWindowDimensions();
-  const wide = width >= 1100;
+  const wide = hasSearchInput(width);
   const section = sectionOf(view);
   // 点顶栏某项回到它下面上次看的那一页
   const last = useRef<Partial<Record<Section, WorkspaceViewKey>>>({});
@@ -233,7 +235,8 @@ export function ConsumerShell(props: ConsumerShellProps) {
                 onChangeText={(text) => { props.onQuery(text); if (text && view !== "search") go("search"); }}
                 onFocus={() => { if (view !== "search" && props.query) go("search"); }}
                 onSubmitEditing={() => go("search")}
-                placeholder="搜我看过的、聊过的，或去抖音搜"
+                editable={!privacy}
+                placeholder={privacy ? "隐私模式中" : "搜抖音记录、好友、链接或编号"}
                 placeholderTextColor={color.textMuted}
                 style={s.searchInput}
                 testID="workspace-search"
