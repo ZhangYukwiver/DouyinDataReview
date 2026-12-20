@@ -2622,7 +2622,7 @@ function AppContent() {
           onDownloadRecord={downloadRecord}
           onBatchDownloadActiveChange={setBatchDownloadActive}
           onLoadVideo={loadRecordVideo}
-          commentsConnection={collectorToken ? { baseUrl: collectorUrl, token: collectorToken } : null}
+          commentsConnection={workspaceConnection}
           onOpenRecord={openRecord}
           onOpenSettings={openSettings}
           onReplayStory={replayStory}

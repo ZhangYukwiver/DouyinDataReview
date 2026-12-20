@@ -84,6 +84,14 @@ describe("native live transport", () => {
     expect(responses).toHaveLength(2);
     expect(sockets[0].sent.map(bytes => protoText(decodeProto(bytes), 7))).toEqual(["hb", "ack", "hb"]);
     expect(transport.api.raw.mock.calls.every(([, options]) => !options.method || options.method === "GET")).toBe(true);
+    const [enter, page, fetch] = transport.api.raw.mock.calls.map(([value]) => new URL(value));
+    expect(enter.searchParams.get("web_rid")).toBe("12345");
+    expect(page.href).toBe("https://live.douyin.com/12345");
+    expect(fetch.searchParams.get("room_id")).toBe("42");
+    for (const url of [enter, fetch]) {
+      expect(url.searchParams.get("msToken")).toBe(session.security.msToken);
+      expect(url.searchParams.get("a_bogus")).toMatch(/^[A-Za-z0-9+/_=-]{64,512}$/u);
+    }
     transport.close(); expect(transport.heartbeat).toBeNull(); expect(transport.reconnectTimer).toBeNull();
   });
   it("refetches fresh cursor metadata after disconnection, and stops reconnecting on close", async () => {
@@ -112,6 +120,15 @@ describe("native live transport", () => {
     const transport = new DirectLiveClient(directApi); clients.push(transport);
     await expect(transport.enter("12345")).rejects.toMatchObject({ code: "verification_required" });
     expect(transport.socket).toBeNull();
+  });
+  it.each(["/webcast/room/web/enter/", "/webcast/im/fetch/"])("recognizes an empty verification response from %s before decoding it", async path => {
+    const { transport, sockets, responses } = client();
+    const raw = transport.api.raw.getMockImplementation();
+    transport.api.raw.mockImplementation(async value => new URL(value).pathname === path
+      ? { text: "", buffer: Buffer.alloc(0), headers: { "bdturing-verify": "required" } } : raw(value));
+    await expect(transport.enter("12345").then(() => transport.start())).rejects.toMatchObject({ code: "verification_required" });
+    expect(transport.api.raw).toHaveBeenCalledTimes(path.includes("enter") ? 1 : 3);
+    expect(sockets).toHaveLength(0); expect(responses).toHaveLength(0);
   });
   it("rejects room identity changes in the landing page", async () => {
     const transport = new DirectLiveClient(api({ wrongRoom: true })); clients.push(transport);

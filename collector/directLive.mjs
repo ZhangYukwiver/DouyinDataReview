@@ -3,6 +3,7 @@ import { gunzipSync } from "node:zlib";
 import WebSocket from "ws";
 import { DirectHistoryError } from "./directHistory.mjs";
 import { decodeProto, encodeProto, protoBytes, protoInteger, protoNumber, protoText, protoString } from "./directProto.mjs";
+import { nativeSignedUrl } from "./nativeSignature.mjs";
 
 const ORIGIN = "https://live.douyin.com";
 const MAX_BYTES = 4 * 1024 * 1024;
@@ -93,14 +94,23 @@ export class DirectLiveClient {
     this.heartbeat = null; this.reconnectTimer = null; this.reconnectAttempts = 0; this.counter = 0;
     this.metrics = { connections: 0, frames: 0, acknowledgements: 0, heartbeats: 0, malformedFrames: 0, reconnects: 0 };
   }
+  async requestWebcast(path, query, headers) {
+    const { session } = this.api;
+    const url = new URL(`/webcast/${path}/`, ORIGIN);
+    url.search = new URLSearchParams({ ...query, msToken: session.security?.msToken || this.api.cookie("msToken") }).toString();
+    // 进房和弹幕初始化都要对完整查询串签名，签完后不能再改写编码。
+    const response = await this.api.raw(nativeSignedUrl(url, { userAgent: session.userAgent }), {
+      referer: `${ORIGIN}/${this.webRid}`, signal: this.controller.signal, headers,
+    });
+    if (response.headers?.["bdturing-verify"] || response.text.trim() === "blocked")
+      fail("verification_required", "抖音要求验证，请在日常浏览器完成后重新导入凭据。");
+    return response;
+  }
   async enter(webRid) {
     if (!numericId(webRid)) fail("invalid_room", "直播间房间号无效。");
     this.webRid = webRid;
-    const url = new URL("/webcast/room/web/enter/", ORIGIN);
-    url.search = new URLSearchParams({ aid: "6383", app_name: "douyin_web", live_id: "1", language: "zh-CN", enter_from: "link_share",
-      ...liveBrowserParameters(this.api.session), web_rid: webRid, msToken: this.api.session.security?.msToken || this.api.cookie("msToken") }).toString();
-    const response = await this.api.raw(url.href, { referer: `${ORIGIN}/${webRid}`, signal: this.controller.signal });
-    if (response.text.trim() === "blocked") fail("verification_required", "抖音要求验证，请在日常浏览器完成后重新导入凭据。");
+    const response = await this.requestWebcast("room/web/enter", { aid: "6383", app_name: "douyin_web", live_id: "1", language: "zh-CN",
+      enter_from: "link_share", ...liveBrowserParameters(this.api.session), web_rid: webRid });
     let payload;
     try { payload = JSON.parse(response.text); } catch { fail("room_unavailable", "直播间没有返回有效资料。"); }
     if (payload.status_code === 8) fail("login_required", "抖音登录已失效，请重新登录。");
@@ -122,14 +132,10 @@ export class DirectLiveClient {
     if (!this.ended) await this.connect(response);
   }
   async fetch() {
-    const url = new URL("/webcast/im/fetch/", ORIGIN);
-    url.search = new URLSearchParams({ resp_content_type: "protobuf", did_rule: "3", device_id: "", app_name: "douyin_web", endpoint: "live_pc",
+    const result = await this.requestWebcast("im/fetch", { resp_content_type: "protobuf", did_rule: "3", device_id: "", app_name: "douyin_web", endpoint: "live_pc",
       support_wrds: "1", user_unique_id: this.userId, identity: "audience", need_persist_msg_count: "15", insert_task_id: "", live_reason: "",
       room_id: this.roomId, version_code: "180800", last_rtt: "0", live_id: "1", aid: "6383", fetch_rule: "1", cursor: "", internal_ext: "",
-      ...liveBrowserParameters(this.api.session), msToken: this.api.session.security?.msToken || this.api.cookie("msToken") }).toString();
-    const result = await this.api.raw(url.href, { referer: `${ORIGIN}/${this.webRid}`, signal: this.controller.signal,
-      headers: { Accept: "application/x-protobuf", Origin: ORIGIN } });
-    if (result.text.trim() === "blocked") fail("verification_required", "直播消息接口要求安全验证，请在日常浏览器完成后重新导入凭据。");
+      ...liveBrowserParameters(this.api.session) }, { Accept: "application/x-protobuf", Origin: ORIGIN });
     const response = decodeLiveResponse(result.buffer);
     this.onResponse(response.bytes);
     return response;

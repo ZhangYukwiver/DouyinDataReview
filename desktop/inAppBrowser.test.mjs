@@ -117,10 +117,14 @@ describe("in-app Douyin login window", () => {
     const closing = { preventDefault: vi.fn() }; window.hide = vi.fn();
     window.emit("close", closing);
     expect(closing.preventDefault).toHaveBeenCalled(); expect(window.hide).toHaveBeenCalled(); expect(page.isClosed()).toBe(false);
-    // 认出登录后藏起亮着的窗口、切回工作台；本来就藏着就什么都不动
+    // 验证时切到别的应用，只收起验证窗口，不能抢回焦点
     window.hide = vi.fn(); window.isVisible = () => true;
+    window.isFocused = () => false;
     page.conceal();
-    expect(window.hide).toHaveBeenCalledOnce(); expect(focusApp).toHaveBeenCalledOnce();
+    expect(window.hide).toHaveBeenCalledOnce(); expect(focusApp).not.toHaveBeenCalled();
+    window.isFocused = () => true;
+    page.conceal();
+    expect(window.hide).toHaveBeenCalledTimes(2); expect(focusApp).toHaveBeenCalledOnce();
     window.isVisible = () => false;
     page.conceal();
     expect(focusApp).toHaveBeenCalledOnce();

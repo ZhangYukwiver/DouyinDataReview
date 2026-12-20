@@ -176,11 +176,12 @@ class InAppPage extends EventEmitter {
   // 窗口一直藏着，扫码在工作台里完成；碰到验证或想用验证码登录时，用户点了才 reveal
   async bringToFront() {}
   reveal() { if (!this.closed) { this.window.show(); this.window.focus(); } }
-  // 认出登录后把亮着的窗口藏回去、切回工作台，用户直接在设置里确认账号
+  // 验证期间用户可能已切到其他应用，只有还在操作验证窗口时才切回工作台
   conceal() {
     if (this.closed || !this.window.isVisible()) return;
+    const focused = this.window.isFocused();
     this.window.hide();
-    this.focusApp?.();
+    if (focused) this.focusApp?.();
   }
   async addInitScript(script) { await this.send("Page.addScriptToEvaluateOnNewDocument", { source: `(${script})();` }); }
 
