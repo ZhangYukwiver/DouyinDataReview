@@ -125,7 +125,7 @@ import { buildReportModel } from "./ReportWorkspace";
 import { alpha, workspaceColors as color, workspaceFonts as font, workspaceRadii as radius } from "./workspaceTheme";
 import { ease, fx, useCountUp, useDraw, useInView, ws } from "./motion";
 import { GallerySearch } from "./ContentWorkspaceControls";
-import { ConsumerShell } from "./ConsumerShell";
+import { ConsumerShell, hasSearchInput } from "./ConsumerShell";
 import { HomePage, IdentityPicker, MePage, SearchPage, type MePageProps } from "./ConsumerPages";
 import { MediaTileContent, LibraryLayoutSwitch, libraryColumns, formatCompactNumber, formatDuration, formatShortDate, fallbackColor } from "./LibraryMediaTile";
 
@@ -209,6 +209,7 @@ export interface ContentWorkspaceProps {
 
 export interface ConsumerOptions {
   identity: UserIdentity[] | null;
+  searchConnection: ExploreConnection | null;
   onChangeIdentity: (identity: UserIdentity[]) => void;
   feedShown: boolean;
   autoSync: boolean;
@@ -367,7 +368,7 @@ export function ContentWorkspace({
   const sides = groups.flatMap((group) => group.items);
   // 点侧栏某项回到它下面上次看的那一页（内容库切到的平台、报告的页签……）；内容库的「抖音」回到上次的记录页签
   const lastViewBySide = useRef<Partial<Record<SideKey, WorkspaceViewKey>>>({});
-  lastViewBySide.current[sideKey] = activeView;
+  if (activeView !== "search") lastViewBySide.current[sideKey] = activeView;
   const lastLibraryView = useRef<WorkspaceViewKey>(isLibraryView(activeView) ? activeView : "watch_history");
   if (isLibraryView(activeView)) lastLibraryView.current = activeView;
   // 报告页的「抖音」回到上次看的那页抖音报告
@@ -478,7 +479,7 @@ export function ContentWorkspace({
           chip("douyin", "抖音", sideKey === "feed" && feed === undefined ? null : sideKey, sideKey === "chat" ? activeView === "chat" || activeView === "studio" : undefined), ...optionalChips]
         : sideKey === "report" ? [...reportChipViews(activeView, lastReportView.current, Platform.OS === "web").map((item) => chip(item.key, item.label, item.view, item.on)), ...optionalChips]
           : sideKey === "knowledge" ? [chip("all", "内容库问答", "knowledge"), chip("notes", "视频解析笔记", douyinKnowledge ? "douyinKnowledge" : null)] : null;
-  const chipsRow = chips ? (
+  const chipsRow = chips && activeView !== "search" ? (
     <View {...ws("w-libtabs")} accessibilityRole="tablist" style={[styles.libraryTabs, mobile && styles.libraryTabsMobile]} testID="platform-chips">
       {chips.map((item) => (
         <Pressable
@@ -600,12 +601,19 @@ export function ContentWorkspace({
   // ---------- 极简的新外壳：首页 / 我 / 搜索 ----------
   const shellConsumer = appStyle === "minimal" && !mobile && Boolean(consumer);
   const [searchText, setSearchText] = useState("");
-  const [quickPlay, setQuickPlay] = useState<{ record: PersonalVideoRecord; list: PersonalVideoRecord[] } | null>(null);
+  const [quickPlay, setQuickPlay] = useState<{ record: PersonalVideoRecord; list: PersonalVideoRecord[]; startMs?: number } | null>(null);
   const owner = status?.account?.id ?? null;
-  const playRecord = (record: PersonalVideoRecord, list: PersonalVideoRecord[]) => {
-    if (Platform.OS === "web" && onLoadVideo && !privacy) setQuickPlay({ record, list });
+  const searchConnection = consumer?.searchConnection ?? null;
+  useEffect(() => { setQuickPlay(null); setSearchText(""); }, [owner, privacy, searchConnection]);
+  const playRecord = (record: PersonalVideoRecord, list: PersonalVideoRecord[], startMs?: number) => {
+    if (privacy) return;
+    if (Platform.OS === "web" && onLoadVideo) setQuickPlay({ record, list, startMs });
     else if (record.url) void onOpenRecord(record.url);
   };
+  const player = Platform.OS === "web" && quickPlay && !privacy && onLoadVideo ? (
+    <RecordVideoPlayer record={quickPlay.record} records={quickPlay.list} initialTimeMs={quickPlay.startMs} onLoadVideo={onLoadVideo} commentsConnection={commentsConnection} accountId={owner}
+      onOpenRecord={onOpenRecord} onClose={() => setQuickPlay(null)} onDownload={onDownloadRecord ? (record) => void onDownloadRecord(record, true) : undefined} downloadStates={downloadStates} />
+  ) : null;
   const syncNote = loginMissing ? (loginExpired ? "登录失效了" : "还没登录抖音") : busy ? "正在同步…" : syncFailed ? "同步出错了"
     : updatedAt ? `${relativeTime(updatedAt)}同步过` : chatConnected ? "已连接" : "还没连接";
   const homePage = consumer && activeView === "home" ? (
@@ -620,7 +628,8 @@ export function ContentWorkspace({
       onToggleAutoSync={consumer.onToggleAutoSync} onTogglePrivacy={onTogglePrivacy} platforms={consumer.platforms} privacy={privacy} version={consumer.version} />
   ) : null;
   const searchPage = consumer && activeView === "search" ? (
-    <SearchPage chatConversations={chatConversations} chatMessages={chatMessages} connection={commentsConnection ?? null} onAskAi={consumer.onOpenAssistant}
+    <SearchPage key={`${owner}:${Boolean(searchConnection)}`} searchConnection={searchConnection} pageWidth={shellConsumer ? width : mainWidth} showInput={!shellConsumer || !hasSearchInput(width)}
+      chatConversations={chatConversations} chatMessages={chatMessages} connection={commentsConnection ?? null} onAskAi={consumer.onOpenAssistant}
       onOpenChat={() => changeView("chat")} onPlay={playRecord} onQuery={setSearchText} onSearchDouyin={consumer.onSearchDouyin} owner={owner}
       privacy={privacy} query={searchText} records={records} />
   ) : null;
@@ -665,6 +674,7 @@ export function ContentWorkspace({
     ) : (
       <RecordsGallery
         activeType={activeView === "live" || activeView === "feed_filtered" ? "watch_history" : activeView}
+        onSearchAll={consumer && activeView !== "live" && activeView !== "feed_filtered" ? query => { setSearchText(query); changeView("search"); } : undefined}
         compactHeader={appStyle === "minimal"}
         live={activeView === "live"}
         feedFiltered={activeView === "feed_filtered"}
@@ -737,10 +747,7 @@ export function ContentWorkspace({
         view={activeView}
       >
         {pageContent}
-        {Platform.OS === "web" && quickPlay && !privacy && onLoadVideo ? (
-          <RecordVideoPlayer record={quickPlay.record} records={quickPlay.list} onLoadVideo={onLoadVideo} commentsConnection={commentsConnection} accountId={status?.account?.id ?? null}
-            onOpenRecord={onOpenRecord} onClose={() => setQuickPlay(null)} onDownload={onDownloadRecord ? (record) => void onDownloadRecord(record, true) : undefined} downloadStates={downloadStates} />
-        ) : null}
+        {player}
       </ConsumerShell>
     );
   }
@@ -822,8 +829,8 @@ export function ContentWorkspace({
             {/* 极简不要装饰性的英文眉题 */}
             {appStyle !== "minimal" ? <Text {...ws("stamp-sig")} style={styles.topbarEyebrow}>{reportView ? "LIVING REPORT" : activeView === "reportAll" ? "ALL TOTALS" : "CONTENT STREAMS"}</Text> : null}
             <View style={styles.topbarTitleRow}>
-              <Text {...ws("w-title")} numberOfLines={1} style={[styles.topbarTitle, mobile && styles.topbarTitleMobile]}>{titleNav.label}</Text>
-              {!activeTool && activeView !== "reportAll" ? <Text {...ws("w-count")} style={styles.topbarCount}>{shownCount.toLocaleString("zh-CN")}</Text> : null}
+              <Text {...ws("w-title")} numberOfLines={1} style={[styles.topbarTitle, mobile && styles.topbarTitleMobile]}>{activeView === "search" ? "搜索抖音记录" : titleNav.label}</Text>
+              {!activeTool && activeView !== "reportAll" && activeView !== "search" ? <Text {...ws("w-count")} style={styles.topbarCount}>{shownCount.toLocaleString("zh-CN")}</Text> : null}
             </View>
             </>}
           </View>
@@ -918,6 +925,7 @@ export function ContentWorkspace({
         ) : null}
 
         {pageContent}
+        {player}
       </View>
 
       {mobile ? (
@@ -1379,6 +1387,7 @@ function FolderDialog({
 
 function RecordsGallery({
   activeType,
+  onSearchAll,
   compactHeader = false,
   live = false,
   feedFiltered = false,
@@ -1405,6 +1414,7 @@ function RecordsGallery({
   width,
 }: {
   activeType: PersonalRecordType;
+  onSearchAll?: (query: string) => void;
   /** 极简：文件夹芯片和搜索、整理、下载并成一行；来源这句状态不再单占一行，只在搜索 / 文件夹里有话可说时出现 */
   compactHeader?: boolean;
   /** 直播一栏：卡片进直播间，页头能粘贴直播间链接 */
@@ -1767,6 +1777,9 @@ function RecordsGallery({
           {records.length > 0 && !privacy ? (
             <GallerySearch label="搜索记录" placeholder="搜标题、作者、话题或音乐" value={query} onChange={setQuery} />
           ) : null}
+          {onSearchAll && !privacy && !selectMode ? <Pressable {...ws("btn")} accessibilityRole="button" onPress={() => onSearchAll(query)} style={styles.batchButton}>
+            <Search size={15} color={color.textSecondary} /><Text style={styles.batchButtonText}>搜全部抖音记录</Text>
+          </Pressable> : null}
           {live && Platform.OS === "web" && !privacy ? <LiveRoomEntry onEnter={setLiveTarget} /> : null}
           {selectMode === "folder" || (list && !privacy && records.length > 0) ? <Pressable {...ws("btn")} accessibilityRole="button"
             onPress={() => { setSelectMode(selectMode === "folder" ? null : "folder"); setSelected(new Set()); }} style={styles.batchButton}>

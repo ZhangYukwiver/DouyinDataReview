@@ -2585,6 +2585,7 @@ function AppContent() {
           onOpenPreferences={openPreferences}
           consumer={{
             identity,
+            searchConnection: !archiveMode && !switchingAccount && canReadCollector(collectorStatus, "videos") ? workspaceConnection : null,
             onChangeIdentity: (next) => { setIdentity(next); saveIdentity(next); },
             feedShown,
             autoSync: autoSyncEnabled,

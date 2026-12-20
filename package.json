@@ -61,6 +61,7 @@
     "react-native-svg": "15.15.4",
     "react-native-web": "^0.21.2",
     "react-native-webview": "13.16.1",
+    "sherpa-onnx-node": "2.0.4",
     "toqr": "0.1.1",
     "ws": "^8.22.0"
   },
@@ -104,7 +105,7 @@
       "package.json",
       "!**/*.test.mjs",
       "!collector/fixtures/**",
-      "!node_modules/!(playwright-core|ws|fflate|mediabunny|electron-updater|builder-util-runtime|debug|ms|fs-extra|graceful-fs|jsonfile|universalify|js-yaml|argparse|sax|lazy-val|lodash.escaperegexp|lodash.isequal|semver|tiny-typed-emitter)/**",
+      "!node_modules/!(playwright-core|ws|fflate|mediabunny|sherpa-onnx-*|electron-updater|builder-util-runtime|debug|ms|fs-extra|graceful-fs|jsonfile|universalify|js-yaml|argparse|sax|lazy-val|lodash.escaperegexp|lodash.isequal|semver|tiny-typed-emitter)/**",
       "!node_modules/mediabunny/{src,dist/bundles}/**",
       {
         "from": "extension",
@@ -147,6 +148,9 @@
     ],
     "asar": true,
     "asarUnpack": [
+      "collector/videoIndexWorker.mjs",
+      "dist/knowledge/**/*",
+      "node_modules/sherpa-onnx-*/**/*",
       "collector/chatVideoWorker.mjs",
       "collector/directSignerRunner.cjs",
       "collector/mcpStdio.mjs",

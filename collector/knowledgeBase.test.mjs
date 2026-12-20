@@ -29,6 +29,55 @@ const vector = seed => {
 };
 
 describe("knowledge base", () => {
+  it("indexes the latest speech, subtitles and screen text without model narration or notes", async () => {
+    const root = await workspace();
+    const db = new KnowledgeBase({ analysisRoot: path.join(root, "video-analysis"), directory: root });
+    const add = (name, kind, text, createdAt = "2026-12-19") => result(root, "111", name,
+      { kind, createdAt, entries: [{ startMs: 0, text, figure: "private" }] });
+    await add("older", "transcript", "旧转写", "2026-12-17");
+    await add("voice", "transcript", "原声");
+    await add("notes", "notes", "总结");
+    await add("shots", "script", "画面：天空\n原声台词：旁白\n屏幕文字：片头");
+    await add("subtitles", "subtitle", "附加字幕");
+    const { tracks } = await db.videoContent();
+    expect(tracks).toHaveLength(3);
+    expect(tracks).toEqual(expect.arrayContaining(["原声", "片头", "附加字幕"].map((text, i) => ({
+      videoId: "111", kind: ["transcript", "script", "subtitle"][i], lines: [{ text, startMs: 0 }],
+    }))));
+    expect((await db.view("")).documents.map(d => d.kind).sort()).toEqual(["notes", "script", "transcript"]);
+    expect((await db.searchVideos({ terms: ["字幕"] })).hits).toMatchObject([{ kind: "subtitle", matches: [{ startMs: 0, quote: "附加字幕" }] }]);
+  });
+
+  it("finds literal passages at their original times, including zero, without borrowing a time for an overview", async () => {
+    const root = await workspace();
+    const db = new KnowledgeBase({ analysisRoot: path.join(root, "video-analysis"), directory: root });
+    const common = { createdAt: "2026-12-10", title: "运镜教程" };
+    await result(root, "111", "older", { kind: "transcript", createdAt: "2026-11-30", entries: [{ text: "旧折射" }] });
+    await result(root, "bili-111", "other", { ...common, kind: "transcript", entries: [{ text: "折射" }] });
+    await result(root, "111", "transcript", { ...common, kind: "transcript", entries: [
+      { startMs: 0, text: "无关开场" }, { startMs: 78032, text: "透过玻璃，利用光线折射拍出虚影" },
+      { startMs: 88000, text: "水面折射" }, { text: "折射实验" }, { startMs: 90000, text: "光线折射" },
+      { startMs: 92000, text: "偏振镜" },
+    ] });
+    await result(root, "111", "notes", { ...common, kind: "notes", article: { overview: "分析折射" },
+      entries: [{ startMs: 0, title: "折射原理", text: "开始", figure: "data:image/png,private" }] });
+    const { hits } = await db.searchVideos({ terms: ["折射", "偏振镜"] });
+    expect(hits).toHaveLength(2);
+    expect(hits.find(hit => hit.kind === "transcript")).toMatchObject({ count: 5, matches: [
+      { startMs: 78032, quote: "透过玻璃，利用光线折射拍出虚影" }, { startMs: 88000 }, { startMs: null }, { startMs: 92000 },
+    ] });
+    expect(hits.find(hit => hit.kind === "notes").matches).toMatchObject([{ startMs: null }, { startMs: 0 }]);
+    expect(JSON.stringify(hits)).not.toContain("private");
+    await result(root, "222", "script", { ...common, kind: "script", entries: [{ startMs: 1200, text: "甲".repeat(500) + "LCD 特写" }] });
+    const { hits: script } = await db.searchVideos({ terms: ["lcd"] });
+    expect(script[0].matches[0]).toMatchObject({ quote: expect.stringContaining("LCD 特写"), startMs: 1200 });
+    expect(script[0].matches[0].quote.length).toBeLessThan(160);
+    expect(await db.searchVideos({ terms: ["光线反射"] })).toEqual({ hits: [], analyzedVideos: 2 });
+    await result(root, "9876543210123456789", "transcript", { ...common, kind: "transcript", entries: [{ text: "实拍" }] });
+    expect(await db.searchVideos({ terms: ["9876543210123456789"] })).toMatchObject({ analyzedVideos: 3,
+      hits: [{ videoId: "9876543210123456789", kind: "transcript", matches: [], count: 0 }] });
+  });
+
   it("cuts 1100-character passages with 140 characters of overlap, ending on a sentence", () => {
     const text = `${"甲".repeat(799)}。${"乙".repeat(1500)}`;
     const chunks = slices(text, [{ start: 0, end: text.length, label: "x" }]);

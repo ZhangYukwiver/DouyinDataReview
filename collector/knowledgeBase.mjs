@@ -3,6 +3,7 @@ import { createReadStream, createWriteStream } from "node:fs";
 import { appendFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
+import { DatabaseSync } from "node:sqlite";
 import { pipeline } from "node:stream/promises";
 import { AssistantError } from "./assistant/chat.mjs";
 import { modelFetch } from "./systemProxy.mjs";
@@ -75,6 +76,43 @@ const clock = ms => {
   const seconds = Math.floor(ms / 1000);
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 };
+
+// 问答切片可能跨多句，且正文里的时间只精确到秒。找回视频要保留每条原文自己的时间，不缓存配图。
+function videoPassages(result) {
+  const passages = [];
+  const add = (text, startMs) => {
+    if (typeof text !== "string" || !text.trim()) return;
+    passages.push({ text, startMs: Number.isFinite(startMs) && startMs >= 0 ? startMs : null });
+  };
+  if (result.kind === "notes") {
+    add(result.article?.title);
+    add(result.article?.overview);
+  }
+  for (const entry of Array.isArray(result.entries) ? result.entries : []) {
+    if (typeof entry?.text === "string") add(entry.title ? `${entry.title}\n${entry.text}` : entry.text, entry.startMs);
+  }
+  if (result.kind === "notes") add(result.article?.summary);
+  return passages;
+}
+
+export function videoTrack(videoId, kind, passages) {
+  if (kind === "notes") return null;
+  // 分镜只取画面中读到的字，不把模型写的画面描述当成台词。
+  const lines = kind !== "script" ? passages : passages.flatMap(({ text, startMs }) => {
+    const screen = text.match(/(?:^|\n)屏幕文字：[ \t]*([\s\S]+)$/u)?.[1]?.trim();
+    return screen && !/^(无|无字幕|无文字|无屏幕文字)$/u.test(screen) ? [{ text: screen, startMs }] : [];
+  });
+  return lines.length ? { videoId, kind, lines } : null;
+}
+
+export function resultTrack(videoId, result) {
+  return videoTrack(videoId, result.kind, videoPassages(result));
+}
+
+function excerpt(text, offset, length) {
+  const from = Math.max(0, offset - 46), to = offset + length + 90;
+  return `${from ? "…" : ""}${text.slice(from, to)}${to < text.length ? "…" : ""}`;
+}
 
 /** 一份解析结果拼成可检索的正文：笔记按章节分节，逐字稿和分镜整篇一节，每行带原片时间。 */
 export function documentOf(videoId, result) {
@@ -243,6 +281,7 @@ export class KnowledgeBase {
     this.analysisRoot = analysisRoot;
     // 第一行是模型签名，之后每行一个 [段落哈希, 向量]；新算的追加在后面，免得每存一批都整份重写
     this.vectorFile = path.join(directory, "knowledge", "vectors.jsonl");
+    this.videoVectorFile = path.join(directory, "knowledge", "video-vectors.sqlite");
     this.localAi = localAi;
     this.cache = null;
     this.vectors = null;
@@ -250,10 +289,11 @@ export class KnowledgeBase {
   }
 
   /** 同一条视频同一种结果只收最新那份；结果文件没变就复用上次建好的索引。 */
-  async index() {
+  async documents(signal) {
     const files = [];
     const videos = await readdir(this.analysisRoot, { withFileTypes: true }).catch(() => []);
     for (const video of videos) {
+      signal?.throwIfAborted();
       if (!video.isDirectory() || !/^\d{1,24}$/u.test(video.name)) continue;
       const dir = path.join(this.analysisRoot, video.name, "results");
       for (const name of await readdir(dir).catch(() => [])) {
@@ -263,22 +303,45 @@ export class KnowledgeBase {
       }
     }
     const signature = files.map(item => `${item.videoId}/${item.stamp}`).sort().join("|");
-    if (this.cache?.signature === signature) return this.cache.index;
+    if (this.cache?.signature === signature) return this.cache;
     const latest = new Map();
     for (const { videoId, file } of files) {
+      signal?.throwIfAborted();
       const result = await readJson(file).catch(() => null);
-      if (!result || !Object.hasOwn(kinds, result.kind) || typeof result.createdAt !== "string") continue;
+      if (!result || (!Object.hasOwn(kinds, result.kind) && result.kind !== "subtitle") || typeof result.createdAt !== "string") continue;
       const id = `${videoId}:${result.kind}`;
       if (!latest.has(id) || latest.get(id).result.createdAt < result.createdAt) latest.set(id, { videoId, result });
     }
-    const documents = [...latest.values()].map(({ videoId, result }) => documentOf(videoId, result)).filter(doc => doc.text)
+    // 字幕与逐字稿共存，字幕仅供作品搜索，不能混入知识库问答或覆盖转写。
+    const subtitles = [], analyses = [];
+    for (const { videoId, result } of latest.values()) {
+      const passages = videoPassages(result);
+      if (result.kind === "subtitle") subtitles.push({ videoId, title: "", kind: "subtitle", passages });
+      else analyses.push({ ...documentOf(videoId, result), passages });
+    }
+    const documents = analyses.filter(doc => doc.text)
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id));
     // 早先的逐字稿、分镜没存视频标题：同一条视频有笔记就借笔记的标题，提问时片段才带得上是哪条视频
     const named = new Map(documents.filter(doc => doc.title).map(doc => [doc.videoId, doc.title]));
     for (const doc of documents) doc.title ||= named.get(doc.videoId) ?? "";
-    const index = buildIndex(documents);
-    this.cache = { signature, index };
-    return index;
+    this.cache = { signature, documents, searchDocuments: [...documents, ...subtitles] };
+    return this.cache;
+  }
+
+  async videoContent(signal) {
+    const { searchDocuments } = await this.documents(signal);
+    const tracks = [];
+    for (const { videoId, kind, passages } of searchDocuments) {
+      const track = videoTrack(videoId, kind, passages);
+      if (track) tracks.push(track);
+    }
+    return { tracks };
+  }
+
+  async index() {
+    // 顶栏只做原文匹配，第一次搜视频时无需构建问答的分词、切片和倒排索引。
+    const cache = await this.documents();
+    return cache.index ??= buildIndex(cache.documents);
   }
 
   async loadVectors(signature) {
@@ -360,6 +423,79 @@ export class KnowledgeBase {
     return { hits: hybridSearch(index, text, parsed, vectors, count).map(chunk => this.sourceOf(index, chunk)) };
   }
 
+  // 搜索页和问答索引的更新、清理周期不同。只保存内容摘要和向量，不保存标题、联系人或查询。
+  async videoVectors({ signature, hashes, items }) {
+    const write = items !== undefined;
+    const batch = write ? items : hashes;
+    if (signature !== MODEL_SIGNATURE || !Array.isArray(batch) || !batch.length || batch.length > (write ? 64 : 256))
+      throw new AssistantError("invalid_request", "作品索引格式无效。");
+    const entries = batch.map(item => {
+      const hash = write ? item?.hash : item;
+      const vector = write && typeof item?.vector === "string" ? unpack(item.vector) : null;
+      if (typeof hash !== "string" || !/^[0-9a-f]{64}$/u.test(hash) || (write && !vector))
+        throw new AssistantError("invalid_request", "作品索引格式无效。");
+      return { hash: `${signature}:${hash}`, vector };
+    });
+    await mkdir(path.dirname(this.videoVectorFile), { recursive: true, mode: 0o700 });
+    const db = new DatabaseSync(this.videoVectorFile);
+    try {
+      db.exec("CREATE TABLE IF NOT EXISTS vectors (hash TEXT PRIMARY KEY, value BLOB NOT NULL)");
+      if (!write) {
+        const read = db.prepare("SELECT value FROM vectors WHERE hash=?");
+        return { vectors: entries.map(({ hash }) => {
+          const row = read.get(hash);
+          return row ? Buffer.from(row.value).toString("base64") : null;
+        }) };
+      }
+      const put = db.prepare("INSERT OR REPLACE INTO vectors VALUES (?, ?)");
+      db.exec("BEGIN");
+      for (const { hash, vector } of entries) put.run(hash, Buffer.from(vector.buffer));
+      db.exec("COMMIT");
+      return { saved: entries.length };
+    } finally { db.close(); }
+  }
+
+  async clearVideoVectors() {
+    await rm(this.videoVectorFile, { force: true });
+  }
+
+  // 多个词可分别出现在作者、分享卡和原文中，界面按作品合并后再要求全部命中。
+  async searchVideos({ terms }, signal) {
+    if (!Array.isArray(terms) || !terms.length) return { hits: [] };
+    if (terms.length > 32 || terms.some(term => typeof term !== "string" || !term.trim() || term.length > 256))
+      throw new AssistantError("invalid_request", "请缩短搜索词。");
+    const words = [...new Set(terms.map(term => term.toLowerCase()))];
+    const number = words.length === 1 && /^\d{8,24}$/u.test(words[0]) ? words[0] : null;
+    const hits = [];
+    const { searchDocuments: documents } = await this.documents(signal);
+    for (const { videoId, title, kind, passages } of documents) {
+      signal?.throwIfAborted();
+      if (number) {
+        if (number === videoId) hits.push({ videoId, title, kind, matches: [], count: 0 });
+        continue;
+      }
+      const matches = [], found = new Set();
+      let count = 0;
+      for (const { text, startMs } of passages) {
+        const lower = text.toLowerCase();
+        const matched = words.filter(word => lower.includes(word));
+        if (!matched.length) continue;
+        count++;
+        // 每种解析先展示三处，其他关键词首次出现时也保留其出处。
+        let included = false;
+        for (const word of matched) {
+          if (found.has(word) && (matches.length >= 3 || included)) continue;
+          const quote = excerpt(text, lower.indexOf(word), word.length);
+          matches.push({ quote, startMs });
+          included = true;
+          for (const term of matched) if (quote.toLowerCase().includes(term)) found.add(term);
+        }
+      }
+      if (matches.length || words.some(word => title.toLowerCase().includes(word))) hits.push({ videoId, title, kind, matches, count });
+    }
+    return { hits, analyzedVideos: new Set(documents.map(doc => doc.videoId)).size };
+  }
+
   sourceOf(index, chunk) {
     const doc = index.documents[chunk.doc];
     return { id: chunk.id, documentId: doc.id, videoId: doc.videoId, kind: doc.kind, title: doc.title, label: chunk.label,
@@ -429,8 +565,11 @@ export const MODEL_FILES = {
 const HOSTS = ["https://huggingface.co", "https://hf-mirror.com"];
 
 export class EmbeddingModel {
-  constructor({ directory, fetchImpl = modelFetch, files = MODEL_FILES, hosts = HOSTS }) {
-    this.root = path.join(directory, "knowledge-model", REVISION);
+  constructor({ directory, fetchImpl = modelFetch, files = MODEL_FILES, hosts = HOSTS, folder = "knowledge-model", repository = "Xenova/bge-small-zh-v1.5", revision = REVISION, label = "语义模型" }) {
+    this.root = path.join(directory, folder, revision);
+    this.remote = `${repository}/resolve/${revision}`;
+    this.label = label;
+    this.files = files;
     this.fetch = fetchImpl;
     this.files = files;
     this.hosts = hosts;
@@ -455,10 +594,10 @@ export class EmbeddingModel {
 
   /** 开始下载（已在下或已下好就什么也不做），进度看 view() */
   async prepare() {
-    if (this.state.status === "downloading" || await this.ready()) return this.view();
+    if (await this.ready() || this.state.status === "downloading") return this.view();
     Object.assign(this.state, { status: "downloading", received: 0, message: "" });
     this.done = this.download().then(() => Object.assign(this.state, { status: "ready", message: "" }),
-      error => Object.assign(this.state, { status: "failed", message: error.message || "语义模型下载失败，请重试。" }));
+      error => Object.assign(this.state, { status: "failed", message: error.message || `${this.label}下载失败，请重试。` }));
     return this.view();
   }
 
@@ -473,7 +612,7 @@ export class EmbeddingModel {
         const temp = `${target}.${randomUUID()}.download`;
         try {
           // 不设总时长：网慢时 95 MB 要下很久；连不上（10 秒）和中途断流（300 秒没数据）由 fetch 自己的超时报错
-          const response = await this.fetch(`${host}/Xenova/bge-small-zh-v1.5/resolve/${REVISION}/${name}`);
+          const response = await this.fetch(`${host}/${this.remote}/${name}`);
           if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
           const hash = createHash("sha256");
           let bytes = 0;
@@ -489,7 +628,7 @@ export class EmbeddingModel {
           lastError = error;
         } finally { await rm(temp, { force: true }).catch(() => {}); }
       }
-      if (lastError) throw new AssistantError("model_download_failed", `语义模型下载失败（${name}：${lastError.message}），请检查网络后重试；关键词检索照常可用。`, 502);
+      if (lastError) throw new AssistantError("model_download_failed", `${this.label}下载失败（${name}：${lastError.message}），请检查网络后重试；关键词检索照常可用。`, 502);
     }
   }
 

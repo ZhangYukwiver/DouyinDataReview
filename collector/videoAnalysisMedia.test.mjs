@@ -43,6 +43,26 @@ async function sourceVideo(loops, offsetSeconds = 0) {
 
 const tooLarge = () => Object.assign(new Error("接口拒收了这个大小的视频"), { code: "video_too_large" });
 describe.skipIf(!hasTools)("lossless MP4 segmentation with FFmpeg", () => {
+  it("reads timed MP4 subtitles during analysis and preserves a manual import", async ({ skip }) => {
+    const encoders = execFileSync("ffmpeg", ["-hide_banner", "-encoders"], { encoding: "utf8" });
+    if (!encoders.includes("mov_text")) return skip();
+    const directory = await mkdtemp(path.join(tmpdir(), "video-subtitles-"));
+    directories.push(directory);
+    const source = path.join(directory, "test.mp4"), srt = path.join(directory, "test.srt");
+    await writeFile(srt, "1\n00:00:00,600 --> 00:00:01,500\n有字幕\n\n2\n00:00:02,000 --> 00:00:02,800\n第二句\n");
+    execFileSync("ffmpeg", ["-nostdin", "-v", "error", "-i", fixture, "-i", srt, "-c", "copy", "-c:s", "mov_text", source]);
+    const analysis = new VideoAnalysis({ directory, readSubtitles: true, download: async () => source, transcribe: async () => [] });
+    const run = async id => {
+      await analysis.start(id, { kind: "transcript", engine: "bcut" });
+      await analysis.jobs.get(id).done;
+      expect(await analysis.view(id)).toMatchObject({ job: { status: "completed" }, results: [{ kind: "transcript" }] });
+      return JSON.parse(await readFile(path.join(analysis.directory(id), "results", "subtitles.json"), "utf8")).entries;
+    };
+    expect(await run("123")).toEqual([{ startMs: 600, text: "有字幕" }, { startMs: 2000, text: "第二句" }]);
+    await analysis.importSubtitles("456", { text: "00:00.000 --> 00:01.000\n已校对" });
+    expect(await run("456")).toMatchObject([{ startMs: 0, text: "已校对" }]);
+  });
+
   it("maps local video time to source keyframe PTS with nonzero container start, earlier audio and B-frames", async () => {
     const input = await sourceVideo(0, 5);
     const probe = file => JSON.parse(execFileSync("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries",

@@ -5,12 +5,13 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseAssistantConfig } from "./assistant/chat.mjs";
 import { transcribeAudio } from "./videoAnalysisAsr.mjs";
-import { AUDIO_CHUNK_TARGET_MS, detectAudioSilences, extractAudio, extractAudioChunk, extractFrameAt, extractFrames, inspectVideo, MAX_VIDEO_BYTES, planAudioSplits, visitVideoChunks, VideoAnalysisMediaError } from "./videoAnalysisMedia.mjs";
+import { parseSubtitles } from "./videoSubtitles.mjs";
+import { AUDIO_CHUNK_TARGET_MS, detectAudioSilences, extractAudio, extractAudioChunk, extractFrameAt, extractFrames, extractMovText, inspectVideo, MAX_VIDEO_BYTES, planAudioSplits, visitVideoChunks, VideoAnalysisMediaError } from "./videoAnalysisMedia.mjs";
 import { describeCodexFrames, describeFrames, describeVideo, isMultiImageReject, makeStudyNotes, withOriginalDiagnostic } from "./videoAnalysisModel.mjs";
 import { runtimeLabel } from "./localAi.mjs";
 
 const titles = { transcript: "带时间戳的逐字稿", script: "原片分镜脚本", notes: "学习笔记" };
-const engines = { bcut: "必剪", qwen: "Qwen3-ASR" };
+const engines = { bcut: "必剪", qwen: "Qwen3-ASR", local: "本机 SenseVoice" };
 // ponytail: 一批最多 100 条；每条要几分钟，再多也是排到明天，真有人要再放开
 const MAX_BATCH = 100;
 const FRAME_BATCH_SIZE = 6;
@@ -44,6 +45,7 @@ function options(body) {
   if (!Object.hasOwn(titles, body?.kind) || !Object.hasOwn(engines, body?.engine))
     throw fail("invalid_request", "请选择支持的结果类型和转写服务。");
   const { kind, engine } = body;
+  if (engine === "local" && kind !== "transcript") throw fail("invalid_request", "本机转写只生成逐字稿。");
   const withFrames = kind === "script" || (kind === "notes" && body.withFrames === true);
   const config = kind === "transcript" ? null : parseAssistantConfig(body.config);
   const modelId = config ? hash([config.runtime || "api", config.baseUrl || "", config.model]) : "";
@@ -92,15 +94,18 @@ function scriptEntries(frames, segments, durationMs) {
 }
 
 export class VideoAnalysis {
-  constructor({ directory, download, localAi, validId = /^\d{1,24}$/u,
+  constructor({ directory, download, localAi, speech, downloadSpeech, readSubtitles = false, validId = /^\d{1,24}$/u,
     sourceUrl = id => `https://www.douyin.com/video/${id}`, media = { inspectVideo, extractAudio, extractAudioChunk, detectAudioSilences, planAudioSplits, extractFrames, extractFrameAt, visitVideoChunks }, transcribe = transcribeAudio, rateLimitDelayMs = DEFAULT_RATE_LIMIT_DELAY_MS }) {
     this.root = path.join(directory, "video-analysis");
     this.download = download;
+    this.speech = speech;
+    this.downloadSpeech = downloadSpeech;
     this.validId = validId;
     this.sourceUrl = sourceUrl;
     this.localAi = localAi;
     this.media = media;
     this.transcribe = transcribe;
+    this.readSubtitles = readSubtitles;
     this.rateLimitDelayMs = rateLimitDelayMs;
     this.jobs = new Map();
     // 这次运行里试过、收不了视频的模型：后面的作品直接走关键帧，不再白传一遍
@@ -112,13 +117,26 @@ export class VideoAnalysis {
     return path.join(this.root, videoId);
   }
 
-  async view(videoId) {
+  async results(videoId) {
     const dir = path.join(this.directory(videoId), "results");
     const names = await optional(() => readdir(dir), []);
     const results = await Promise.all(names.filter(name => !name.startsWith(".") && name.endsWith(".json"))
       .map(name => readJson(path.join(dir, name))));
-    return { job: this.jobs.get(videoId)?.view ?? null,
-      results: results.filter(Boolean).sort((a, b) => b.createdAt.localeCompare(a.createdAt)) };
+    return results.filter(Boolean).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  async view(videoId) {
+    const results = await this.results(videoId);
+    return { job: this.jobs.get(videoId)?.view ?? null, results: results.filter(row => row.kind !== "subtitle") };
+  }
+
+  async importSubtitles(videoId, body) {
+    const file = path.join(this.directory(videoId), "results", "subtitles.json");
+    if (this.jobs.get(videoId)?.view.status === "running") throw fail("analysis_running", "请在该作品解析结束后再导入字幕。", 409);
+    const entries = typeof body?.text === "string" ? parseSubtitles(body.text) : [];
+    if (!entries.length) throw fail("invalid_subtitles", "没有读到有效时间码，请选择 UTF-8 编码的 SRT 或 VTT 字幕。");
+    await save(file, { kind: "subtitle", createdAt: new Date().toISOString(), entries });
+    return { count: entries.length };
   }
 
   async listNotes() {
@@ -267,9 +285,42 @@ export class VideoAnalysis {
       message: item.status === "running" ? this.jobs.get(item.videoId)?.view.message ?? "" : item.message })) } : null };
   }
 
+  async runLocal(videoId, dir, request, signal, update) {
+    if (!this.speech) throw fail("speech_unavailable", "当前平台不支持本机转写。");
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    let source = await this.cachedSource(videoId);
+    let downloadedSource;
+    try {
+      if (!source) {
+        update("download", "正在从抖音读取音轨");
+        source = downloadedSource = await this.downloadSpeech(videoId, dir, signal);
+      }
+      const media = await this.media.inspectVideo(source, signal);
+      await this.readCaptions(source, media, dir, signal, update);
+      const entries = media.hasAudio ? await this.speech.transcribe(source, dir, media.durationMs, signal, update) : [];
+      await save(path.join(dir, "results", `${request.key}.json`), result(request, entries), signal);
+      await rm(path.join(dir, "local-speech.json"), { force: true });
+    } finally {
+      if (downloadedSource) await rm(downloadedSource, { force: true });
+    }
+  }
+
+  async readCaptions(source, media, dir, signal, update) {
+    const file = path.join(dir, "results", "subtitles.json");
+    if (!this.readSubtitles || !Number.isInteger(media.subtitleStream) || await optional(() => stat(file))) return;
+    try {
+      const entries = await extractMovText(source, media.subtitleStream, signal);
+      if (entries.length) await save(file, { kind: "subtitle", createdAt: new Date().toISOString(), entries }, signal);
+    } catch {
+      signal.throwIfAborted();
+      update("subtitle", "继续解析音轨", { note: "内嵌字幕读取失败，可单独导入 SRT 或 VTT。" });
+    }
+  }
+
   async run(videoId, dir, request, signal, update) {
     const output = key => path.join(dir, "results", `${key}.json`);
     const saved = await readJson(output(request.key));
+    if (request.engine === "local") return saved ? undefined : this.runLocal(videoId, dir, request, signal, update);
     // 分镜脚本优先让模型看整段视频：另配了视频模型就用它，没配就试上面的模型（本机 Codex / Claude Code 收不了）；
     // 以前按关键帧拆的不拦着重拆
     const wantWatch = request.kind === "script" && (request.videoConfig || !request.config.runtime);
@@ -296,6 +347,7 @@ export class VideoAnalysis {
       media = await this.media.inspectVideo(source, signal);
       await save(metadataFile, media, signal);
     }
+    await this.readCaptions(source, media, dir, signal, update);
     const transcriptRequest = options({ kind: "transcript", engine: request.engine, title: request.title });
     let transcript = await readJson(output(transcriptRequest.key));
     if (!transcript) {
