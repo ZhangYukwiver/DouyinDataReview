@@ -345,7 +345,9 @@ body.full .scan{opacity:0}
 
 /* ---------- 10 私信 / 11 词 ---------- */
 .ch{flex:1;display:grid;grid-template-columns:minmax(9rem,.8fr) minmax(0,1fr) minmax(0,1.15fr);gap:1.4rem;min-height:0}
-.ch .big{font-size:max(1.8rem,min(3.2rem,8cqw,26cqh))}
+/* 大数字按位数（--n）缩到本列宽以内：mono 一位约 .6em，「条」连间距约 .8em */
+.ch>.chx:first-child{container-type:inline-size}
+.ch .big{font-size:min(max(1.8rem,min(3.2rem,26cqh)),calc(100cqi / (var(--n,6) * .6 + .8)))}
 .ch .cap2{line-height:1.36}
 .cap2>span{display:block;white-space:nowrap}
 .chx{display:flex;flex-direction:column;gap:.25rem;min-width:0;min-height:0}
@@ -708,7 +710,7 @@ body.compact .pg{gap:.5rem}
 body.compact .pgh .big{font-size:clamp(1.9rem,2.4vw,2.7rem)}
 body.compact .ht .big{font-size:clamp(1.8rem,2.2vw,2.5rem)}
 body.compact .fdn .big{font-size:clamp(1.8rem,2.2vw,2.5rem)}
-body.compact .ch .big{font-size:clamp(1.9rem,2.3vw,2.8rem)}
+body.compact .ch .big{font-size:min(clamp(1.9rem,2.3vw,2.8rem),calc(100cqi / (var(--n,6) * .6 + .8)))}
 body.compact .w3{font-size:clamp(2.1rem,3vw,3.5rem)}
 body.compact .sgn .nm{font-size:clamp(1.25rem,1.45vw,1.65rem)}
 body.compact .sg{gap:1.8rem;padding:.3rem 0}
@@ -1306,7 +1308,7 @@ panel("chat", "私信", "MESSAGES", !!CH, (el) => {
   const tm = maxOf(top.map((t) => t.messageCount)), tmk = topOf(top.map((t) => t.messageCount)), tt = tiesOf(top.map((t) => t.messageCount), tmk);
   const own = top.reduce((a, t) => a + (t.ownMessageCount || 0), 0), all = top.reduce((a, t) => a + (t.messageCount || 0), 0);
   el.innerHTML = `<div class="ch">
-    <div class="chx"><div class="cap">私信</div><div class="big"><span data-c="${CH.messages || 0}">0</span><span class="u">条</span></div>
+    <div class="chx"><div class="cap">私信</div><div class="big" style="--n:${F.n(CH.messages || 0).length}"><span data-c="${CH.messages || 0}">0</span><span class="u">条</span></div>
       <div class="cap2" data-fit>${num(CH.conversations) ? `<span data-dp="1"><b data-c="${CH.conversations}">0</b> 个会话</span>` : ""}${num(CH.friend) ? `<span data-dp="2">好友之间 <b data-c="${CH.friend}">0</b> 条</span>` : ""}${CH.callSeconds > 0 ? `<span data-dp="3">通话 <b>${F.durS(CH.callSeconds)}</b></span>` : ""}</div></div>
     ${forms.length ? `<div class="chx"><div class="sgt">消息形式</div>${forms.map((f) => `<div class="cr lk ${f.count === fmk ? "max" : ""}" data-k="cf:${esc(f.code)}" ${f.code === "share" ? 'data-r="g:keep"' : ""} data-tip="${esc(f.label)}　${F.n(f.count)} 条${num(f.share) ? `　${F.pct(f.share, 1)}` : ""}"><t><span>${esc(f.label)}</span>${f.count === fmk ? mark(ft) : ""}</t><span class="bt"><i style="--v:${fm ? f.count / fm : 0}"></i></span><b data-c="${f.count}">0</b></div>`).join("")}</div>` : ""}
     ${top.length ? `<div class="chx"><div class="sgt">聊得最多的会话</div>${top.map((t) => `<div class="cr lk ${t.messageCount === tmk ? "max" : ""}" data-k="cv:${esc(t.name)}" data-s="${esc(t.name)}" data-tip="${esc(t.name)}${t.kind === "group" ? "（群）" : ""}\n来回 ${F.n(t.messageCount)} 条${num(t.ownMessageCount) ? `，你发了 ${F.n(t.ownMessageCount)} 条` : ""}"><t><span data-pv>${esc(t.name)}${t.kind === "group" ? " · 群" : ""}</span>${t.messageCount === tmk ? mark(tt) : ""}</t><span class="bt"><i style="--v:${tm ? t.messageCount / tm : 0}"></i></span><b data-c="${t.messageCount}">0</b></div>`).join("")}${all && own ? `<div class="cap">你自己发的占 <b>${F.pct(own / all)}</b></div>` : ""}</div>` : ""}
