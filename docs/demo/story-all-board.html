@@ -94,6 +94,10 @@ body.scrub .ph .tg{display:inline-block}
 body.scrub .ph .en{display:none}
 
 .pb{flex:1;min-height:0;min-width:0;position:relative;display:flex;flex-direction:column}
+/* 隐私：明细里点「隐藏这块」后，大盘上只留标题，内容整块盖掉（visibility 让悬停提示、关联也一起失效） */
+.pn.hid>.pb{visibility:hidden}
+.pn.hid::after{content:"已隐藏 · 点开明细可恢复";position:absolute;inset:2.8rem 1rem .8rem;display:grid;place-items:center;font:1.05rem var(--cjk);color:var(--faint);background:repeating-linear-gradient(-45deg,transparent 0 6px,var(--line) 6px 7px)}
+.zhid{display:grid;place-items:center;align-content:center;gap:1rem;font:1.15rem var(--cjk);color:var(--mute)}
 .pn:hover .ph .en{color:var(--ink2)}
 
 /* 通用小件 */
@@ -1547,6 +1551,16 @@ const board = $("#board");
 const PEL = {};
 let ORDER = [];
 let orient = null;
+// 单块隐私：在明细里隐藏的块记在本机（嵌入和顶层打开同源，共用一份）
+const HID_KEY = "content-insights.all.hidden";
+const HID = new Set((() => { try { return JSON.parse(localStorage.getItem(HID_KEY)) || []; } catch (e) { return []; } })());
+function setHidden(id, on) {
+  if (on) HID.add(id); else HID.delete(id);
+  try { localStorage.setItem(HID_KEY, JSON.stringify([...HID])); } catch (e) { /* 存不了就只管这一次 */ }
+  PEL[id].el.classList.toggle("hid", on);
+  clearLit(); hideTip(); indexLinks();
+  if (QI.value) runSearch();
+}
 function buildPanels() {
   PANELS.forEach((p) => {
     const el = document.createElement("section");
@@ -1554,6 +1568,7 @@ function buildPanels() {
     if (p.dated) el.dataset.dated = "1";
     el.innerHTML = `<div class="ph"><b class="ix"></b><span class="tt">${p.title}</span><i class="en">${p.en}</i><i class="tg"${p.dated ? ' data-x="tgd"' : ""} data-tip="${p.dated ? "这块跟着时间轴走：只算到这天为止" : "这块是全部合计，没有逐日的数，不随日期变"}">${p.dated ? "" : "全年"}</i></div><div class="pb"></div>`;
     p.el = el; p.body = $(".pb", el); PEL[p.id] = p;
+    if (HID.has(p.id)) el.classList.add("hid");
     p.build(p.body);
   });
 }
@@ -2266,6 +2281,7 @@ function sbTick() {
 function indexLinks() {
   LINK = new Map();
   for (const el of $$("[data-k],[data-r]", board)) {
+    if (el.closest(".pn.hid")) continue;
     const keys = ((el.dataset.k || "") + " " + (el.dataset.r || "")).split(/\s+/).filter(Boolean);
     for (const k of keys) { let a = LINK.get(k); if (!a) LINK.set(k, (a = [])); a.push(el); }
   }
@@ -2355,7 +2371,7 @@ function runSearch() {
   const v = QI.value.trim().toLowerCase();
   if (!v) { document.body.classList.remove("searching"); $("#qn").textContent = ""; return; }
   takeover(true); clearLit();
-  for (const el of $$("[data-s]", board)) if (el.dataset.s.toLowerCase().includes(v)) { el.classList.add("hit"); hits.push(el); const p = el.closest(".pn"); if (p) p.classList.add("has-hit"); }
+  for (const el of $$("[data-s]", board)) if (!el.closest(".pn.hid") && el.dataset.s.toLowerCase().includes(v)) { el.classList.add("hit"); hits.push(el); const p = el.closest(".pn"); if (p) p.classList.add("has-hit"); }
   document.body.classList.add("searching");
   $("#qn").textContent = hits.length ? `${hits.length} 处` : "没有";
 }
@@ -2373,11 +2389,12 @@ let openId = null, zTimer = 0;
 function rectIn(el) { const r = el.getBoundingClientRect(), b = ZOOM.getBoundingClientRect(); return { x: r.left - b.left, y: r.top - b.top, w: r.width, h: r.height, W: b.width, H: b.height }; }
 function fillZoom(id) {
   const p = PEL[id];
-  ZC.innerHTML = `<div class="zh"><b class="ix">${String(p.idx + 1).padStart(2, "0")}</b><span class="tt">${p.title}</span><span class="en">${p.en}</span><span class="nav"><button class="kb" data-zp>←</button><button class="kb" data-zn>→</button><button class="kb" data-zx><b>Esc</b>收起</button></span></div><div class="zb"></div>`;
+  ZC.innerHTML = `<div class="zh"><b class="ix">${String(p.idx + 1).padStart(2, "0")}</b><span class="tt">${p.title}</span><span class="en">${p.en}</span><span class="nav"><button class="kb" data-zh title="隐藏后大盘上这块只留标题，搜索和关联也不带它">${HID.has(id) ? "显示这块" : "隐藏这块"}</button><button class="kb" data-zp>←</button><button class="kb" data-zn>→</button><button class="kb" data-zx><b>Esc</b>收起</button></span></div><div class="zb"></div>`;
   const z = $(".zb", ZC);
   CALS.splice(0, CALS.length, ...CALS.filter((c) => !c.detail));
-  p.detail(z);
+  if (HID.has(id)) { z.className = "zb one zhid"; z.innerHTML = `<p>这块已隐藏，大盘上只留标题。</p><button class="kb" data-zh>显示这块</button>`; z._after = null; } else p.detail(z);
   ZC._after = z._after;
+  for (const b of $$("[data-zh]", ZC)) b.onclick = () => { setHidden(id, !HID.has(id)); fillZoom(id); afterFill(); };
   $("[data-zx]", ZC).onclick = closeZoom;
   $("[data-zp]", ZC).onclick = () => stepZoom(-1);
   $("[data-zn]", ZC).onclick = () => stepZoom(1);
