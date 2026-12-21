@@ -7,7 +7,7 @@ import type { ChatExportProgress } from "../../services/chatMediaExport";
 import type { VoiceTarget } from "../../services/chatVoice";
 import { buildConversationExport, groupSenders, saveConversationExport, type ConversationExportFormat } from "../../services/conversationExport";
 import type { CollectorSnapshot } from "../../services/localCollector";
-import type { DataExportSelection } from "../../services/exportData";
+import { transcribeDataVoices, type DataExportSelection } from "../../services/exportData";
 import { ease, useCountUp } from "./motion";
 import { workspaceColors as color } from "./workspaceTheme";
 
@@ -171,6 +171,8 @@ function ConversationExportOptions({ conversation, messages, selfId, onClose, sp
         ? { ...conversation, ownMessageCount: messages.filter(message => selfId && message.senderId === selfId).length }
         : conversation;
       const data = buildConversationExport(summary, messages, note, content, selfId, downloadVideos);
+      // 语音先交给抖音转写，HTML/文本/JSON 都带上文字；转不了的保留原消息并写明原因
+      if (format !== "media") await transcribeDataVoices(data, { connection: target?.connection ?? null, accountId: target?.accountId ?? null, signal: stop.signal, onProgress: setProgress });
       const { saved, failed, parts } = await saveConversationExport(data, selfId, format, {
         sparkDays, downloadVideos, target, signal: stop.signal, onProgress: setProgress,
       });
@@ -189,7 +191,7 @@ function ConversationExportOptions({ conversation, messages, selfId, onClose, sp
     <Text accessibilityLiveRegion="polite" style={styles.detail}>{progress ? progressText(progress) : mediaOnly
       ? "单个文件直接保存，多个文件打包为 ZIP。"
       : content?.length === 1 && content.includes("video") ? "文本格式每行一个链接。没有链接的直发视频请选择「下载视频」。"
-      : "图片保存原图，媒体文件与聊天记录打包为 ZIP。语音不转写。"}</Text>
+      : `图片保存原图，媒体文件与聊天记录打包为 ZIP。${content === null || content.includes("voice") ? "语音通过抖音联网转写成文字，失败时保留原消息和原因。" : ""}`}</Text>
     {result ? <Text accessibilityRole="alert" style={styles.detail}>{result}</Text> : null}
     <View style={styles.actions}>
       <Pressable accessibilityRole="button" onPress={() => { controller.current?.abort(); onClose(); }} style={styles.button} testID={`${conversation.kind}-export-cancel`}><Text style={styles.text}>{progress ? "取消导出" : "关闭"}</Text></Pressable>

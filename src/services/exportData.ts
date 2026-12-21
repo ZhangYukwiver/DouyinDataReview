@@ -19,15 +19,23 @@ export async function buildDataExportWithVoice(snapshot: CollectorSnapshot, sele
 }) {
   const data = filterChatExport(buildDataExport(snapshot, selection, { since: options.since, folders: options.folders }),
     selection.chat ? options.chatContent ?? null : null, options.selfId ?? null, options.downloadVideos);
+  return transcribeDataVoices(data, options);
+}
+
+/** 把导出数据里的语音交给抖音转写；整库导出和单个会话导出共用。 */
+export function transcribeDataVoices<T extends Parameters<typeof transcribeExportVoices>[0]>(data: T, options: {
+  connection: ChatSendConnection | null; accountId: string | null; signal: AbortSignal;
+  onProgress?: (progress: { completed: number; total: number }) => void;
+}): Promise<T> {
   return transcribeExportVoices(data, async messageIds => {
-    if (!options.connection || !options.accountId)
+    if (!options.connection)
       throw new LocalCollectorError("voice_resource_missing", "请连接原账号后重新导出语音文字。");
     const controller = new AbortController();
     const abort = () => controller.abort();
     options.signal.addEventListener("abort", abort, { once: true });
     const timeout = setTimeout(abort, 40_000);
     try {
-      const response = await collectorFetch(options.connection, `/v1/chat/voice/transcribe?account=${encodeURIComponent(options.accountId)}`, {
+      const response = await collectorFetch(options.connection, `/v1/chat/voice/transcribe${options.accountId ? `?account=${encodeURIComponent(options.accountId)}` : ""}`, {
         method: "POST", signal: controller.signal, headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ messageIds }),
       });
@@ -38,5 +46,5 @@ export async function buildDataExportWithVoice(snapshot: CollectorSnapshot, sele
       clearTimeout(timeout);
       options.signal.removeEventListener("abort", abort);
     }
-  }, options);
+  }, options) as Promise<T>;
 }
