@@ -27,6 +27,8 @@ export interface VideoMatch {
   details: Array<[string, string]>;
   passages: VideoPassageHit[];
   related?: string[];
+  // 按字模糊召回的「可能相关」，值是实际命中的词，用来高亮
+  fuzzy?: string[];
   semantic?: boolean;
 }
 
@@ -221,8 +223,8 @@ export function findVideos(library: Map<string, LibraryItem>, terms: string[], h
     else byVideo.set(hit.videoId, [hit]);
   }
   const rows: VideoMatch[] = [];
-  function collect(key: string, item: LibraryItem | undefined, hits: VideoPassageHit[], related?: string[]) {
-    const matched = (field: string) => (related ?? terms).some(term => field.toLowerCase().includes(term));
+  function collect(key: string, item: LibraryItem | undefined, hits: VideoPassageHit[], related?: string[], fuzzy?: string[]) {
+    const matched = (field: string) => (related ?? fuzzy ?? terms).some(term => field.toLowerCase().includes(term));
     const record = item?.record ?? videoRecord(key, hits.find(hit => hit.title)?.title ?? "");
     const details = new Map(item?.extra ? [...item.extra].filter(([text]) => matched(text)) : []);
     const sources = [...(item?.sources ?? [])];
@@ -234,7 +236,7 @@ export function findVideos(library: Map<string, LibraryItem>, terms: string[], h
       if (matches.length) passages.push(related || matches.length !== hit.matches.length ? { ...hit, count: matches.length, matches } : hit);
     }
     passages.sort((a, b) => Number(b.kind === "transcript") - Number(a.kind === "transcript"));
-    rows.push({ key, record, sources, details: [...details], watchedAt: item?.watchedAt ?? null, passages, related });
+    rows.push({ key, record, sources, details: [...details], watchedAt: item?.watchedAt ?? null, passages, related, ...(fuzzy && { fuzzy }) });
   }
   if (id) {
     if (library.has(id) || byVideo.has(id)) collect(id, library.get(id), byVideo.get(id) ?? []);
@@ -272,7 +274,114 @@ export function findVideos(library: Map<string, LibraryItem>, terms: string[], h
     const gaps = [1, 2].map(i => ({ words: [word.slice(0, i), word.slice(i)], pattern: new RegExp(`${word.slice(0, i)}\\p{Script=Han}${word.slice(i)}`, "u") }));
     scan(text => gaps.find(gap => gap.pattern.test(text))?.words);
   }
-  return rank(rows, terms);
+  const ranked = rank(rows, terms);
+  // 精确结果不足 5 条时，按字补最多 20 条「可能相关」，排在精确结果后面
+  const score = ranked.length < FUZZY_BELOW ? fuzzyScorer(library, terms) : null;
+  if (!score) return ranked;
+  const seen = new Set(ranked.map(row => row.key));
+  const found: Array<{ key: string; score: number; words: string[] }> = [];
+  for (const key of new Set([...library.keys(), ...combined.keys()])) {
+    if (seen.has(key)) continue;
+    const item = library.get(key);
+    // 模糊匹配不看配乐名，避免「酸菜鱼」这类歌名把无关视频带进来
+    const hit = score(combined.get(key) ?? [item!.record.title, item!.record.author,
+      ...[...(item!.extra ?? [])].filter(([, label]) => label !== "音乐" && label !== "音乐人").map(([text]) => text)].join("\n").toLowerCase());
+    if (hit) found.push({ key, ...hit });
+  }
+  rows.length = 0;
+  for (const { key, words } of found.sort((a, b) => b.score - a.score).slice(0, FUZZY_LIMIT)) collect(key, library.get(key), byVideo.get(key) ?? [], undefined, words);
+  return [...ranked, ...rows];
+}
+
+const FUZZY_BELOW = 5, FUZZY_LIMIT = 20;
+const han = /^\p{Script=Han}$/u;
+const charStats = new WeakMap<Map<string, LibraryItem>, Map<string, number>>();
+
+// 每个汉字出现在多少个作品里，越少见的字在模糊匹配里分量越重
+function documentFrequency(library: Map<string, LibraryItem>) {
+  let df = charStats.get(library);
+  if (df) return df;
+  df = new Map();
+  for (const item of library.values()) for (const c of new Set(item.text)) if (han.test(c)) df.set(c, (df.get(c) ?? 0) + 1);
+  charStats.set(library, df);
+  return df;
+}
+
+// 4 个字以上的中文词按「少见字加权的覆盖度」打分：只在同一字段（同一行）里算，且至少两个相邻字连着出现，
+// 不拿标题和作者的单字拼凑。其他词（英文、数字、短词）仍要原样命中。
+// ponytail: 只看字和相邻两字，不理解近义词，近义交给语义搜索
+function fuzzyScorer(library: Map<string, LibraryItem>, terms: string[]) {
+  const df = documentFrequency(library), n = library.size;
+  const weight = (c: string) => df.get(c) ? Math.log((n + 1) / (df.get(c)! + 0.5)) : 0;
+  const loose = terms.filter(term => /^\p{Script=Han}{4,16}$/u.test(term)).map(term => {
+    const chars = [...new Set(term)].filter(c => weight(c) > 0);
+    const grams = [...new Set([...term].slice(0, -1).map((c, i) => c + term[i + 1]))];
+    return { term, chars, grams, total: chars.reduce((sum, c) => sum + weight(c), 0) };
+  }).filter(t => t.chars.length >= 3);
+  if (!loose.length) return null;
+  const strict = terms.filter(term => !loose.some(t => t.term === term));
+  return (text: string) => {
+    if (!strict.every(term => text.includes(term))) return null;
+    const lines = text.split("\n");
+    let score = 0;
+    const words = [...strict];
+    for (const { chars, grams, total } of loose) {
+      let best = 0, bestGrams: string[] = [];
+      for (const line of lines) {
+        const hit = grams.filter(g => line.includes(g));
+        // 连着命中的字至少要占这个词的一半，免得只凭「教程」两个字就算「酸菜鱼教程」相关
+        if (new Set(hit.join("")).size * 2 < chars.length) continue;
+        const cover = chars.reduce((sum, c) => sum + (line.includes(c) ? weight(c) : 0), 0) / total + 0.3 * hit.length / grams.length;
+        if (cover > best) { best = cover; bestGrams = hit; }
+      }
+      if (best - 0.3 * bestGrams.length / grams.length < 0.6) return null;
+      score += best;
+      words.push(...bestGrams);
+    }
+    return { score: score / loose.length, words: [...new Set(words)] };
+  };
+}
+
+function oneEdit(a: string, b: string) {
+  if (a === b || Math.abs(a.length - b.length) > 1) return false;
+  let i = 0;
+  while (i < a.length && a[i] === b[i]) i++;
+  if (a.length === b.length) return a.slice(i + 1) === b.slice(i + 1);
+  return a.length > b.length ? a.slice(i + 1) === b.slice(i) : a.slice(i) === b.slice(i + 1);
+}
+
+const vocabularies = new WeakMap<Map<string, LibraryItem>, Map<string, number>>();
+
+// 「你是不是要找」：只从本机已有的话题和作者里找只差一个字的词，按能找到的作品数排
+export function suggestTerms(library: Map<string, LibraryItem>, terms: string[]): Array<{ query: string; count: number }> {
+  let vocab = vocabularies.get(library);
+  if (!vocab) {
+    vocab = new Map();
+    for (const item of library.values()) {
+      const words = new Set([...(item.record.topics ?? []), item.record.author ?? "",
+        ...[...(item.extra ?? [])].filter(([, label]) => label === "话题" || label === "作者").map(([text]) => text)]);
+      for (const word of words) if (/^\p{Script=Han}{2,12}$/u.test(word)) vocab.set(word, (vocab.get(word) ?? 0) + 1);
+    }
+    vocabularies.set(library, vocab);
+  }
+  const current = (query: string[]) => {
+    let count = 0;
+    for (const item of library.values()) if (query.every(term => item.text.includes(term))) count++;
+    return count;
+  };
+  const base = current(terms);
+  const out: Array<{ query: string; count: number }> = [];
+  for (const [index, term] of terms.entries()) {
+    if (!/^\p{Script=Han}{3,12}$/u.test(term)) continue;
+    const near = [...vocab].filter(([word]) => (word.length === term.length || term.length >= 4) && oneEdit(term, word))
+      .sort((a, b) => b[1] - a[1]).slice(0, 5);
+    for (const [word] of near) {
+      const query = terms.map((t, i) => i === index ? word : t);
+      const count = current(query);
+      if (count > base) out.push({ query: query.join(" "), count });
+    }
+  }
+  return out.sort((a, b) => b.count - a.count).slice(0, 3);
 }
 
 export type VideoType = "all" | "video" | "image";

@@ -3,7 +3,7 @@ import type { ChatMessage } from "../domain/chatRecords";
 import { createEmptyPersonalRecords } from "../domain/personalRecords";
 import type { VideoPassageHit } from "./knowledge";
 import { searchTerms } from "./recordSearch";
-import { buildVideoLibrary, filterVideos, findVideos, passageTerms, videoQuery } from "./videoSearch";
+import { buildVideoLibrary, filterVideos, findVideos, passageTerms, suggestTerms, videoQuery } from "./videoSearch";
 
 const videoId = "7350000012345678910";
 const url = `https://www.douyin.com/video/${videoId}`;
@@ -49,8 +49,10 @@ describe("找回抖音作品", () => {
     expect(findVideos(library, ["别的作者", "运镜折射"], [mixed])).toEqual([]);
     const exact = buildVideoLibrary({ ...records, watch_history: [...records.watch_history, { ...item, url: null, id: "other", title: "运镜折射" }] }, []);
     const rows = findVideos(exact, ["运镜折射"], [passage]);
-    expect(rows.map(r => r.record.id)).toEqual(["other"]);
+    expect(rows.filter(r => !r.fuzzy).map(r => r.record.id)).toEqual(["other"]);
     expect(rows[0]?.related).toBeUndefined();
+    // 原文里有「折射」的另一条只作为「可能相关」排在后面
+    expect(rows.slice(1)).toMatchObject([{ record: { id: "history" }, fuzzy: ["折射"] }]);
   });
 
   it("少字只在相邻正文里找，不能拿标题与作者的单字拼凑", () => {
@@ -114,5 +116,33 @@ describe("找回抖音作品", () => {
     expect(rows.slice(0, 5).map(r => r.record.id)).toEqual(["0", "1", "2", "3", "4"]);
     expect(rows.slice(0, 20).filter(r => r.sources.includes("favorite_videos"))).toHaveLength(2);
     expect(rows.slice(-2).map(r => r.record.id)).toEqual(["tag", "music"]);
+  });
+
+  it("精确不足时按字补「可能相关」，排在精确结果后，不拿单字乱配", () => {
+    const make = (id: string, title: string, topics: string[] = []) => ({ ...item, id, url: null, title, author: "某人", topics });
+    const library = buildVideoLibrary({ ...createEmptyPersonalRecords(), watch_history: [
+      make("marble", "弹珠小球拉力赛 #弹珠比赛", ["弹珠比赛"]), make("pingpong", "高燃乒乓球比赛", ["乒乓球比赛"]),
+      make("scatter", "弹一首歌，球队输了，比完赛再说"), make("exact", "弹球比赛现场")] }, []);
+    const rows = findVideos(library, ["弹球比赛"], []);
+    expect(rows[0]).toMatchObject({ key: "record:exact" });
+    expect(rows[0]?.fuzzy).toBeUndefined();
+    const fuzzy = rows.slice(1).map(r => r.key);
+    expect(fuzzy[0]).toBe("record:marble");
+    expect(rows[1]?.fuzzy).toEqual(expect.arrayContaining(["比赛"]));
+    expect(fuzzy).not.toContain("record:scatter");
+    // 英文、数字必须原样命中；两个字以内不做模糊
+    expect(findVideos(library, ["弹球比赛", "abc"], [])).toEqual([]);
+    expect(findVideos(library, ["弹球"], []).every(r => !r.fuzzy)).toBe(true);
+  });
+
+  it("「你是不是要找」只从本机话题和作者里找差一个字的词，且要能找到更多作品", () => {
+    const make = (id: string, topics: string[], author = "给你邦邦两拳") => ({ ...item, id, url: null, title: "视频", author, topics });
+    const library = buildVideoLibrary({ ...createEmptyPersonalRecords(), watch_history: [
+      make("a", ["弹珠比赛"]), make("b", ["弹珠比赛"]), make("c", ["健身减脂餐"])] }, []);
+    expect(suggestTerms(library, ["弹球比赛"])).toEqual([{ query: "弹珠比赛", count: 2 }]);
+    expect(suggestTerms(library, ["健身减肥餐"])).toEqual([{ query: "健身减脂餐", count: 1 }]);
+    expect(suggestTerms(library, ["给你邦邦俩拳"])).toEqual([{ query: "给你邦邦两拳", count: 3 }]);
+    expect(suggestTerms(library, ["弹珠比赛"])).toEqual([]);
+    expect(suggestTerms(library, ["完全无关"])).toEqual([]);
   });
 });
