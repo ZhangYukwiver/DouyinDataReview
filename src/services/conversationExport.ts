@@ -36,7 +36,7 @@ export function buildConversationExport(conversation: ChatConversationSummary, m
     updatedAt: null,
   };
   const data = filterChatExport(buildDataExport(snapshot, { chat: true }), content, selfId, downloadVideos);
-  data.warnings.push(note ?? "仅包含此好友已保存的本地消息，不保证完整历史。语音未转写。");
+  data.warnings.push(note ?? "仅包含此好友已保存的本地消息，不保证完整历史。");
   if (content) data.warnings.push("导出内容：" + content.map(type => CHAT_EXPORT_TYPES[type]).join("、"));
   return data;
 }
