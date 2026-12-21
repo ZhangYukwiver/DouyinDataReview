@@ -11,7 +11,8 @@ Object.defineProperty(process, "resourcesPath", { value: path.resolve(process.ar
 const sample = fileURLToPath(new URL("../collector/fixtures/video-analysis/cut-and-tone.mp4", import.meta.url));
 const temporary = await mkdtemp(path.join(tmpdir(), "packaged-media-"));
 try {
-  assert.deepEqual(await inspectVideo(sample), { hasAudio: true, durationMs: 2000 });
+  const { hasAudio, durationMs } = await inspectVideo(sample);
+  assert.deepEqual({ hasAudio, durationMs }, { hasAudio: true, durationMs: 2000 });
   const audio = path.join(temporary, "audio.mp3");
   assert.deepEqual(await extractAudio(sample, audio), { silent: false });
   assert.ok((await stat(audio)).size > 1000);

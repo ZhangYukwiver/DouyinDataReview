@@ -92,7 +92,9 @@ export async function verifyReleasePackage(resourcesDirectory, { sourceDirectory
       `Optional platform implementation in base installer: ${entry}`);
     if (entry.startsWith("node_modules/")) {
       const dependencyRoot = entry.split("/")[1];
-      assert(dependencyRoot === "playwright-core" || runtimeDependencyRoots.has(dependencyRoot), `Unexpected runtime dependency: ${entry}`);
+      // 本机转写：sherpa-onnx-node 和按平台装上的那一个原生包
+      assert(dependencyRoot === "playwright-core" || runtimeDependencyRoots.has(dependencyRoot)
+        || /^sherpa-onnx-(?:node|(?:darwin|linux|win)-(?:arm64|x64|ia32))$/u.test(dependencyRoot), `Unexpected runtime dependency: ${entry}`);
     }
   }
   assert(!entries.some((entry) => entry.startsWith("node_modules/@ffmpeg-installer/") || entry.startsWith("node_modules/@ffprobe-installer/")),
