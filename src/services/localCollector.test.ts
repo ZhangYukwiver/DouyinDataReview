@@ -275,6 +275,19 @@ describe("local collector client", () => {
     }));
   });
 
+  it("treats a response cut off mid-body as a retryable connection error, not an invalid status", async () => {
+    const failBody = (error: unknown) => vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(new ReadableStream({
+      start(controller) { controller.enqueue(new TextEncoder().encode('{"state":')); controller.error(error); },
+    }))));
+    failBody(new TypeError("terminated"));
+    await expect(getCollectorStatus("http://127.0.0.1:4765", "token")).rejects.toMatchObject({ code: "unreachable" });
+    failBody(new DOMException("aborted", "AbortError"));
+    await expect(getCollectorStatus("http://127.0.0.1:4765", "token")).rejects.toMatchObject({ code: "timeout" });
+    // 完整收到但不是 JSON，仍然算服务不兼容
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("<html>")));
+    await expect(getCollectorStatus("http://127.0.0.1:4765", "token")).rejects.toMatchObject({ code: "invalid_response" });
+  });
+
   it("reads and validates the loopback pairing code", async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ code: "12345678" }), {
       status: 200,

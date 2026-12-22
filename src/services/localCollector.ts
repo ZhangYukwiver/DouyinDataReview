@@ -1017,7 +1017,11 @@ async function requestJson(
         ...options.headers,
       },
     });
-    const payload = await response.json().catch(() => null) as unknown;
+    const payload = await response.json().catch((error: unknown) => {
+      // 内容传到一半断开或超时不是「返回了空内容」，抛出去按连不上/超时处理，轮询才会自动重试
+      if (response.ok && !(error instanceof SyntaxError)) throw error;
+      return null;
+    }) as unknown;
     if (!response.ok) {
       const errorCode = isObject(payload) && typeof payload.error === "string" ? payload.error : `http_${response.status}`;
       if (errorCode === "not_paired" && authToken && !renewed && await renewAfterExpiry(authToken)) {
