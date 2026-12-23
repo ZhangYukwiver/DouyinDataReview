@@ -716,14 +716,14 @@ export function SearchPage(props: SearchPageProps) {
       <Text style={st.h2}>视频内容索引</Text>
       {enabled ? <Pressable accessibilityRole="button" onPress={() => toggleSemantic(false)} style={[st.more, pointer]}><Text style={st.moreText}>关闭语义搜索</Text></Pressable> : null}
     </View>
-    <Text style={st.meta}>在本机把看过的视频转成文字，之后搜一句口播也能找到。音频和搜索词不离开这台电脑。</Text>
+    <Text style={st.meta}>在本机把看过的视频转成文字，之后搜一句口播也能找到，5 分钟以上的排在最后。音频和搜索词不离开这台电脑。</Text>
     {job && jobState !== "idle" ? <>
       <View style={st.indexHead}>
         <Text style={st.indexNumber}>{job.done}<Text style={st.indexTotal}> / {job.total}</Text></Text>
         <Text style={[st.meta, jobState === "paused" && { color: color.accentAction }]}>{jobState === "running" ? job.message || "处理中" : jobState === "paused" ? "已暂停" : "已完成"}</Text>
       </View>
       <View style={st.track}><View style={[st.trackFill, { width: `${job.total ? Math.max(2, job.done * 100 / job.total) : 0}%` }]} /></View>
-      <Text style={st.meta}>可搜 {job.indexed} · 没有口播 {job.empty}{job.failed ? ` · 失败 ${job.failed}` : ""}</Text>
+      <Text style={st.meta}>可搜 {job.indexed} · 没有口播 {job.empty}{job.skipped ? ` · 跳过 ${job.skipped}（无音轨或已下架）` : ""}{job.failed ? ` · 失败 ${job.failed}` : ""}</Text>
       {jobState === "paused" && job.message ? <Text style={st.metaStrong}>{job.message}</Text> : null}
     </> : null}
     <View style={st.searchFilters}>

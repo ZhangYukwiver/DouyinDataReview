@@ -105,6 +105,21 @@ describe("imported credentials without a running browser", () => {
     await expect(retry.collectRecordPages("liked_videos", () => false)).resolves.toBe(1);
     expect(http.fetch).toHaveBeenCalledTimes(4); expect(browser).not.toHaveBeenCalled();
   });
+  it("reuses a recent identity check only for audio tracks and repeats it after a rejection", async () => {
+    let reply = { payload: { status_code: 0, aweme_detail: { aweme_id: "1234567890", video: {} } } };
+    const { collector, http } = await fixture({ handler: url => url.pathname.includes("/query/user/") ? { payload: { status_code: 0, user_uid: "123" } } : reply });
+    const checks = () => http.fetch.mock.calls.filter(([url]) => String(url).includes("/query/user/")).length;
+    const audio = () => collector.downloadVideoForAnalysis("1234567890", new AbortController().signal, "audio").catch(error => error.code);
+    expect([await audio(), await audio(), checks()]).toEqual(["track_missing", "track_missing", 1]);
+    await collector.ensureDirectApi();
+    expect(checks()).toBe(2);
+    reply = { payload: { status_code: 8 } };
+    expect([await audio(), checks()]).toEqual(["login_required", 2]);
+    expect([await audio(), checks()]).toEqual(["login_required", 3]);
+    await collector.ensureDirectApi();
+    collector.directApi.verifiedAt -= 5 * 60 * 1000;
+    expect([await audio(), checks()]).toEqual(["login_required", 5]);
+  });
   it.each([401, 403])("stops the task if identity cannot be verified with HTTP %s and allows another check", async status => {
     const { collector, browser } = await fixture({ handler: () => ({ status }) });
     await expect(collector.ensureDirectApi()).rejects.toMatchObject({ code: "session_rejected" });

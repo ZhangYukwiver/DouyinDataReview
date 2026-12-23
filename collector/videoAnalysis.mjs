@@ -173,7 +173,8 @@ export class VideoAnalysis {
     return (await optional(() => stat(file)))?.isFile() ? file : null;
   }
 
-  start(videoId, body) {
+  // track 是提前下好的音轨，只给本机转写用，用完即删
+  start(videoId, body, track) {
     const dir = this.directory(videoId);
     const request = options(body);
     const existing = this.jobs.get(videoId);
@@ -196,7 +197,7 @@ export class VideoAnalysis {
       if (patch?.note) notes.set(stage, patch.note);
       Object.assign(view, { stage, message }, patch, notes.size ? { note: [...notes.values()].join(" ") } : null);
     };
-    job.done = this.run(videoId, dir, request, signal, update).then(() => {
+    job.done = this.run(videoId, dir, request, signal, update, track).then(() => {
       Object.assign(view, { status: "completed", stage: "done", message: "解析完成" });
     }, error => {
       Object.assign(view, signal.aborted ? { status: "cancelled", message: "解析已取消" } :
@@ -285,11 +286,11 @@ export class VideoAnalysis {
       message: item.status === "running" ? this.jobs.get(item.videoId)?.view.message ?? "" : item.message })) } : null };
   }
 
-  async runLocal(videoId, dir, request, signal, update) {
+  async runLocal(videoId, dir, request, signal, update, track) {
     if (!this.speech) throw fail("speech_unavailable", "当前平台不支持本机转写。");
     await mkdir(dir, { recursive: true, mode: 0o700 });
-    let source = await this.cachedSource(videoId);
-    let downloadedSource;
+    let source = await this.cachedSource(videoId) ?? track;
+    let downloadedSource = track;
     try {
       if (!source) {
         update("download", "正在从抖音读取音轨");
@@ -317,10 +318,38 @@ export class VideoAnalysis {
     }
   }
 
-  async run(videoId, dir, request, signal, update) {
+  // 在线转写仍复用已转换的 MP3，切换转写服务或断点续跑时无需重新拉取音轨。
+  async prepareAudio(videoId, dir, source, media, signal, update) {
+    const audio = path.join(dir, "audio.mp3");
+    const info = path.join(dir, "audio.json");
+    const cached = await readJson(info);
+    if (cached && (media || cached.durationMs) && (cached.silent || await optional(() => stat(audio)))) {
+      return { ...cached, audio };
+    }
+    let track;
+    try {
+      if (!source) {
+        update("download", "正在从抖音读取音轨");
+        track = await this.downloadSpeech(videoId, dir, signal);
+        media = await this.media.inspectVideo(track, signal);
+      }
+      update("audio", "正在提取音轨");
+      let data;
+      await atomic(audio, async temp => {
+        const { silent } = await this.media.extractAudio(source ?? track, temp, signal, media);
+        data = { durationMs: media.durationMs, silent };
+      }, signal);
+      await save(info, data, signal);
+      return { audio, ...data };
+    } finally {
+      if (track) await rm(track, { force: true });
+    }
+  }
+
+  async run(videoId, dir, request, signal, update, track) {
     const output = key => path.join(dir, "results", `${key}.json`);
     const saved = await readJson(output(request.key));
-    if (request.engine === "local") return saved ? undefined : this.runLocal(videoId, dir, request, signal, update);
+    if (request.engine === "local") return saved ? undefined : this.runLocal(videoId, dir, request, signal, update, track);
     // 分镜脚本优先让模型看整段视频：另配了视频模型就用它，没配就试上面的模型（本机 Codex / Claude Code 收不了）；
     // 以前按关键帧拆的不拦着重拆
     const wantWatch = request.kind === "script" && (request.videoConfig || !request.config.runtime);
@@ -329,8 +358,10 @@ export class VideoAnalysis {
     const redo = watch ? saved?.source !== "video" : request.kind === "notes" && saved?.article && saved.figures === undefined;
     if (saved && !redo) return;
     signal.throwIfAborted();
-    const source = path.join(dir, "source.mp4");
-    if (!await optional(() => stat(source))) {
+    let source = await this.cachedSource(videoId);
+    const audioOnly = request.kind === "transcript" && this.downloadSpeech;
+    if (!source && !audioOnly) {
+      source = path.join(dir, "source.mp4");
       update("download", "正在下载原片");
       const file = await this.download(videoId, signal);
       await atomic(source, async temp => {
@@ -342,26 +373,20 @@ export class VideoAnalysis {
       }, signal);
     }
     const metadataFile = path.join(dir, "media.json");
-    let media = await readJson(metadataFile);
-    if (!media) {
+    let media = source && await readJson(metadataFile);
+    if (source && !media) {
       media = await this.media.inspectVideo(source, signal);
       await save(metadataFile, media, signal);
     }
-    await this.readCaptions(source, media, dir, signal, update);
+    if (source) await this.readCaptions(source, media, dir, signal, update);
     const transcriptRequest = options({ kind: "transcript", engine: request.engine, title: request.title });
     let transcript = await readJson(output(transcriptRequest.key));
     if (!transcript) {
       let entries = [];
-      if (media.hasAudio) {
-        const audio = path.join(dir, "audio.mp3");
-        const info = path.join(dir, "audio.json");
-        let audioInfo = await readJson(info);
-        if (!audioInfo || (!audioInfo.silent && !await optional(() => stat(audio)))) {
-          update("audio", "正在提取音轨");
-          await atomic(audio, async temp => { audioInfo = await this.media.extractAudio(source, temp, signal, media); }, signal);
-          await save(info, audioInfo, signal);
-        }
-        if (!audioInfo.silent) {
+      if (!source || media.hasAudio) {
+        const { audio, silent, durationMs } = await this.prepareAudio(videoId, dir, source, media, signal, update);
+        media ??= { durationMs };
+        if (!silent) {
           const longAudio = media.durationMs > AUDIO_CHUNK_TARGET_MS + 30_000 && typeof this.media.extractAudioChunk === "function";
           try {
             if (longAudio) {
@@ -372,7 +397,7 @@ export class VideoAnalysis {
             }
           } catch (error) {
             // Qwen3-ASR 是首选，但它是公共服务，额度用完或连不上时改用必剪：
-            // 整件事按必剪重跑（原片、音轨都已在本机），结果记在必剪名下，面板按 resultKey 跟过去
+            // 按必剪重跑，复用本机音轨，结果记在必剪名下，面板按 resultKey 跟过去
             if (request.engine !== "qwen" || error.fallbackAttempted || signal.aborted) throw error;
             const fallback = { ...request, engine: "bcut", key: request.key.replace("-qwen", "-bcut") };
             update("asr", "Qwen3-ASR 这次没转写成功，改用必剪", { engine: "bcut", resultKey: fallback.key,

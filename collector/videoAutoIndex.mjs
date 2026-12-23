@@ -8,8 +8,12 @@ import { VideoIndexEncoder } from "./videoIndexEncoder.mjs";
 import indexText from "./videoIndexText.js";
 
 const { videoDescription, videoSegments } = indexText;
-const stopCodes = new Set(["login_required", "direct_session_missing", "session_rejected", "account_mismatch", "verification_required",
+const stopCodes = new Set(["login_required", "browser_reconnect_required", "direct_session_missing", "session_rejected", "account_mismatch", "verification_required",
   "platform_rejected", "rate_limited", "videos_read_disabled", "model_download_failed", "speech_unavailable", "ENOSPC"]);
+// 重试也不会有结果，跳过后不再碰
+const skipCodes = new Set(["track_missing", "content_removed"]);
+// 长视频条数少，却占了大半的转写时间，放最后，其余的能早点搜到
+const LONG_SECONDS = 300;
 
 export function recentVideos(records, limit) {
   const videos = new Map();
@@ -20,7 +24,8 @@ export function recentVideos(records, limit) {
     const previous = videos.get(videoId);
     if (!previous || record.occurredAt > previous.occurredAt) videos.set(videoId, { ...record, videoId });
   }
-  return [...videos.values()].sort((a, b) => (b.occurredAt ?? "").localeCompare(a.occurredAt ?? "")).slice(0, limit || undefined);
+  return [...videos.values()].sort((a, b) => (b.occurredAt ?? "").localeCompare(a.occurredAt ?? "")).slice(0, limit || undefined)
+    .sort((a, b) => (a.durationSeconds >= LONG_SECONDS) - (b.durationSeconds >= LONG_SECONDS));
 }
 
 // 每个账号一条队列。任务只记录范围和已完成的编号，原文和可复用的向量仍由解析库、搜索缓存保存。
@@ -34,6 +39,7 @@ export class VideoAutoIndex {
     this.limit = 100;
     this.total = 0;
     this.finished = new Map();
+    this.retrying = new Set();
     this.message = "";
     this.writes = Promise.resolve();
   }
@@ -50,7 +56,7 @@ export class VideoAutoIndex {
   }
 
   view() {
-    const counts = { indexed: 0, empty: 0, failed: 0 };
+    const counts = { indexed: 0, empty: 0, skipped: 0, failed: 0 };
     for (const value of this.finished.values()) counts[value]++;
     const model = [this.analysis.speech?.model, this.encoder.model].find(entry => entry?.state.status === "downloading");
     const message = this.status === "running" && model ? `下载${model.label} ${Math.floor(model.state.received * 100 / model.state.total)}%` : this.message;
@@ -80,11 +86,13 @@ export class VideoAutoIndex {
       } else await this.save();
     } else {
       if (this.task) throw new AssistantError("index_busy", "正在建索引，请先暂停。", 409);
+      // 以前失败过的会连着重试，再失败不算连续失败，否则攒够三条就每次都停在同一处
+      this.retrying = new Set([...this.finished.keys()].filter(id => this.finished.get(id) === "failed"));
       if (action === "start" && [100, 500, 0].includes(limit)) {
         this.limit = limit;
         this.finished.clear();
       } else if (action === "resume" && this.status === "paused" || action === "retry" && this.status === "ready") {
-        for (const [id, value] of this.finished) if (value === "failed") this.finished.delete(id);
+        for (const id of this.retrying) this.finished.delete(id);
       } else throw new AssistantError("invalid_request", "请选择索引范围或有效的任务操作。");
       this.status = "ready";
       this.message = "";
@@ -119,6 +127,13 @@ export class VideoAutoIndex {
     });
   }
 
+  // 已有逐字稿或原片的不用下，返回 null
+  async fetchTrack(id, signal) {
+    if ((await this.analysis.results(id)).some(r => r.kind === "transcript") || await this.analysis.cachedSource(id)) return null;
+    while (this.collector.visibleBrowserWorkRunning()) await delay(1000, undefined, { signal });
+    return this.analysis.downloadSpeech(id, null, signal);
+  }
+
   async run(signal) {
     const { collector } = this;
     this.revision = collector.store.recordsRevision;
@@ -126,19 +141,25 @@ export class VideoAutoIndex {
     this.total = rows.length;
     const ids = new Set(rows.map(r => r.videoId));
     for (const id of this.finished.keys()) if (!ids.has(id)) this.finished.delete(id);
+    const todo = rows.filter(r => !this.finished.has(r.videoId));
     let errors = 0;
-    for (const record of rows) {
+    let ahead;
+    for (const [i, record] of todo.entries()) {
       const id = record.videoId;
-      if (this.finished.has(id)) continue;
       signal.throwIfAborted();
       collector.assertReadPermission("videos");
       let results = await this.analysis.results(id);
       if (!results.some(r => r.kind === "transcript")) {
-        while (this.analysis.jobs.get(id)?.view.status === "running" || collector.visibleBrowserWorkRunning()) await delay(1000, undefined, { signal });
-        signal.throwIfAborted();
         this.message = "正在本机转写";
         try {
-          const pending = this.analysis.start(id, { kind: "transcript", engine: "local", title: record.title });
+          const track = await (ahead?.id === id ? ahead.track : this.fetchTrack(id, signal));
+          // 转写时先把下一条的音轨下好。只提前一条，播放视频时不用多等；没用上的由下载任务到期清理
+          const next = todo[i + 1]?.videoId;
+          ahead = next && { id: next, track: this.fetchTrack(next, signal) };
+          ahead?.track.catch(() => {});
+          while (this.analysis.jobs.get(id)?.view.status === "running" || collector.visibleBrowserWorkRunning()) await delay(1000, undefined, { signal });
+          signal.throwIfAborted();
+          const pending = this.analysis.start(id, { kind: "transcript", engine: "local", title: record.title }, track);
           const job = this.analysis.jobs.get(id);
           const cancel = () => job.controller.abort();
           signal.addEventListener("abort", cancel, { once: true });
@@ -149,7 +170,13 @@ export class VideoAutoIndex {
           errors = 0;
         } catch (error) {
           signal.throwIfAborted();
-          if (stopCodes.has(error.code) || ++errors >= 3) throw error;
+          if (skipCodes.has(error.code)) {
+            errors = 0;
+            this.finished.set(id, "skipped");
+            if (this.finished.size % 10 === 0) await this.save();
+            continue;
+          }
+          if (stopCodes.has(error.code) || !this.retrying.has(id) && ++errors >= 3) throw error;
           this.finished.set(id, "failed");
           await this.save();
           continue;

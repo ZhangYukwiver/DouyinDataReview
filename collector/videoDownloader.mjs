@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { mkdir, mkdtemp, open, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -8,6 +8,7 @@ import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { zipSync } from "fflate";
 import { makeVideoDetailEvidence, makeVideoMediaEvidence } from "./videoEvidence.mjs";
+import { probeVideo } from "./videoAnalysisMedia.mjs";
 import downloadModes from "./downloadModes.json" with { type: "json" };
 
 const MAX_SOURCE_URL_LENGTH = 2_048;
@@ -36,7 +37,7 @@ const MEDIA_HOSTS = [
   "video-web-cn.douyin.com",
 ];
 
-// 图文的图片和配乐在另外两个 CDN 上，只用于图文，不参与视频地址挑选
+// 图片和原声 CDN 不参与视频地址挑选。
 const IMAGE_HOSTS = ["douyinpic.com"];
 const MUSIC_HOSTS = ["douyinstatic.com"];
 
@@ -162,6 +163,30 @@ export function isAllowedMediaUrl(value) {
 }
 
 const list = (value) => Array.isArray(value) ? value : [];
+
+const missingAudio = () => new VideoDownloadError("track_missing", "没有可用的独立音轨，已跳过，未下载视频。", { retryable: false });
+
+// 只认作品详情明确提供的音轨。play_addr 可能是完整视频，music 也可能只是借用的配乐。
+function audioCandidates(detail, durationSeconds) {
+  const tracks = new Map();
+  const add = (url, extension, hosts, size = 0) => {
+    if (isHttpsUrlOn(url, hosts) && !tracks.has(url)) {
+      tracks.set(url, { url, type: "audio", source: "detail-json", extension, totalBytes: size, durationSeconds });
+    }
+  };
+  for (const track of list(detail.video?.bit_rate_audio)) {
+    const meta = track?.audio_meta;
+    if (meta?.media_type !== "audio") continue;
+    for (const url of [meta.url_list?.main_url, meta.url_list?.backup_url]) {
+      add(url, ".m4a", MEDIA_HOSTS, numberOrZero(meta.size));
+    }
+  }
+  const music = detail.music;
+  if (music?.is_original_sound === true && durationSeconds && music.duration > 0 && Math.abs(music.duration - durationSeconds) <= 2) {
+    for (const url of list(music.play_url?.url_list)) add(url, ".mp3", MUSIC_HOSTS);
+  }
+  return [...tracks.values()];
+}
 
 /**
  * 图文作品：每张图取无水印地址（有 jpeg 用 jpeg），实况照片带上它那段短视频，再加上配乐。
@@ -498,11 +523,21 @@ async function discoverDirectVideo(api, sourceUrl, { signal, onEvidence, quality
     reason: detailAccess.reason,
     businessStatus: typeof payload?.status_code === "number" ? payload.status_code : undefined,
   }));
-  if (!detailAccess.accessible) throw new VideoDownloadError("content_unavailable", "当前详情接口未确认该作品可访问，已停止下载。", { retryable: false });
+  if (!detailAccess.accessible) {
+    // status_deleted、status_self_see 这类原因说的是作品自己的状态，才算作品没了；空详情没说原因，不能当成已删除
+    if (/^status_/u.test(payload?.filter_detail?.filter_reason ?? "")) throw new VideoDownloadError("content_removed", "作品已删除或不可见。", { retryable: false });
+    throw new VideoDownloadError("content_unavailable", "当前详情接口未确认该作品可访问，已停止下载。", { retryable: false });
+  }
   const metadata = extractDouyinMetadata(payload, canonicalUrl);
-  const candidates = collectDouyinMediaCandidates(payload);
   const album = extractDouyinAlbum(payload);
   const article = album ? null : extractDouyinArticle(payload);
+  if (mode === "audio") {
+    if (album || article) throw missingAudio();
+    const candidates = audioCandidates(payload.aweme_detail ?? payload, metadata.durationSeconds);
+    if (!candidates.length) throw missingAudio();
+    return { sourceUrl: normalizeDouyinVideoUrl(sourceUrl), canonicalUrl, ...metadata, media: candidates[0], candidates };
+  }
+  const candidates = collectDouyinMediaCandidates(payload);
   const media = album || article ? null : selectDouyinMediaCandidate(candidates, quality, mode, { maxBytes });
   if (!media && !album && !article) throw new VideoDownloadError("media_not_found", "作品接口没有返回可播放的媒体地址。");
   return { sourceUrl: normalizeDouyinVideoUrl(sourceUrl), canonicalUrl, ...metadata, media, ...album, ...article, candidates };
@@ -517,8 +552,10 @@ export async function discoverDouyinVideo(context, sourceUrl, {
   mode = "combined",
   maxBytes,
 } = {}) {
-  if (context?.directApi) return discoverDirectVideo(context, sourceUrl, { signal, onEvidence, quality, mode, maxBytes });
   signal?.throwIfAborted();
+  if (context?.directApi) return discoverDirectVideo(context, sourceUrl, { signal, onEvidence, quality, mode, maxBytes });
+  // 打开作品页会触发播放器拉取视频，音频任务只走详情接口。
+  if (mode === "audio") throw missingAudio();
   const normalizedSourceUrl = normalizeDouyinVideoUrl(sourceUrl);
   if (!context || typeof context.newPage !== "function") {
     throw new VideoDownloadError("browser_unavailable", "登录会话当前不可用。");
@@ -743,7 +780,9 @@ export async function downloadMediaFile({
   maxBytes = MAX_MEDIA_BYTES,
   timeoutMs = DEFAULT_DOWNLOAD_TIMEOUT_MS,
 } = {}) {
-  if (!media || !isAllowedMediaUrl(media.url)) {
+  const audio = media?.type === "audio";
+  const hosts = audio && media.extension === ".mp3" ? MUSIC_HOSTS : MEDIA_HOSTS;
+  if (!media || !isHttpsUrlOn(media.url, hosts)) {
     throw new VideoDownloadError("invalid_media_url", "抖音媒体地址不在允许范围内。", { retryable: false });
   }
   if (!outputDirectory || !fileName) {
@@ -758,7 +797,7 @@ export async function downloadMediaFile({
   await mkdir(outputDirectory, { recursive: true, mode: 0o700 });
   try {
     const existing = await stat(finalPath);
-    if (existing.size > 0 && await hasVideoSignature(finalPath)) {
+    if (!audio && existing.size > 0 && await hasVideoSignature(finalPath)) {
       return { filePath: finalPath, fileName: safeName, bytes: existing.size, skipped: true };
     }
   } catch {
@@ -803,12 +842,12 @@ export async function downloadMediaFile({
     requestStartedAt = new Date().toISOString();
     const { response } = await fetchAllowedMedia({
       url: media.url,
-      hosts: MEDIA_HOSTS,
+      hosts,
       signal: controller.signal,
       headersForUrl: async (targetUrl) => {
-        const cookies = await fetchCookieHeader(context, targetUrl);
+        const cookies = audio ? "" : await fetchCookieHeader(context, targetUrl);
         return {
-          Accept: "video/mp4,video/*;q=0.9,*/*;q=0.8",
+          Accept: audio ? "audio/*,video/mp4,*/*;q=0.8" : "video/mp4,video/*;q=0.9,*/*;q=0.8",
           Referer: referer,
           ...(userAgent ? { "User-Agent": userAgent } : {}),
           ...(cookies ? { Cookie: cookies } : {}),
@@ -854,7 +893,14 @@ export async function downloadMediaFile({
       limiter,
       createWriteStream(temporaryPath, { flags: "wx", mode: 0o600 }),
     );
-    if (!(await hasVideoSignature(temporaryPath))) {
+    if (audio) {
+      // CDN 的独立 AAC 也会标 video/mp4，以实际轨道和时长为准。
+      const info = await probeVideo(temporaryPath, controller.signal).catch(() => null);
+      controller.signal.throwIfAborted();
+      if (info?.audioOnlyCodec !== (media.extension === ".mp3" ? "mp3" : "aac")
+        || !info.durationMs || (media.durationSeconds && Math.abs(info.durationMs / 1000 - media.durationSeconds) > 2)
+        || (media.totalBytes && bytes !== media.totalBytes)) throw missingAudio();
+    } else if (!(await hasVideoSignature(temporaryPath))) {
       evidenceOutcome = "invalid_media";
       throw new VideoDownloadError("invalid_media", "下载结果不是可识别的视频文件。", { retryable: false });
     }
@@ -916,6 +962,23 @@ async function downloadImageAlbum({ images, outputDirectory, fileName, referer, 
   const zip = zipSync(files);
   await writeFile(filePath, zip, { mode: 0o600 });
   return { filePath, fileName, bytes: zip.length, skipped: false };
+}
+
+async function downloadAudioTrack(options, candidates) {
+  let lastError;
+  for (const media of candidates) {
+    options.signal?.throwIfAborted();
+    try {
+      // 转写结束会删除临时文件，不能与用户同时保存的音轨共用路径。
+      const file = await downloadMediaFile({ ...options, media, fileName: randomUUID() + media.extension,
+        maxBytes: Math.min(options.maxBytes, media.totalBytes || Infinity) });
+      return { ...file, media, fileName: path.parse(options.fileName).name + "-音频" + media.extension };
+    } catch (error) {
+      if (!(error instanceof VideoDownloadError) || error.code === "download_aborted") throw error;
+      lastError = error;
+    }
+  }
+  throw lastError ?? missingAudio();
 }
 
 // 在任务自己的目录内逐轨封装，保留编码和时间戳。整组文件准备好之后才交给保存端。
@@ -995,6 +1058,7 @@ export async function downloadDouyinVideo({
     : fileName.replace(/\.mp4$/u, media.resolution ? `-${media.resolution}p.mp4` : "-清晰度未知.mp4");
   const referer = parsed.canonicalUrl || "https://www.douyin.com/";
   const options = { context, outputDirectory, referer, signal, onProgress, onEvidence, maxBytes, timeoutMs };
+  if (mode === "audio") return { ...parsed, ...await downloadAudioTrack({ ...options, fileName }, parsed.candidates) };
   if (mode !== "combined") {
     if (parsed.images) throw new VideoDownloadError("not_video", "这是图文作品，请选择默认下载方式保存图片。", { retryable: false });
     return { ...parsed, ...await downloadSelectedTracks({ ...options, media: parsed.media, fileName: nameFor(parsed.media) }, mode) };

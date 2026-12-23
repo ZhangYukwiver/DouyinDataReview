@@ -227,7 +227,7 @@ async function sendVideoFile(response, filePath, fileName, playbackRequest = nul
     }
   }
   response.writeHead(range ? 206 : 200, {
-    "Content-Type": ({ ".zip": "application/zip", ".m4a": "audio/mp4" })[path.extname(safeName)] ?? "video/mp4",
+    "Content-Type": ({ ".zip": "application/zip", ".m4a": "audio/mp4", ".mp3": "audio/mpeg" })[path.extname(safeName)] ?? "video/mp4",
     "Content-Length": end - start + 1,
     ...(playbackRequest ? { "Accept-Ranges": "bytes" } : { "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(safeName)}` }),
     ...(range ? { "Content-Range": `bytes ${start}-${end}/${file.size}` } : {}),
@@ -366,7 +366,8 @@ export async function startCollectorServer({
     };
     next.speech = new LocalSpeech(dataDirectory);
     next.videoAnalysis = new VideoAnalysis({ directory, localAi, speech: next.speech, readSubtitles: true,
-      download: (id, signal) => next.downloadVideoForAnalysis(id, signal), downloadSpeech: (id, _temp, signal) => next.downloadVideoForAnalysis(id, signal) });
+      download: (id, signal) => next.downloadVideoForAnalysis(id, signal),
+      downloadSpeech: (id, _temp, signal) => next.downloadVideoForAnalysis(id, signal, "audio") });
     next.knowledge = new KnowledgeBase({ analysisRoot: next.videoAnalysis.root, directory, localAi });
     next.autoIndex = new VideoAutoIndex(next, embeddingModel);
     await next.autoIndex.restore();

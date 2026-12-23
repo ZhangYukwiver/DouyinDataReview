@@ -41,6 +41,7 @@ export interface VideoAutoIndexState {
   done: number;
   indexed: number;
   empty: number;
+  skipped: number;
   failed: number;
   message: string;
 }

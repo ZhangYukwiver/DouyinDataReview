@@ -86,6 +86,7 @@ const LEGACY_CHAT_RECEPTION_WARNING = "聊天实时接收：整理历史后保�
 const DIRECT_COMPLETE_WARNING_PREFIX = "无界面读取完成：";
 const DOWNLOAD_JOB_RETENTION_MS = 30 * 60 * 1_000;
 const DOWNLOAD_JOB_LIMIT = 64;
+const IDENTITY_REUSE_MS = 5 * 60 * 1_000;
 // 读取让着前台：刷视频、探索、下载这几秒内有过请求，整份读取和聊天历史就先不翻下一页
 const FOREGROUND_QUIET_MS = 5_000;
 
@@ -583,6 +584,7 @@ export class DouyinCollector {
   externalSessionError(error, { fromRequest = false } = {}) {
     if (!["direct_session_missing", "write_credentials_missing", "login_required", "im_login_required", "session_rejected",
       "verification_required", "account_mismatch", "template_missing", "template_invalid", "template_mismatch"].includes(error?.code)) return error;
+    if (this.directApi) this.directApi.verifiedAt = 0;
     if (this.externalSessionState === "exporting") {
       const problem = new DirectHistoryError("browser_import_failed", `浏览器账号已识别，但凭据导入未完成。${error.message}`);
       problem.cause = error;
@@ -793,13 +795,15 @@ export class DouyinCollector {
     return session;
   }
 
-  async ensureDirectApi({ history = false, security = false, signal } = {}) {
+  async ensureDirectApi({ history = false, security = false, recent = false, signal } = {}) {
     if (history) this.assertReadPermission("videos");
     signal?.throwIfAborted();
     // 卡在「需要重连」时沿用当初的原因，别让后面每次重试都变成笼统的一句
     if (this.externalSessionState === "reconnect_required" && !this.externalConnection?.connected)
       throw this.reconnectError(this.reconnectCause);
     if (this.accountMismatch) throw accountMismatchError();
+    // 换了登录 directApi 会重建，被抖音拒绝过也会清掉时间，这两种情况都要重新核对
+    if (recent && Date.now() - this.directApi?.verifiedAt < IDENTITY_REUSE_MS) return this.directApi;
     if (this.directApiPromise) {
       const api = await this.directApiPromise;
       if (security) await this.ensureDirectWriteCredentials(api, signal);
@@ -856,6 +860,7 @@ export class DouyinCollector {
           await this.ensureDirectWriteCredentials(this.directApi, signal);
         const identity = await this.directApi.verifyIdentity(this.accountUid, signal);
         await this.applyAccountIdentity(identity);
+        if (this.directApi) this.directApi.verifiedAt = Date.now();
         return this.directApi;
       } catch (error) {
         if (error?.code === "account_mismatch") this.accountMismatch = true;
@@ -1130,9 +1135,10 @@ export class DouyinCollector {
   }
 
   /** 复用播放器的下载队列和账号权限；取消解析只影响它自己发起的下载。 */
-  async downloadVideoForAnalysis(videoId, signal) {
+  async downloadVideoForAnalysis(videoId, signal, mode = "combined") {
     signal.throwIfAborted();
     const { id } = this.startVideoDownload(`https://www.douyin.com/video/${videoId}`, {
+      mode,
       maxBytes: ANALYSIS_MAX_MEDIA_BYTES,
       timeoutMs: ANALYSIS_DOWNLOAD_TIMEOUT_MS,
     });
@@ -1238,7 +1244,8 @@ export class DouyinCollector {
         throw new VideoDownloadError("collector_busy", "采集器正在执行其他任务，请稍后再试。", { retryable: true });
       }
       try {
-        context = await this.ensureDirectApi({ signal: controller.signal });
+        // 音轨不登录也拿得到，后台一条接一条取时不用条条核对账号
+        context = await this.ensureDirectApi({ signal: controller.signal, recent: job.mode === "audio" });
       } catch (error) {
         operation.statusRevisionAfterLaunch = this.statusRevision;
         throw error;
