@@ -37,7 +37,7 @@
       "name": "更新日志与版本发布记录 · DouyinDataReview",
       "description": "DouyinDataReview 各版本更新日志与改动说明，涵盖多平台扩展、知识库、推荐流控制、私信、视频解析与年度报告等演进记录。",
       "inLanguage": "zh-CN",
-      "dateModified": "2026-12-21",
+      "dateModified": "2026-12-24",
       "isPartOf": {
         "@id": "https://zhangyukwiver.github.io/DouyinDataReview/#website"
       },
@@ -97,6 +97,17 @@ footer{margin-top:48px;font-size:14px;color:var(--sub)}
 <p class="sub" id="state">下方已包含发版时静态预渲染的最近版本记录；浏览器也会尝试从 <a href="https://github.com/ZhangYukwiver/DouyinDataReview/releases">GitHub 发布页</a> 同步更新的发布记录。</p>
 <div id="list">
 <!-- geo:changelog:start -->
+<section aria-labelledby="v1.57.1">
+<h2 id="v1.57.1">v1.57.1 修复后台视频索引卡住，转写更快</h2>
+<p class="sub">2026-12-24 发布 · <a href="https://github.com/ZhangYukwiver/DouyinDataReview/releases/tag/v1.57.1">发布页与安装包</a></p>
+<ul>
+  <li>修复后台视频索引点「继续」后总停在同一处的问题。已删除、不可见或没有独立音轨的视频会直接跳过，不再反复重试，搜索页会显示跳过了多少条。</li>
+  <li>后台视频索引更快：转写时提前下载下一条音轨，也不再逐条核对账号。5 分钟以上的视频排到最后，短视频能更早搜到。</li>
+  <li>转写和「仅音频」下载只取作品自带的独立音轨，不再下载整片，音频保存为 M4A 或 MP3。没有独立音轨的作品会提示并跳过，学习笔记和分镜脚本不受影响。</li>
+  <li>「多平台总览看板」的明细里可以隐藏单块，之后随时能恢复。修复私信条数位数较多时盖住右侧内容的问题。</li>
+  <li>采集服务的响应中途断开或超时后会自动重试，不再弹出「采集服务状态无效」。</li>
+</ul>
+</section>
 <section aria-labelledby="v1.57.0">
 <h2 id="v1.57.0">v1.57.0 找回看过的视频、本机转写与聊天媒体导出</h2>
 <p class="sub">2026-12-21 发布 · <a href="https://github.com/ZhangYukwiver/DouyinDataReview/releases/tag/v1.57.0">发布页与安装包</a></p>
@@ -251,16 +262,6 @@ footer{margin-top:48px;font-size:14px;color:var(--sub)}
   <li>导出数据会带上每条记录所在的文件夹。</li>
   <li>视频解析用接口模式识别关键帧时，一次发 6 张，更快。</li>
   <li>去掉了「抖音手机推荐流」的导出。</li>
-</ul>
-</section>
-<section aria-labelledby="v1.46.0">
-<h2 id="v1.46.0">v1.46.0 收藏夹和抖音同步，读取和导出可以选范围</h2>
-<p class="sub">2026-11-11 发布 · <a href="https://github.com/ZhangYukwiver/DouyinDataReview/releases/tag/v1.46.0">发布页与安装包</a></p>
-<ul>
-  <li>读取收藏时会按抖音上原有的收藏夹自动分好文件夹。打开「设置 → 隐私 → 允许在抖音上操作」后，在应用里新建、改名、删除收藏栏的文件夹，或把视频放进、移出，都会同步到抖音的收藏夹；删收藏夹、移出收藏夹都不会取消收藏。</li>
-  <li>应用里新建的抖音收藏夹默认私密，名字最多 15 个字。喜欢和观看历史的文件夹仍只存在本机。</li>
-  <li>读取时可以只勾观看历史、喜欢、收藏中的几类，下次读取会记住选择。</li>
-  <li>导出数据可以选全部、近一年、近 30 天或近 7 天；时间范围只筛观看历史和聊天，喜欢和收藏没有时间，会整份导出。</li>
 </ul>
 </section>
 <!-- geo:changelog:end -->
