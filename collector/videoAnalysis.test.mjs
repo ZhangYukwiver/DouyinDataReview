@@ -41,6 +41,47 @@ async function run(service, request, videoId = "123") {
   return service.view(videoId);
 }
 const answer = text => Response.json({ choices: [{ message: { content: JSON.stringify(text) } }] });
+
+it.each(["local", "qwen", "bcut"])("does not fetch the original video for a %s transcript without an audio track", async engine => {
+  const downloadSpeech = vi.fn(async () => { throw Object.assign(new Error("无独立音轨"), { code: "track_missing" }); });
+  const { service, deps } = await setup(true, [], { speech: {}, downloadSpeech });
+  const { job } = await run(service, input("transcript", { engine }));
+  expect(job).toMatchObject({ status: "failed", errorCode: "track_missing" });
+  expect(downloadSpeech).toHaveBeenCalledOnce();
+  expect(deps.download).not.toHaveBeenCalled();
+  expect(deps.transcribe).not.toHaveBeenCalled();
+});
+
+it("transcribes a track fetched ahead without downloading it again, then removes it", async () => {
+  const downloadSpeech = vi.fn(), transcribe = vi.fn(async () => [{ startMs: 0, endMs: 1000, text: "原声" }]);
+  const { service, deps } = await setup(true, [], { speech: { transcribe }, downloadSpeech });
+  const track = path.join(deps.directory, "ahead.m4a");
+  await writeFile(track, "audio");
+  await service.start("123", input("transcript", { engine: "local" }), track);
+  await service.jobs.get("123").done;
+  expect((await service.view("123")).job).toMatchObject({ status: "completed" });
+  expect(transcribe.mock.calls[0][0]).toBe(track);
+  expect(downloadSpeech).not.toHaveBeenCalled();
+  expect(await readdir(deps.directory)).not.toContain("ahead.m4a");
+});
+
+it("reuses the converted audio when Qwen falls back to Bcut and releases the temporary track", async () => {
+  const downloadSpeech = vi.fn(async () => {
+    const file = path.join(deps.directory, "download.m4a");
+    await writeFile(file, "audio");
+    return file;
+  });
+  const { service, deps } = await setup(true, [0], { downloadSpeech });
+  deps.transcribe.mockRejectedValueOnce(new Error("busy"));
+  const { job } = await run(service, input("transcript", { engine: "qwen" }));
+  expect(job).toMatchObject({ status: "completed", engine: "bcut" });
+  expect(downloadSpeech).toHaveBeenCalledOnce();
+  expect(deps.download).not.toHaveBeenCalled();
+  expect(deps.media.extractAudio).toHaveBeenCalledOnce();
+  expect(await readdir(deps.directory)).not.toContain("download.m4a");
+  expect(await service.cachedSource("123")).toBeNull();
+});
+
 const frameTimes = init => JSON.parse(init.body).messages[1].content
   .filter(item => item.type === "image_url")
   .map(item => Number(Buffer.from(item.image_url.url.split(",")[1], "base64").toString("utf8")));

@@ -1,5 +1,7 @@
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createHash } from "node:crypto";
+import { execFileSync, spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { unzipSync } from "fflate";
@@ -43,6 +45,58 @@ describe("normalizeDouyinVideoUrl", () => {
     expect(() => normalizeDouyinVideoUrl("http://www.douyin.com/video/1")).toThrowError(VideoDownloadError);
     expect(() => normalizeDouyinVideoUrl("https://user:pass@www.douyin.com/video/1")).toThrowError(VideoDownloadError);
     expect(() => normalizeDouyinVideoUrl("https://www.douyin.com:8443/video/1")).toThrowError(VideoDownloadError);
+  });
+});
+
+describe("direct audio downloads", () => {
+  const sourceUrl = "https://www.douyin.com/video/12345678";
+  const video = "https://v11-weba.douyinvod.com/combined.mp4";
+  const main = "https://v11-weba.douyinvod.com/audio";
+  const backup = "https://v26-web.douyinvod.com/audio";
+  const original = "https://sf11-cdn-tos.douyinstatic.com/original";
+  const track = { audio_meta: { media_type: "audio", url_list: { main_url: main, backup_url: backup } } };
+  const music = { is_original_sound: true, duration: 2, play_url: { url_list: [original] } };
+  async function download(tracks, sound) {
+    const outputDirectory = await mkdtemp(path.join(tmpdir(), "direct-audio-"));
+    temporaryDirectories.push(outputDirectory);
+    const context = { directApi: true, request: async () => ({ aweme_detail: {
+      aweme_id: "12345678", music: sound, video: { duration: 2000, play_addr: { url_list: [video] }, bit_rate_audio: tracks },
+    } }) };
+    return downloadDouyinVideo({ context, sourceUrl, outputDirectory, mode: "audio" });
+  }
+
+  it("never requests the video, borrowed music or a truncated original when audio is missing", async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    await expect(download(null, { ...music, is_original_sound: false })).rejects.toMatchObject({ code: "track_missing" });
+    await expect(download([], { ...music, duration: 30 })).rejects.toMatchObject({ code: "track_missing" });
+    await expect(download([{ audio_meta: { media_type: "video", url_list: { main_url: video } } }])).rejects.toMatchObject({ code: "track_missing" });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("stops after the audio URLs fail even if a full video is available", async () => {
+    const fetch = vi.fn(async () => new Response(null, { status: 403 }));
+    vi.stubGlobal("fetch", fetch);
+    await expect(download([track], music)).rejects.toMatchObject({ code: "media_http_error" });
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([main, backup, original]);
+  });
+
+  const tools = ["ffmpeg", "ffprobe"].every(tool => spawnSync(tool, ["-version"], { stdio: "ignore" }).status === 0);
+  it.runIf(tools)("rejects mixed media and saves the backup AAC or the original MP3 with its actual extension", async () => {
+    const fixture = fileURLToPath(new URL("./fixtures/video-analysis/cut-and-tone.mp4", import.meta.url));
+    const mixed = await readFile(fixture);
+    const audio = args => execFileSync("ffmpeg", ["-v", "error", "-i", fixture, "-vn", ...args, "pipe:1"]);
+    const aac = audio(["-c:a", "copy", "-movflags", "frag_keyframe+empty_moov", "-f", "mp4"]);
+    const mp3 = audio(["-f", "mp3"]);
+    const fetch = vi.fn(async url => new Response(url === main ? mixed : url === backup ? aac : mp3));
+    vi.stubGlobal("fetch", fetch);
+    const first = await download([track], music);
+    expect(first.fileName).toMatch(/-音频\.m4a$/u);
+    expect(await readFile(first.filePath)).toEqual(aac);
+    const second = await download([], music);
+    expect(second.fileName).toMatch(/-音频\.mp3$/u);
+    expect(await readFile(second.filePath)).toEqual(mp3);
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([main, backup, original]);
   });
 });
 
@@ -328,6 +382,11 @@ describe("media candidate selection", () => {
       .rejects.toMatchObject({ code: "content_unavailable" });
     expect(evidence).toHaveBeenCalledWith(expect.objectContaining({ kind: "detail", accessible: false, reason: "visibility_restricted" }));
     expect(JSON.stringify(evidence.mock.calls)).not.toContain("signature");
+  });
+
+  it.each([["status_deleted", "content_removed"], ["", "content_unavailable"]])("reports an empty detail with filter reason %j as %s", async (filter_reason, code) => {
+    const context = { directApi: true, request: async () => ({ status_code: 0, aweme_detail: null, filter_detail: { filter_reason } }) };
+    await expect(discoverDouyinVideo(context, "https://www.douyin.com/video/1234567890")).rejects.toMatchObject({ code });
   });
 
   it("records a denied direct detail lookup and does not fall back to cached media", async () => {

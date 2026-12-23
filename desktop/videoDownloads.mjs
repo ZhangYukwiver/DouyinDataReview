@@ -4,7 +4,7 @@ import path from "node:path";
 
 // 页面通过 <a download> 保存视频、音频和 ZIP，由外壳存进下载目录。
 // ponytail: 按扩展名认视频下载，导出数据的 json、分享卡 png 照旧弹框；以后有别的 zip 要分开再让页面打标记
-export const isVideoDownload = (fileName) => /\.(mp4|m4a|zip)$/iu.test(fileName);
+export const isVideoDownload = (fileName) => /\.(mp4|m4a|mp3|zip)$/iu.test(fileName);
 
 /** 设置里存的文件夹；没设过、文件坏了就用 系统下载/抖音视频 */
 export function readVideoDownloadDirectory(settingsFile, fallback) {

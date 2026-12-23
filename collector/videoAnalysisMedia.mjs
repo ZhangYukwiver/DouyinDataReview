@@ -101,7 +101,7 @@ export async function muxVideoTracks(video, audio, output, signal) {
     "-map", "0:v:0", ...(audio ? ["-map", "1:a:0"] : []), "-c", "copy", "-movflags", "+faststart", output], { signal });
 }
 
-async function probeVideo(filePath, signal) {
+export async function probeVideo(filePath, signal) {
   const inputPath = ensurePath(filePath, "filePath");
   const probe = await resolveTool("ffprobe");
   let result;
@@ -123,6 +123,7 @@ async function probeVideo(filePath, signal) {
   }
   return {
     durationMs: Math.round(durationSeconds * 1000),
+    audioOnlyCodec: metadata.streams?.length === 1 && metadata.streams[0].codec_type === "audio" ? metadata.streams[0].codec_name : null,
     videoStartMs: Math.round((Number(metadata.streams?.find(stream => stream.codec_type === "video")?.start_time) - Number(metadata.format.start_time)) * 1000),
     hasAudio: Array.isArray(metadata?.streams) && metadata.streams.some((stream) => stream?.codec_type === "audio"),
     subtitleStream: metadata.streams?.find(stream => stream.codec_name === "mov_text")?.index,
