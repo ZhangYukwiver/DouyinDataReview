@@ -18,6 +18,7 @@ import { createLocalAi } from "./localAi.mjs";
 import { VideoAnalysis } from "./videoAnalysis.mjs";
 import { EmbeddingModel, KnowledgeBase } from "./knowledgeBase.mjs";
 import { LocalSpeech } from "./localSpeech.mjs";
+import { RecordChecks } from "./recordChecks.mjs";
 import { VideoAutoIndex } from "./videoAutoIndex.mjs";
 import { DouyinCollector } from "./douyinCollector.mjs";
 import { BrowserConnectionError, browserDirectories, connectExternalBrowser, listBrowserSources, openBrowserPage } from "./browserConnection.mjs";
@@ -372,6 +373,8 @@ export async function startCollectorServer({
     next.knowledge = new KnowledgeBase({ analysisRoot: next.videoAnalysis.root, directory, localAi });
     next.autoIndex = new VideoAutoIndex(next, embeddingModel);
     await next.autoIndex.restore();
+    next.recordChecks = new RecordChecks(next);
+    await next.recordChecks.restore();
     return next;
   };
   let collector = await openCollector(accounts.active());
@@ -1630,6 +1633,14 @@ export async function startCollectorServer({
         else if (request.method === "POST") sendJson(response, 200, await target.autoIndex.action(await readJsonBody(request, 64 * 1024)));
         else sendJson(response, 405, { error: "method_not_allowed" });
       } catch (error) { sendJson(response, error.status || 500, { error: error.code || "video_index_error", message: error.message || "后台视频索引暂不可用。" }); }
+    } else if (url.pathname === "/v1/record-checks") {
+      const target = collector;
+      if (rejectWhileSwitching(response) || rejectStaleAccount(response, url)) return;
+      try {
+        if (request.method === "GET") sendJson(response, 200, target.recordChecks.view());
+        else if (request.method === "POST") sendJson(response, 200, await target.recordChecks.action(await readJsonBody(request)));
+        else sendJson(response, 405, { error: "method_not_allowed" });
+      } catch (error) { sendJson(response, error.status || 500, { error: error.code || "record_checks_error", message: error.code ? error.message : "失效检查暂不可用。" }); }
     } else if (url.pathname.startsWith("/v1/video-analysis/")) {
       const id = url.pathname.slice("/v1/video-analysis/".length);
       const target = collector;
@@ -2157,6 +2168,7 @@ export async function startCollectorServer({
       await browserWork;
       await clearPendingBrowser();
       await collector.autoIndex?.suspend();
+      await collector.recordChecks?.suspend();
       await collector.videoAnalysis.stop();
       await assistant.close();
       await explorer.close();

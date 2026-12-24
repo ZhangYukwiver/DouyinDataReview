@@ -1,6 +1,6 @@
 import React from "react";
 import { Image, Platform, Pressable, StyleSheet, Text, View } from "react-native";
-import { Heart, Images, LayoutGrid, List, Music2, Play, Radio } from "lucide-react-native";
+import { Grid3x3, Heart, Images, LayoutGrid, List, Music2, Play, Radio } from "lucide-react-native";
 import type { PersonalVideoRecord } from "../../domain/personalRecords";
 import { ws } from "./motion";
 import { workspaceColors as color, workspaceRadii as radius } from "./workspaceTheme";
@@ -8,12 +8,16 @@ import { workspaceColors as color, workspaceRadii as radius } from "./workspaceT
 export type LibraryLayout = "grid" | "list";
 export const libraryColumns = (width: number, mobile: boolean) => mobile ? 2 : width < 760 ? 3 : width < 1120 ? 4 : 5;
 
-export function LibraryLayoutSwitch({ layout, onChange }: { layout: LibraryLayout; onChange: (next: LibraryLayout) => void }) {
+const LAYOUT_LABELS = { grid: "网格视图", list: "列表视图", flip: "封面快翻" };
+
+export function LibraryLayoutSwitch<T extends keyof typeof LAYOUT_LABELS = LibraryLayout>({ layout, options, onChange }: {
+  layout: T; options?: readonly T[]; onChange: (next: T) => void;
+}) {
   return <View {...ws("w-switch")} accessibilityRole="tablist" style={styles.layoutSwitch}>
-    {(["grid", "list"] as const).map(value => {
+    {(options ?? ["grid", "list"] as T[]).map(value => {
       const selected = layout === value;
-      const Icon = value === "grid" ? LayoutGrid : List;
-      return <Pressable key={value} {...ws("w-lay", selected && "on")} accessibilityLabel={value === "grid" ? "网格视图" : "列表视图"}
+      const Icon = value === "grid" ? LayoutGrid : value === "list" ? List : Grid3x3;
+      return <Pressable key={value} {...ws("w-lay", selected && "on")} accessibilityLabel={LAYOUT_LABELS[value]}
         accessibilityRole="tab" accessibilityState={{ selected }} onPress={() => onChange(value)}
         style={({ pressed }) => [styles.layoutButton, selected && styles.layoutButtonSelected, pressed && { opacity: 0.74 }]}>
         <Icon color={selected ? color.text : color.textMuted} size={18} />

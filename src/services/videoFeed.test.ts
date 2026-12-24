@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PersonalVideoRecord } from "../domain/personalRecords";
 import { closeExplore, interactExplore, reactExplore, readExplore, type ExplorePage } from "./explorer";
 import { LocalCollectorError } from "./localCollector";
-import { buildVideoFeed, clampPlayerVolume, commitPlayerVolume, createVideoCommentsSession, createVideoShareSession, createVideoWheelGesture, DEFAULT_PLAYER_VOLUME, effectivePlayerVolume, loadPlayerVolume, PLAYER_VOLUME_STEP, reactVideo, savePlayerVolume, setPlayerVolume, stepPlayerVolume, togglePlayerMute, waitForCollector } from "./videoFeed";
+import { buildVideoFeed, clampPlayerVolume, commitPlayerVolume, createVideoCommentsSession, createVideoShareSession, createVideoWheelGesture, DEFAULT_PLAYER_VOLUME, effectivePlayerVolume, loadPlayerVolume, PLAYER_VOLUME_STEP, reactVideo, savePlayerVolume, setPlayerVolume, shuffleVideoFeed, stepPlayerVolume, togglePlayerMute, waitForCollector } from "./videoFeed";
 
 vi.mock("./explorer", () => ({ readExplore: vi.fn(), interactExplore: vi.fn(), reactExplore: vi.fn(), closeExplore: vi.fn().mockResolvedValue(undefined) }));
 const connection = { baseUrl: "http://127.0.0.1:4765", token: "test-token" };
@@ -24,6 +24,16 @@ describe("video feed", () => {
     const switches = Array.from({ length: 21 }, (_, index) => gesture(70, index * 100));
     expect(switches.filter(Boolean)).toEqual([1, 1, 1]);
     expect(gesture(-70, 2100)).toBe(-1);
+  });
+  it("shuffles playable works once each without touching the original list", () => {
+    const work = (id: string, video: string, extra: Partial<PersonalVideoRecord> = {}) => ({ ...record, id, videoId: video, url: `https://www.douyin.com/video/${video}`, ...extra });
+    const list = [work("a", "10001"), work("a-again", "10001"), work("b", "10002"), work("photo", "10003", { mediaType: "image" }),
+      work("live", "10004", { mediaType: "live" }), work("gone", "10005", { url: null })];
+    const before = [...list];
+    expect(shuffleVideoFeed(list, () => 0).map((item) => item.id)).toEqual(["b", "photo", "a"]);
+    expect(shuffleVideoFeed(list).map((item) => item.id).sort()).toEqual(["a", "b", "photo"]);
+    expect(list).toEqual(before);
+    expect(shuffleVideoFeed([])).toEqual([]);
   });
   it("preserves list order, keeps image posts and skips live and unlinked rows", () => {
     const next = { ...record, id: "next" };

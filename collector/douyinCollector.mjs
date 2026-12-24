@@ -2489,6 +2489,7 @@ export class DouyinCollector {
   // 换账号前把这个账号的活全收掉：关直播间和浏览器，再等挂着的读取、监听、下载和存盘落地
   async shutdown() {
     await this.autoIndex?.suspend();
+    await this.recordChecks?.suspend();
     await this.videoAnalysis?.stop();
     clearTimeout(this.liveRooms.releaseTimer);
     await this.liveRooms.closeAll({ release: false });

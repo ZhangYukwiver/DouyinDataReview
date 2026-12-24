@@ -22,6 +22,7 @@ import {
   Bookmark,
   ChartColumn,
   Check,
+  Copy,
   Download,
   Eye,
   EyeOff,
@@ -48,11 +49,13 @@ import {
   Plug,
   Settings,
   Settings2,
+  Shuffle,
   Sparkles,
   Bot,
   BookOpenText,
   Star,
   Trash2,
+  Unlink,
   TvMinimalPlay,
   ChevronsUpDown,
   ChevronDown,
@@ -88,7 +91,9 @@ import { VideoAnalysisBatchDialog, VideoAnalysisDialog } from "./VideoAnalysisPa
 import { videoAnalysisBatch } from "../../services/videoAnalysis";
 import { LiveRoomPlayer, type LiveTarget } from "./LiveRoomPlayer";
 import { liveRoomIdFrom, readFollowingLive, type LiveFollowing } from "../../services/liveRoom";
-import { analysisVideoIdOf, waitForCollector } from "../../services/videoFeed";
+import { RecordChecksDialog, REMOVED, REMOVED_LABEL, useRecordChecks, type CheckedType } from "./RecordChecks";
+import { REPEATED, repeatedWorks, workKey } from "../../services/recordDuplicates";
+import { analysisVideoIdOf, shuffleVideoFeed, waitForCollector } from "../../services/videoFeed";
 import { useRecordCover } from "../../services/recordCovers";
 import { BatchVideoDownloadDialog } from "./BatchVideoDownloadDialog";
 import { uniqueDownloadVideos, videoDownloadKey } from "../../services/batchVideoDownload";
@@ -127,6 +132,9 @@ import { ease, fx, useCountUp, useDraw, useInView, ws } from "./motion";
 import { GallerySearch } from "./ContentWorkspaceControls";
 import { ConsumerShell, hasSearchInput } from "./ConsumerShell";
 import { HomePage, IdentityPicker, MePage, SearchPage, type MePageProps } from "./ConsumerPages";
+import { contextMenuProps, type MenuPoint } from "./recordMenu";
+import { FlipRail, FlipTile, FLIP_GAP, FLIP_RAIL_WIDTH, type FlipRailHandle } from "./CoverFlip";
+import { flipColumns, flipSections, flipTopIndex } from "../../services/coverFlip";
 import { MediaTileContent, LibraryLayoutSwitch, libraryColumns, formatCompactNumber, formatDuration, formatShortDate, fallbackColor } from "./LibraryMediaTile";
 
 import {
@@ -695,6 +703,7 @@ export function ContentWorkspace({
         onOpenSettings={onOpenSettings}
         privacy={privacy}
         records={activeView === "live" ? watchedLives : activeView === "feed_filtered" ? feedVideos : activeView === "watch_history" ? watchedVideos : records[activeView]}
+        counterpart={activeView === "liked_videos" ? records.favorite_videos : activeView === "favorite_videos" ? records.liked_videos : undefined}
         incoming={activeView === "live" ? incomingLives : activeView === "feed_filtered" ? undefined : activeView === "watch_history" ? incomingVideos : liveRecords?.[activeView]}
         sourceLabel={sourceLabel}
         status={status}
@@ -1167,8 +1176,6 @@ type FolderDialogState =
   | { mode: "rename"; folder: RecordFolder }
   | { mode: "delete"; folder: RecordFolder; count: number };
 
-type MenuPoint = { x: number; y: number };
-
 // 按钮点开的菜单从按钮下沿长出来；拿不到按钮位置（键盘回车）就用鼠标位置
 function pointBelow(event: unknown): MenuPoint {
   const target = (event as { currentTarget?: { getBoundingClientRect?: () => { left: number; bottom: number } } } | null)?.currentTarget;
@@ -1176,12 +1183,6 @@ function pointBelow(event: unknown): MenuPoint {
   if (rect) return { x: rect.left, y: rect.bottom + 6 };
   const native = (event as { nativeEvent?: { clientX?: number; clientY?: number } } | null)?.nativeEvent;
   return { x: native?.clientX ?? 0, y: native?.clientY ?? 0 };
-}
-
-// RN 的类型里没有右键；网页上 View/Pressable 会把 onContextMenu 原样交给 DOM
-function contextMenuProps(open: ((at: MenuPoint) => void) | undefined): object {
-  if (Platform.OS !== "web" || !open) return {};
-  return { onContextMenu: (event: { preventDefault: () => void; clientX: number; clientY: number }) => { event.preventDefault(); open({ x: event.clientX, y: event.clientY }); } };
 }
 
 function FolderChip({ label, count, on, onPress, onMenu }: { label: string; count: number; on: boolean; onPress: () => void; onMenu?: (at: MenuPoint) => void }) {
@@ -1206,6 +1207,7 @@ function FolderBar({
   list,
   counts,
   total,
+  extras,
   active,
   lead,
   privacy,
@@ -1221,6 +1223,8 @@ function FolderBar({
   list: RecordFolderList;
   counts: Map<string, number>;
   total: number;
+  /** 不是文件夹的筛选：重复的、已失效的；数量是 0 的不显示 */
+  extras: { id: string; label: string; count: number }[];
   active: string;
   /** 从「所有文件夹」里挑的那个排到最前面，免得落在藏起来的第二行 */
   lead: string | null;
@@ -1242,6 +1246,9 @@ function FolderBar({
   // 文件夹多了「新建」收进「所有文件夹」菜单里，给芯片腾地方。按个数定、不按量出来的折没折行：
   // 按折行定的话收起「新建」腾出地方→不折行了→「新建」又出来→又折行，来回闪
   const many = list.folders.length >= 10;
+  // 选中时排到「全部」后面，不然文件夹多的时候会折到看不见的第二行
+  const extraChips = (on: boolean) => extras.filter((item) => item.count && (item.id === active) === on)
+    .map((item) => <FolderChip key={item.id} count={item.count} label={item.label} on={on} onPress={() => onSelect(item.id)} />);
   return (
     <View style={styles.folderBar} testID="record-folders">
       <View {...ws("c-filters")} style={styles.folderRow}>
@@ -1249,7 +1256,9 @@ function FolderBar({
         <View style={styles.folderTabsClip}>
         <View accessibilityRole="tablist" onLayout={(event) => setOverflow(event.nativeEvent.layout.height > 40)} style={styles.folderTabs}>
           <FolderChip count={total} label="全部" on={active === ALL_FOLDERS} onPress={() => onSelect(ALL_FOLDERS)} />
+          {extraChips(true)}
           {list.folders.length ? <FolderChip count={counts.get(UNFILED) ?? 0} label="未分区" on={active === UNFILED} onPress={() => onSelect(UNFILED)} /> : null}
+          {extraChips(false)}
           {ordered.map((folder) => (
             <FolderChip
               count={counts.get(folder.id) ?? 0}
@@ -1408,6 +1417,7 @@ function RecordsGallery({
   onOpenSettings,
   privacy,
   records: savedRecords,
+  counterpart,
   incoming,
   sourceLabel,
   status,
@@ -1440,19 +1450,25 @@ function RecordsGallery({
   onOpenSettings: () => void;
   privacy: boolean;
   records: PersonalVideoRecord[];
+  /** 喜欢对收藏、收藏对喜欢：找两边都有的作品 */
+  counterpart?: PersonalVideoRecord[];
   /** 读取中这一轮新读到的，按读到的顺序排在 records 前面 */
   incoming?: PersonalVideoRecord[];
   sourceLabel: string;
   status: CollectorStatus | null;
   width: number;
 }) {
-  const [layout, setLayout] = useState<"grid" | "list">("grid");
+  const [layout, setLayout] = useState<"grid" | "list" | "flip">("grid");
+  const flip = layout === "flip";
   // 重新导入凭据后也重新尝试失败的封面，不必切走内容库。
   const coverOwner = JSON.stringify([status?.account?.id, status?.browserSource?.credentials]);
-  const columns = libraryColumns(width, mobile);
+  // 传进来的 width 可能扣过侧栏，快翻要排满，按列表实际宽度算；56 是列表左右留白
+  const [listWidth, setListWidth] = useState(0);
+  const columns = flip ? flipColumns((listWidth || width) - 56 - FLIP_RAIL_WIDTH) : libraryColumns(width, mobile);
+  const gap = flip ? FLIP_GAP : 12;
   // 网格每行的 key 是这一行几条记录的 id 拼起来的：插进不满一行的新记录，下面每一行都要整个重挂、封面重新加载。
   // 新读到的凑满整行才放上去，零头等下一页，读完整份刷新时一起出来
-  const step = layout === "grid" ? columns : 1;
+  const step = layout === "list" ? 1 : columns;
   const ready = incoming ? incoming.length - incoming.length % step : 0;
   const records = useMemo(() => (ready ? [...incoming!.slice(0, ready), ...savedRecords] : savedRecords), [incoming, ready, savedRecords]);
   // 刚放上来的那一批按读到的顺序错开升起；换栏目、换网格列表时已经在的不重放
@@ -1463,7 +1479,7 @@ function RecordsGallery({
   }
   const enterFrom = batch.current.from;
   const enterOrder = useMemo(() => new Map((incoming ?? NO_RECORDS).slice(enterFrom, ready).map((record, index) => [record.id, index + 1])), [incoming, enterFrom, ready]);
-  const [playingRecord, setPlayingRecord] = useState<{ record: PersonalVideoRecord; startMs?: number } | null>(null);
+  const [playingRecord, setPlayingRecord] = useState<{ record: PersonalVideoRecord; startMs?: number; shuffled?: PersonalVideoRecord[] } | null>(null);
   const [analysisRecord, setAnalysisRecord] = useState<PersonalVideoRecord | null>(null);
   const analysisId = analysisRecord && analysisVideoIdOf(analysisRecord);
   const [liveTarget, setLiveTarget] = useState<LiveTarget | null>(null);
@@ -1509,8 +1525,20 @@ function RecordsGallery({
   useEffect(() => { if (!list && selectMode === "folder") setSelectMode(null); }, [list, selectMode]);
   const folderById = useMemo(() => new Map((list?.folders ?? []).map((folder) => [folder.id, folder])), [list]);
   // 当前文件夹删掉了、换账号读到的是另一份，就回到「全部」
+  const repeated = useMemo(() => list ? repeatedWorks(records, counterpart) : { records: NO_RECORDS, times: new Map<string, number>() }, [Boolean(list), records, counterpart]);
+  const repeatedLabel = activeType === "liked_videos" ? "也在收藏" : activeType === "favorite_videos" ? "也在喜欢" : "看过多次";
+  // 失效检查只查喜欢和收藏；查出来的在观看历史里碰到也标上
+  const checks = useRecordChecks(commentsConnection, accountId);
+  const checkedType: CheckedType | null = list && activeType !== "watch_history" ? activeType : null;
+  const [checksOpen, setChecksOpen] = useState(false);
+  useEffect(() => { setChecksOpen(false); }, [label, privacy, accountId]);
+  const removedOf = (record: PersonalVideoRecord) => checks.removed[workKey(record)];
+  const removedRecords = useMemo(() => checkedType ? records.filter((record) => checks.removed[workKey(record)]) : NO_RECORDS, [checkedType, records, checks.removed]);
+  const extras = [{ id: REPEATED, label: repeatedLabel, count: repeated.records.length }, { id: REMOVED, label: "已失效", count: removedRecords.length }];
   const folderFilter = !list
     ? ALL_FOLDERS
+    : activeFolder === REPEATED ? (repeated.records.length ? REPEATED : ALL_FOLDERS)
+    : activeFolder === REMOVED ? (removedRecords.length ? REMOVED : ALL_FOLDERS)
     : activeFolder === UNFILED ? (list.folders.length ? UNFILED : ALL_FOLDERS)
       : folderById.has(activeFolder) ? activeFolder : ALL_FOLDERS;
   // 回到「全部」要记下来，不然之后再建文件夹，视图会自己跳回原来那个筛选；文件夹还没读到时不动
@@ -1518,7 +1546,7 @@ function RecordsGallery({
   const currentFolder = folderById.get(folderFilter) ?? null;
   // 隐私模式下文件夹名也是内容，按顺序叫「文件夹 1、2…」
   const nameOf = (folder: RecordFolder) => privacy ? `文件夹 ${list!.folders.indexOf(folder) + 1}` : folder.name;
-  const folderRecords = useMemo(() => (list ? filterByFolder(records, list, folderFilter, keptKeys) : records), [records, list, folderFilter, keptKeys]);
+  const folderRecords = useMemo(() => (folderFilter === REPEATED ? repeated.records : folderFilter === REMOVED ? removedRecords : list ? filterByFolder(records, list, folderFilter, keptKeys) : records), [records, list, folderFilter, keptKeys, repeated, removedRecords]);
   const folderCounts = useMemo(() => (list ? countByFolder(records, list) : null), [records, list]);
   const changeFolders = (update: (current: RecordFolderList) => RecordFolderList) => onChangeFolders?.(update);
   const keepInView = (targets: PersonalVideoRecord[]) => {
@@ -1559,13 +1587,19 @@ function RecordsGallery({
   };
   const openAllFolders = (at: MenuPoint) => {
     if (!list) return;
-    menu.open(at, list.folders.map((folder) => ({
+    const extraEntries: MenuEntry[] = extras.filter((item) => item.count).map((item) => ({
+      id: item.id, label: item.label, hint: item.count.toLocaleString("zh-CN"),
+      icon: folderFilter === item.id ? <Check color={color.cyan} size={14} /> : item.id === REMOVED ? <Unlink color={color.textSecondary} size={14} /> : <Copy color={color.textSecondary} size={14} />,
+      onSelect: () => setActiveFolder(item.id),
+    }));
+    if (extraEntries.length) extraEntries.push({ id: "extra-separator", separator: true });
+    menu.open(at, extraEntries.concat(list.folders.map((folder) => ({
       id: folder.id,
       label: nameOf(folder),
       hint: (folderCounts?.get(folder.id) ?? 0).toLocaleString("zh-CN"),
       icon: folder.id === folderFilter ? <Check color={color.cyan} size={14} /> : <Folder color={color.textSecondary} size={14} />,
       onSelect: () => { setLeadFolder(folder.id); setActiveFolder(folder.id); },
-    } as MenuEntry)).concat(privacy ? [] : [
+    } as MenuEntry))).concat(privacy ? [] : [
       { id: "separator", separator: true },
       {
         id: "create",
@@ -1590,8 +1624,8 @@ function RecordsGallery({
     if (move && selectMode === "folder") setSelected(new Set());
     setFolderDialog(null);
   };
-  // 最后一行不满时 flex:1 会把卡片拉宽，限成一列宽（12 是 gridRow 的 gap）
-  const cellStyle = useMemo(() => Platform.OS === "web" ? ({ maxWidth: `calc((100% - ${(columns - 1) * 12}px) / ${columns})` } as object) : null, [columns]);
+  // 最后一行不满时 flex:1 会把卡片拉宽，限成一列宽
+  const cellStyle = useMemo(() => Platform.OS === "web" ? ({ maxWidth: `calc((100% - ${(columns - 1) * gap}px) / ${columns})` } as object) : null, [columns, gap]);
   // 滚动条要按全部记录的总高度算才拖得动：没有 getItemLayout 时列表只把量过的行算进滚动范围，拖到底会一截截往外长。
   // 每行差不多一样高（封面宽高比固定、标题限两行），量第一行就能推出所有行的位置。只认第一行：海报、内容年志的列表行
   // 会差一两像素，谁挂上来都改一次的话，行高在几个值之间来回翻，滚动时渲染窗口算偏、整屏空白
@@ -1627,11 +1661,22 @@ function RecordsGallery({
     },
     open: (url: string) => latest.current.onOpenRecord(url),
     live: (record: PersonalVideoRecord) => { latest.current.openLive?.(record); },
+    openRecord: (record: PersonalVideoRecord) => { if (record.url) void latest.current.onOpenRecord(record.url); },
     folder: (record: PersonalVideoRecord, at: MenuPoint) => latest.current.openFolderMenu([record], at),
   }), []);
   // 播放器的上一条/下一条和批量下载都跟着当前文件夹和搜索结果走
   const shownRecords = useMemo(() => searchRecords(folderRecords, query), [folderRecords, query]);
   const searching = query.trim().length > 0;
+  const listRef = useRef<FlatList<PersonalVideoRecord>>(null);
+  const flipRail = useRef<FlipRailHandle>(null);
+  // 快翻一跳就是几百屏，换栏目、文件夹或搜索词还停在原来的高度会直接落到新列表的底部
+  useEffect(() => { if (flip) listRef.current?.scrollToOffset({ offset: 0, animated: false }); }, [flip, label, folderFilter, query]);
+  // 看过多次按次数排，不按时间
+  const flipDated = activeType === "watch_history" && folderFilter !== REPEATED;
+  const sections = useMemo(() => flip ? flipSections(shownRecords, flipDated) : [], [flip, shownRecords, flipDated]);
+  const jumpTo = (index: number) => {
+    if (rowFrame) listRef.current?.scrollToOffset({ offset: rowFrame.start + rowFrame.length * Math.floor(index / columns), animated: false });
+  };
   // 成就「内容搜索」：搜索词停下一秒、有结果才算一次有效搜索，同一个词不重复算；「找回那一条」是在搜索结果里点开播放
   const countedSearch = useRef("");
   const searchHit = searching && shownRecords.length > 0;
@@ -1645,6 +1690,11 @@ function RecordsGallery({
     if (searching) unlockAchievement("found-it");
     setPlayingRecord({ record });
   }, [searching]);
+  // 范围就是眼前这份列表（栏目、文件夹、搜索词）；播放器里的「下一条」顺着打乱的顺序走，看完一轮前不重复
+  const playRandom = () => {
+    const shuffled = shuffleVideoFeed(shownRecords.filter((record) => !removedOf(record)));
+    if (shuffled[0]) setPlayingRecord({ record: shuffled[0], shuffled });
+  };
   // 喜欢和收藏的时间是上次播放的时间，不是点赞收藏的时间，拿来说「最早一条」会误导
   const earliest = useMemo(() => activeType === "watch_history" ? earliestRecordDate(records) : null, [activeType, records]);
   const candidates = useMemo(() => uniqueDownloadVideos(shownRecords), [shownRecords]);
@@ -1698,6 +1748,8 @@ function RecordsGallery({
   const galleryMeta = searching
     ? `在 ${folderRecords.length} 条记录里找到 ${shownRecords.length} 条${earliest ? `，本机最早一条是 ${formatLongDate(earliest)}` : ""}`
     : currentFolder ? `「${nameOf(currentFolder)}」里有 ${folderCounts?.get(currentFolder.id) ?? 0} 个作品，全部共有 ${records.length} 条记录`
+    : folderFilter === REPEATED ? (counterpart ? `${repeated.records.length} 个作品同时在喜欢和收藏里` : `${repeated.records.length} 个作品分开看过不止一次，次数多的在前`)
+    : folderFilter === REMOVED ? `${removedRecords.length} 个作品已经删除或不可见`
     : folderFilter === UNFILED ? `还有 ${folderCounts?.get(UNFILED) ?? 0} 条没放进文件夹`
     : feedFiltered ? `刷视频时碰到的 ${records.length} 条，新的在前`
     : `${sourceLabel} · ${status?.message ?? `${records.length} 条本地记录`}`;
@@ -1717,6 +1769,7 @@ function RecordsGallery({
       onSelect={setActiveFolder}
       privacy={privacy}
       total={records.length}
+      extras={extras}
     />
   ) : null;
   const inlineFolders = compactHeader && folderBar !== null;
@@ -1759,8 +1812,13 @@ function RecordsGallery({
     <FlatList
       testID="record-grid"
       key={`${layout}:${columns}`}
-      columnWrapperStyle={layout === "grid" ? styles.gridRow : undefined}
-      contentContainerStyle={[styles.galleryContent, mobile && styles.galleryContentMobile, shownRecords.length === 0 && styles.galleryContentEmpty]}
+      ref={listRef}
+      onLayout={(event) => setListWidth(Math.round(event.nativeEvent.layout.width))}
+      columnWrapperStyle={layout === "list" ? undefined : flip ? { gap } : styles.gridRow}
+      // 快翻一屏六七十张，默认上下各留十屏就是上千张封面
+      windowSize={flip ? 7 : undefined}
+      onScroll={flip && rowFrame ? (event) => flipRail.current?.show(flipTopIndex(event.nativeEvent.contentOffset.y, rowFrame, columns)) : undefined}
+      contentContainerStyle={[styles.galleryContent, mobile && styles.galleryContentMobile, flip && sections.length > 1 && { paddingRight: 28 + FLIP_RAIL_WIDTH }, shownRecords.length === 0 && styles.galleryContentEmpty]}
       data={shownRecords}
       CellRendererComponent={RowCell}
       getItemLayout={getItemLayout}
@@ -1794,9 +1852,18 @@ function RecordsGallery({
             onPress={() => { if (analysisBatchRunning) setAnalysisBatch([]); else { setSelectMode("download"); setSelected(new Set()); } }} style={styles.batchButton}>
             <Sparkles size={15} color={color.textSecondary} /><Text style={styles.batchButtonText}>{analysisBatchRunning ? "解析进度" : "批量解析"}</Text>
           </Pressable> : null}
-          <LibraryLayoutSwitch layout={layout} onChange={setLayout} />
+          {Platform.OS === "web" && onLoadVideo && !live && !privacy && !selectMode && folderFilter !== REMOVED && records.length > 0 ? <Pressable {...ws("btn")} accessibilityRole="button"
+            accessibilityState={{ disabled: shownRecords.length === 0 }} disabled={shownRecords.length === 0}
+            onPress={playRandom} style={[styles.batchButton, shownRecords.length === 0 && styles.buttonDisabled]}>
+            <Shuffle size={15} color={color.textSecondary} /><Text style={styles.batchButtonText}>随机回看</Text>
+          </Pressable> : null}
+          {checkedType && checks.value && !privacy && !selectMode && records.length > 0 ? <Pressable {...ws("btn")} accessibilityRole="button" onPress={() => setChecksOpen(true)} style={styles.batchButton}>
+            <Unlink size={15} color={color.textSecondary} /><Text style={styles.batchButtonText}>{checks.value.running && checks.value.type === checkedType
+              ? `检查中 ${Math.floor(checks.value.lists[checkedType].done / Math.max(1, checks.value.lists[checkedType].total) * 100)}%` : "检查失效"}</Text>
+          </Pressable> : null}
+          <LibraryLayoutSwitch layout={layout} options={Platform.OS === "web" ? ["grid", "flip", "list"] : ["grid", "list"]} onChange={setLayout} />
         </View>
-        {inlineFolders && (searching || currentFolder || folderFilter === UNFILED) ? <Text {...ws("mono w-gmeta")} style={[styles.galleryMeta, styles.galleryMetaBelow]}>{galleryMeta}</Text> : null}
+        {inlineFolders && (searching || folderFilter !== ALL_FOLDERS) ? <Text {...ws("mono w-gmeta")} style={[styles.galleryMeta, styles.galleryMetaBelow]}>{galleryMeta}</Text> : null}
         {live && Platform.OS === "web" && !privacy && commentsConnection ? <FollowingLiveRow connection={commentsConnection} onEnter={setLiveTarget} /> : null}
         {folderBar ? (inlineFolders ? null : folderBar) : !list && folderError && onChangeFolders && Platform.OS === "web" && records.length > 0 ? (
           // 文件夹第一次就没读到：说一声，给个重读，不然文件夹整个不见了也不知道为什么
@@ -1817,7 +1884,7 @@ function RecordsGallery({
           <View {...ws("w-emptyicon")} style={styles.emptyIcon}><Search color={color.cyan} size={24} /></View>
           <Text {...ws("w-emptytitle")} style={styles.emptyTitle}>没找到「{query.trim()}」</Text>
           <Text style={styles.emptyDetail}>
-            {currentFolder ? `现在只在「${nameOf(currentFolder)}」里找。` : folderFilter === UNFILED ? "现在只在没放进文件夹的记录里找。" : ""}
+            {currentFolder ? `现在只在「${nameOf(currentFolder)}」里找。` : folderFilter === UNFILED ? "现在只在没放进文件夹的记录里找。" : extras.some((item) => item.id === folderFilter) ? `现在只在「${extras.find((item) => item.id === folderFilter)!.label}」里找。` : ""}
             换个词或少输几个词试试。只能搜到读进本机的记录{earliest ? `，最早一条是 ${formatLongDate(earliest)}` : ""}。
           </Text>
           <Pressable
@@ -1882,17 +1949,26 @@ function RecordsGallery({
           </Pressable>
         </View>
       )}
-      numColumns={layout === "grid" ? columns : 1}
+      numColumns={layout === "list" ? 1 : columns}
       renderItem={({ item }) => {
         const filedIn = list && !privacy ? folderById.get(list.items[folderKey(item)] ?? "")?.name : undefined;
         // 「全部」里标出放在哪个文件夹；文件夹（或未分区）里只给刚移走、还留在原处的那几条标出新去处
-        const folderName = folderFilter === ALL_FOLDERS || !list || privacy ? filedIn
+        const folderName = folderFilter === ALL_FOLDERS || extras.some((extra) => extra.id === folderFilter) || !list || privacy ? filedIn
           : keptKeys.has(folderKey(item)) && (list.items[folderKey(item)] ?? UNFILED) !== folderFilter ? filedIn ?? "未分区"
           : undefined;
         const onFolderMenu = list && !privacy ? handlers.folder : undefined;
+        const gone = removedOf(item);
+        const note = folderFilter === REPEATED && !counterpart ? `看过 ${repeated.times.get(workKey(item))} 次` : gone ? REMOVED_LABEL[gone] : undefined;
         const onAnalyze = Platform.OS === "web" && !privacy && analysisVideoIdOf(item) ? handlers.analyze : undefined;
+        if (flip) {
+          const selection = selectionFor(item);
+          return <FlipTile note={note} record={item} cellStyle={cellStyle} privacy={privacy} coverConnection={commentsConnection} coverOwner={coverOwner}
+            selection={selection} selectionMark={selection ? <SelectionMark selection={selection} /> : undefined} onFolderMenu={onFolderMenu}
+            onPress={privacy ? undefined : item.mediaType === "live" ? openLive && handlers.live : onLoadVideo ? playRecord : item.url ? handlers.openRecord : undefined} />;
+        }
         return layout === "grid"
           ? <RecordTile
+              note={note}
               cellStyle={cellStyle}
               selection={selectionFor(item)}
               downloadState={downloadStates[item.id] ?? "idle"}
@@ -1910,18 +1986,20 @@ function RecordsGallery({
               type={activeType}
               enter={enterOrder.get(item.id)}
             />
-          : <RecordRow enter={enterOrder.get(item.id)} folderName={folderName} onFolderMenu={onFolderMenu} onAnalyze={onAnalyze} selection={selectionFor(item)} onOpenRecord={handlers.open} privacy={privacy} record={item} type={activeType} coverConnection={commentsConnection} coverOwner={coverOwner} />;
+          : <RecordRow note={note} enter={enterOrder.get(item.id)} folderName={folderName} onFolderMenu={onFolderMenu} onAnalyze={onAnalyze} selection={selectionFor(item)} onOpenRecord={handlers.open} privacy={privacy} record={item} type={activeType} coverConnection={commentsConnection} coverOwner={coverOwner} />;
       }}
       // 上万条记录靠滚轮翻太慢，留一条常驻、能拖的滚动条（样式见 motionCss 的 data-scrollbar）
       {...{ dataSet: { scrollbar: "" } }}
     />
+    {flip ? <FlipRail ref={flipRail} columns={columns} sections={sections} records={shownRecords} dated={flipDated} onJump={jumpTo} /> : null}
     {analysisId && analysisRecord && commentsConnection && !playingRecord && !privacy ? (
       <VideoAnalysisDialog key={`${accountId}-${analysisId}`} accountId={accountId} connection={commentsConnection} videoId={analysisId}
         title={analysisRecord.title} onClose={() => setAnalysisRecord(null)}
         onSeek={onLoadVideo ? startMs => setPlayingRecord({ record: analysisRecord, startMs }) : undefined} />
     ) : null}
     {Platform.OS === "web" && playingRecord && !privacy && onLoadVideo ? (
-      <RecordVideoPlayer record={playingRecord.record} initialTimeMs={playingRecord.startMs} records={shownRecords} onLoadVideo={onLoadVideo} commentsConnection={commentsConnection} accountId={accountId} onOpenRecord={onOpenRecord} onClose={() => setPlayingRecord(null)}
+      <RecordVideoPlayer record={playingRecord.record} initialTimeMs={playingRecord.startMs} records={playingRecord.shuffled ?? shownRecords}
+        title={playingRecord.shuffled ? `随机回看 · ${currentFolder ? nameOf(currentFolder) : label}` : undefined} onLoadVideo={onLoadVideo} commentsConnection={commentsConnection} accountId={accountId} onOpenRecord={onOpenRecord} onClose={() => setPlayingRecord(null)}
         onDownload={onDownloadRecord ? (record) => void onDownloadRecord(record, true) : undefined} downloadStates={downloadStates} />
     ) : null}
     {liveTarget && Platform.OS === "web" && !privacy ? (
@@ -1950,6 +2028,8 @@ function RecordsGallery({
         state={folderDialog}
       />
     ) : null}
+    {checksOpen && checkedType ? <RecordChecksDialog checks={checks} type={checkedType} label={label} removedCount={removedRecords.length}
+      onShow={() => { setActiveFolder(REMOVED); setChecksOpen(false); }} onClose={() => setChecksOpen(false)} /> : null}
     {menu.element}
     </>
   );
@@ -2035,6 +2115,7 @@ function SelectionMark({ selection }: { selection: RecordSelection }) {
 }
 
 const RecordTile = memo(function RecordTile({
+  note,
   cellStyle,
   selection,
   downloadState,
@@ -2052,6 +2133,8 @@ const RecordTile = memo(function RecordTile({
   onOpenRecord,
   enter,
 }: {
+  /** 封面左上角的一句补充，如「看过 3 次」 */
+  note?: string;
   cellStyle?: object | null;
   selection?: RecordSelection;
   downloadState: RecordDownloadState;
@@ -2141,7 +2224,7 @@ const RecordTile = memo(function RecordTile({
       >
         <MediaTileContent record={record} coverUrl={coverUrl} onCoverError={onCoverError} accent={accent} hovered={hovered} privacy={privacy}
           selectionMark={selection ? <View style={styles.tileSelection}><SelectionMark selection={selection} /></View> : null}
-          folderName={folderName} filterLabel={record.feedFilter && FEED_ACTION_LABEL[record.feedFilter.action]} />
+          folderName={folderName} filterLabel={note ?? (record.feedFilter && FEED_ACTION_LABEL[record.feedFilter.action])} />
         {record.feedFilter?.matched.length ? (
           <Text numberOfLines={1} style={styles.tileFeedRule}>命中：{privacy ? "词条已隐藏" : record.feedFilter.matched.join("、")}</Text>
         ) : null}
@@ -2225,7 +2308,8 @@ const RecordTile = memo(function RecordTile({
   );
 });
 
-const RecordRow = memo(function RecordRow({ record, type, privacy, onOpenRecord, onAnalyze, selection, folderName, onFolderMenu, enter, coverConnection, coverOwner }: {
+const RecordRow = memo(function RecordRow({ note, record, type, privacy, onOpenRecord, onAnalyze, selection, folderName, onFolderMenu, enter, coverConnection, coverOwner }: {
+  note?: string;
   enter?: number;
   record: PersonalVideoRecord;
   coverConnection?: ExploreConnection | null;
@@ -2266,6 +2350,7 @@ const RecordRow = memo(function RecordRow({ record, type, privacy, onOpenRecord,
         <Text numberOfLines={1} style={styles.rowAuthor}>{privacy ? "创作者已隐藏" : record.author ?? "未知创作者"}</Text>
         <View style={styles.rowMeta}>
           <Text {...ws("mono")} style={styles.rowMetaText}>{formatShortDate(record.occurredAt)}</Text>
+          {note ? <Text {...ws("mono")} style={styles.rowMetaText}>{note}</Text> : null}
           {record.durationSeconds ? <Text {...ws("mono")} style={styles.rowMetaText}>{formatDuration(record.durationSeconds)}</Text> : null}
           {record.topics?.[0] ? <Text {...ws("stamp-sig")} style={[styles.rowTopic, { color: accent }]}>#{privacy ? "话题" : record.topics[0]}</Text> : null}
           {folderName ? <View style={styles.rowFolder}><Folder color={color.textMuted} size={11} /><Text numberOfLines={1} style={styles.rowMetaText}>{folderName}</Text></View> : null}
