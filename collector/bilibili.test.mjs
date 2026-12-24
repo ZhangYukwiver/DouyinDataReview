@@ -462,7 +462,8 @@ describe("bilibili sync safety", () => {
       };
       const repeated = service.startSync("default", { lists: ["favorites"] });
       const failed = await waitForJob(service, "default", repeated.id);
-      expect(failed.job.error).toBe("bilibili_pagination_incomplete");
+      // 页面重试照着失败那次的范围和方式来
+      expect(failed.job).toMatchObject({ error: "bilibili_pagination_incomplete", lists: ["favorites"], full: true });
       expect((await service.status("default")).snapshot.items.map(item => item.key)).toEqual(cachedKeys);
     } finally { await rm(directory, { recursive: true, force: true }); }
   });

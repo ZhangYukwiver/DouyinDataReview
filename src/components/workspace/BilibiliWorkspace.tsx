@@ -94,6 +94,8 @@ export function BilibiliWorkspace({ connection: given, accountId = "default", on
   const matching = filterBilibiliItems(items, query);
   const active = bilibiliJobActive(status?.job);
   const syncActive = active && status?.job?.type === "sync";
+  // 最近一次同步没成功（也可能是后台自动读取的那次），重试照那次的范围和方式再读一遍
+  const failedSync = status?.job?.type === "sync" && status.job.state === "failed" ? status.job : null;
 
   const run = (operation?: () => Promise<unknown>) => {
     const generation = viewGeneration.current;
@@ -165,7 +167,11 @@ export function BilibiliWorkspace({ connection: given, accountId = "default", on
     </View>
     </>}
     {syncActive && status?.job ? <Text style={kit.muted} accessibilityLiveRegion="polite">{status.job.message}</Text> : null}
-    {error ? <ErrorLine text={error} onRetry={() => void reload().catch(() => undefined)} /> : null}
+    {error ? <ErrorLine text={error} onRetry={() => void reload().catch(() => undefined)} />
+      : failedSync ? <ErrorLine text={`同步失败：${failedSync.message}`} onRetry={() => {
+        if (!account) onAccounts(true);
+        else if (!busy) run(() => startBilibiliSync(connection, accountId, failedSync.lists, failedSync.full));
+      }} /> : null}
   </>;
   const empty = online ? "登录 B 站后可读取在线记录。" : query.trim() ? "没有匹配的 B 站内容。"
     : `还没有${BILIBILI_LIST_LABEL[tab === "favorites" ? "favorites" : "history"]}记录${account ? "，可以先同步。" : "，登录后可同步。"}`;
