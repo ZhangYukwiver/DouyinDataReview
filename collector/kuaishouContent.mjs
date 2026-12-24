@@ -11,6 +11,7 @@ import {
   parseKuaishouUserTarget,
   resolveKuaishouDirectory,
 } from "./kuaishouApi.mjs";
+import { renameRetrying } from "./renameRetrying.mjs";
 
 const SNAPSHOT_FILE = "snapshot.json";
 const SNAPSHOT_SCHEMA_VERSION = 1;
@@ -528,7 +529,7 @@ export async function saveKuaishouSnapshot(accountDirectory, snapshot) {
   const destination = path.join(accountDirectory, SNAPSHOT_FILE);
   const temporary = `${destination}.${randomUUID()}.tmp`;
   await writeFile(temporary, `${JSON.stringify(snapshot, null, 2)}\n`, { mode: 0o600 });
-  await rename(temporary, destination);
+  await renameRetrying(temporary, destination);
   await chmod(destination, 0o600);
   return snapshot;
 }

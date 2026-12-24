@@ -3,6 +3,7 @@ import { mkdir, open, readFile, readdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 
 import { documentOf } from "./knowledgeBase.mjs";
+import { renameRetrying } from "./renameRetrying.mjs";
 
 /**
  * The cross-platform content index is deliberately independent from records.json.
@@ -1066,7 +1067,7 @@ export class ContentLibraryStore {
   }
 
   async commitFile(temporaryPath, targetPath) {
-    await rename(temporaryPath, targetPath);
+    await renameRetrying(temporaryPath, targetPath);
   }
 
   async write(snapshot) {

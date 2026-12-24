@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { readFile, rename, writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -9,6 +9,7 @@ import { runCliConversation } from "./cliTurn.mjs";
 import { createConfirmDesk } from "./confirm.mjs";
 import { bearerMatches, mcpHandler } from "./mcp.mjs";
 import { toolDefinitions, toolNamed } from "./tools.mjs";
+import { renameRetrying } from "../renameRetrying.mjs";
 
 // AI 助手：一条对话线程（存在数据目录根上的 assistant.json，「新对话」清空）、跑一轮、长轮询给页面看、
 // 对外动作的确认卡片、让应用切页面的事件，以及给用户自己的 AI 客户端用的 /mcp（设置 → AI 里给出接入命令，走 ../mcpStdio.mjs 转发；
@@ -116,7 +117,7 @@ export function createAssistant({ dataDirectory, baseUrl, pairing, collector, ac
   const saveJson = async (file, value) => {
     const temporary = `${file}.${randomBytes(6).toString("hex")}.tmp`;
     await writeFile(temporary, JSON.stringify(value), { mode: 0o600 });
-    await rename(temporary, file);
+    await renameRetrying(temporary, file);
   };
   // 存盘排成一队，关掉时等它写完
   let saving = Promise.resolve();

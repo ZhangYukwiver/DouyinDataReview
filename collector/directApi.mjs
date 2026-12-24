@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
-import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { request as playwrightRequest } from "playwright-core";
 import { DIRECT_API_PATHS, SAFE_TEMPLATE_PARAMETERS, DirectHistoryError, fillEmptyPage, retryBadPage, signDirectApiUrl } from "./directHistory.mjs";
 import { CREATOR_ENDPOINTS } from "./creatorCenter.mjs";
 import { validateDirectCredentials } from "./directCredentials.mjs";
+import { renameRetrying } from "./renameRetrying.mjs";
 
 const ORIGIN = "https://www.douyin.com";
 const SESSION_FILE = "direct-session.json";
@@ -85,7 +86,7 @@ export async function saveDirectSession(dataDirectory, value) {
   const destination = path.join(dataDirectory, SESSION_FILE);
   const temporary = `${destination}.${randomUUID()}.tmp`;
   await writeFile(temporary, JSON.stringify({ ...session, savedAt: new Date().toISOString() }), { mode: 0o600 });
-  await rename(temporary, destination);
+  await renameRetrying(temporary, destination);
   await chmod(destination, 0o600);
   return session;
 }

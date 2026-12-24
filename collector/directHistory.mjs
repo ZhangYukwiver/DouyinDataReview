@@ -1,12 +1,13 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFile, realpath, rename, writeFile } from "node:fs/promises";
+import { readFile, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { request as playwrightRequest } from "playwright-core";
 import { nativeSignedUrl } from "./nativeSignature.mjs";
+import { renameRetrying } from "./renameRetrying.mjs";
 
 export const DIRECT_HISTORY_ENDPOINT = "https://www.douyin.com/aweme/v1/web/history/read/";
 export const DIRECT_LIKED_ENDPOINT = "https://www-hj.douyin.com/aweme/v1/web/aweme/favorite/";
@@ -324,7 +325,7 @@ export async function captureDirectHistoryTemplate(dataDirectory, request, brows
   const destination = templatePath(dataDirectory);
   const temporary = `${destination}.${process.pid}.tmp`;
   await writeFile(temporary, `${JSON.stringify(template, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
-  await rename(temporary, destination);
+  await renameRetrying(temporary, destination);
   return true;
 }
 
