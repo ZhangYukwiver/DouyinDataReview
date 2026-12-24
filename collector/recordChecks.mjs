@@ -1,6 +1,7 @@
-import { readFile, rename, writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { renameRetrying } from "./renameRetrying.mjs";
 import { videoIdFromUrl } from "./videoDownloader.mjs";
 
 const TYPES = ["liked_videos", "favorite_videos"];
@@ -77,7 +78,7 @@ export class RecordChecks {
     const json = JSON.stringify({ since: this.since, results: [...this.results] });
     this.writes = this.writes.catch(() => {}).then(async () => {
       await writeFile(`${this.file}.tmp`, json, { mode: 0o600 });
-      await rename(`${this.file}.tmp`, this.file);
+      await renameRetrying(`${this.file}.tmp`, this.file);
     });
     return this.writes;
   }
