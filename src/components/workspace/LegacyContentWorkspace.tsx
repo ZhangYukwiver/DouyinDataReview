@@ -55,6 +55,7 @@ import {
   BookOpenText,
   Star,
   Trash2,
+  Unlink,
   TvMinimalPlay,
   ChevronsUpDown,
   ChevronDown,
@@ -90,6 +91,7 @@ import { VideoAnalysisBatchDialog, VideoAnalysisDialog } from "./VideoAnalysisPa
 import { videoAnalysisBatch } from "../../services/videoAnalysis";
 import { LiveRoomPlayer, type LiveTarget } from "./LiveRoomPlayer";
 import { liveRoomIdFrom, readFollowingLive, type LiveFollowing } from "../../services/liveRoom";
+import { RecordChecksDialog, REMOVED, REMOVED_LABEL, useRecordChecks, type CheckedType } from "./RecordChecks";
 import { REPEATED, repeatedWorks, workKey } from "../../services/recordDuplicates";
 import { analysisVideoIdOf, shuffleVideoFeed, waitForCollector } from "../../services/videoFeed";
 import { useRecordCover } from "../../services/recordCovers";
@@ -1205,7 +1207,7 @@ function FolderBar({
   list,
   counts,
   total,
-  repeated,
+  extras,
   active,
   lead,
   privacy,
@@ -1221,8 +1223,8 @@ function FolderBar({
   list: RecordFolderList;
   counts: Map<string, number>;
   total: number;
-  /** 重复的作品：喜欢和收藏里都有的，或者看过多次的；没有就不显示 */
-  repeated: { label: string; count: number };
+  /** 不是文件夹的筛选：重复的、已失效的；数量是 0 的不显示 */
+  extras: { id: string; label: string; count: number }[];
   active: string;
   /** 从「所有文件夹」里挑的那个排到最前面，免得落在藏起来的第二行 */
   lead: string | null;
@@ -1245,7 +1247,8 @@ function FolderBar({
   // 按折行定的话收起「新建」腾出地方→不折行了→「新建」又出来→又折行，来回闪
   const many = list.folders.length >= 10;
   // 选中时排到「全部」后面，不然文件夹多的时候会折到看不见的第二行
-  const repeatedChip = repeated.count ? <FolderChip count={repeated.count} label={repeated.label} on={active === REPEATED} onPress={() => onSelect(REPEATED)} /> : null;
+  const extraChips = (on: boolean) => extras.filter((item) => item.count && (item.id === active) === on)
+    .map((item) => <FolderChip key={item.id} count={item.count} label={item.label} on={on} onPress={() => onSelect(item.id)} />);
   return (
     <View style={styles.folderBar} testID="record-folders">
       <View {...ws("c-filters")} style={styles.folderRow}>
@@ -1253,9 +1256,9 @@ function FolderBar({
         <View style={styles.folderTabsClip}>
         <View accessibilityRole="tablist" onLayout={(event) => setOverflow(event.nativeEvent.layout.height > 40)} style={styles.folderTabs}>
           <FolderChip count={total} label="全部" on={active === ALL_FOLDERS} onPress={() => onSelect(ALL_FOLDERS)} />
-          {active === REPEATED ? repeatedChip : null}
+          {extraChips(true)}
           {list.folders.length ? <FolderChip count={counts.get(UNFILED) ?? 0} label="未分区" on={active === UNFILED} onPress={() => onSelect(UNFILED)} /> : null}
-          {active === REPEATED ? null : repeatedChip}
+          {extraChips(false)}
           {ordered.map((folder) => (
             <FolderChip
               count={counts.get(folder.id) ?? 0}
@@ -1524,9 +1527,18 @@ function RecordsGallery({
   // 当前文件夹删掉了、换账号读到的是另一份，就回到「全部」
   const repeated = useMemo(() => list ? repeatedWorks(records, counterpart) : { records: NO_RECORDS, times: new Map<string, number>() }, [Boolean(list), records, counterpart]);
   const repeatedLabel = activeType === "liked_videos" ? "也在收藏" : activeType === "favorite_videos" ? "也在喜欢" : "看过多次";
+  // 失效检查只查喜欢和收藏；查出来的在观看历史里碰到也标上
+  const checks = useRecordChecks(commentsConnection, accountId);
+  const checkedType: CheckedType | null = list && activeType !== "watch_history" ? activeType : null;
+  const [checksOpen, setChecksOpen] = useState(false);
+  useEffect(() => { setChecksOpen(false); }, [label, privacy, accountId]);
+  const removedOf = (record: PersonalVideoRecord) => checks.removed[workKey(record)];
+  const removedRecords = useMemo(() => checkedType ? records.filter((record) => checks.removed[workKey(record)]) : NO_RECORDS, [checkedType, records, checks.removed]);
+  const extras = [{ id: REPEATED, label: repeatedLabel, count: repeated.records.length }, { id: REMOVED, label: "已失效", count: removedRecords.length }];
   const folderFilter = !list
     ? ALL_FOLDERS
     : activeFolder === REPEATED ? (repeated.records.length ? REPEATED : ALL_FOLDERS)
+    : activeFolder === REMOVED ? (removedRecords.length ? REMOVED : ALL_FOLDERS)
     : activeFolder === UNFILED ? (list.folders.length ? UNFILED : ALL_FOLDERS)
       : folderById.has(activeFolder) ? activeFolder : ALL_FOLDERS;
   // 回到「全部」要记下来，不然之后再建文件夹，视图会自己跳回原来那个筛选；文件夹还没读到时不动
@@ -1534,7 +1546,7 @@ function RecordsGallery({
   const currentFolder = folderById.get(folderFilter) ?? null;
   // 隐私模式下文件夹名也是内容，按顺序叫「文件夹 1、2…」
   const nameOf = (folder: RecordFolder) => privacy ? `文件夹 ${list!.folders.indexOf(folder) + 1}` : folder.name;
-  const folderRecords = useMemo(() => (folderFilter === REPEATED ? repeated.records : list ? filterByFolder(records, list, folderFilter, keptKeys) : records), [records, list, folderFilter, keptKeys, repeated]);
+  const folderRecords = useMemo(() => (folderFilter === REPEATED ? repeated.records : folderFilter === REMOVED ? removedRecords : list ? filterByFolder(records, list, folderFilter, keptKeys) : records), [records, list, folderFilter, keptKeys, repeated, removedRecords]);
   const folderCounts = useMemo(() => (list ? countByFolder(records, list) : null), [records, list]);
   const changeFolders = (update: (current: RecordFolderList) => RecordFolderList) => onChangeFolders?.(update);
   const keepInView = (targets: PersonalVideoRecord[]) => {
@@ -1575,12 +1587,13 @@ function RecordsGallery({
   };
   const openAllFolders = (at: MenuPoint) => {
     if (!list) return;
-    const repeatedEntries: MenuEntry[] = repeated.records.length ? [{
-      id: "repeated", label: repeatedLabel, hint: repeated.records.length.toLocaleString("zh-CN"),
-      icon: folderFilter === REPEATED ? <Check color={color.cyan} size={14} /> : <Copy color={color.textSecondary} size={14} />,
-      onSelect: () => setActiveFolder(REPEATED),
-    }, { id: "repeated-separator", separator: true }] : [];
-    menu.open(at, repeatedEntries.concat(list.folders.map((folder) => ({
+    const extraEntries: MenuEntry[] = extras.filter((item) => item.count).map((item) => ({
+      id: item.id, label: item.label, hint: item.count.toLocaleString("zh-CN"),
+      icon: folderFilter === item.id ? <Check color={color.cyan} size={14} /> : item.id === REMOVED ? <Unlink color={color.textSecondary} size={14} /> : <Copy color={color.textSecondary} size={14} />,
+      onSelect: () => setActiveFolder(item.id),
+    }));
+    if (extraEntries.length) extraEntries.push({ id: "extra-separator", separator: true });
+    menu.open(at, extraEntries.concat(list.folders.map((folder) => ({
       id: folder.id,
       label: nameOf(folder),
       hint: (folderCounts?.get(folder.id) ?? 0).toLocaleString("zh-CN"),
@@ -1679,7 +1692,7 @@ function RecordsGallery({
   }, [searching]);
   // 范围就是眼前这份列表（栏目、文件夹、搜索词）；播放器里的「下一条」顺着打乱的顺序走，看完一轮前不重复
   const playRandom = () => {
-    const shuffled = shuffleVideoFeed(shownRecords);
+    const shuffled = shuffleVideoFeed(shownRecords.filter((record) => !removedOf(record)));
     if (shuffled[0]) setPlayingRecord({ record: shuffled[0], shuffled });
   };
   // 喜欢和收藏的时间是上次播放的时间，不是点赞收藏的时间，拿来说「最早一条」会误导
@@ -1736,6 +1749,7 @@ function RecordsGallery({
     ? `在 ${folderRecords.length} 条记录里找到 ${shownRecords.length} 条${earliest ? `，本机最早一条是 ${formatLongDate(earliest)}` : ""}`
     : currentFolder ? `「${nameOf(currentFolder)}」里有 ${folderCounts?.get(currentFolder.id) ?? 0} 个作品，全部共有 ${records.length} 条记录`
     : folderFilter === REPEATED ? (counterpart ? `${repeated.records.length} 个作品同时在喜欢和收藏里` : `${repeated.records.length} 个作品分开看过不止一次，次数多的在前`)
+    : folderFilter === REMOVED ? `${removedRecords.length} 个作品已经删除或不可见`
     : folderFilter === UNFILED ? `还有 ${folderCounts?.get(UNFILED) ?? 0} 条没放进文件夹`
     : feedFiltered ? `刷视频时碰到的 ${records.length} 条，新的在前`
     : `${sourceLabel} · ${status?.message ?? `${records.length} 条本地记录`}`;
@@ -1755,7 +1769,7 @@ function RecordsGallery({
       onSelect={setActiveFolder}
       privacy={privacy}
       total={records.length}
-      repeated={{ label: repeatedLabel, count: repeated.records.length }}
+      extras={extras}
     />
   ) : null;
   const inlineFolders = compactHeader && folderBar !== null;
@@ -1838,10 +1852,14 @@ function RecordsGallery({
             onPress={() => { if (analysisBatchRunning) setAnalysisBatch([]); else { setSelectMode("download"); setSelected(new Set()); } }} style={styles.batchButton}>
             <Sparkles size={15} color={color.textSecondary} /><Text style={styles.batchButtonText}>{analysisBatchRunning ? "解析进度" : "批量解析"}</Text>
           </Pressable> : null}
-          {Platform.OS === "web" && onLoadVideo && !live && !privacy && !selectMode && records.length > 0 ? <Pressable {...ws("btn")} accessibilityRole="button"
+          {Platform.OS === "web" && onLoadVideo && !live && !privacy && !selectMode && folderFilter !== REMOVED && records.length > 0 ? <Pressable {...ws("btn")} accessibilityRole="button"
             accessibilityState={{ disabled: shownRecords.length === 0 }} disabled={shownRecords.length === 0}
             onPress={playRandom} style={[styles.batchButton, shownRecords.length === 0 && styles.buttonDisabled]}>
             <Shuffle size={15} color={color.textSecondary} /><Text style={styles.batchButtonText}>随机回看</Text>
+          </Pressable> : null}
+          {checkedType && checks.value && !privacy && !selectMode && records.length > 0 ? <Pressable {...ws("btn")} accessibilityRole="button" onPress={() => setChecksOpen(true)} style={styles.batchButton}>
+            <Unlink size={15} color={color.textSecondary} /><Text style={styles.batchButtonText}>{checks.value.running && checks.value.type === checkedType
+              ? `检查中 ${Math.floor(checks.value.lists[checkedType].done / Math.max(1, checks.value.lists[checkedType].total) * 100)}%` : "检查失效"}</Text>
           </Pressable> : null}
           <LibraryLayoutSwitch layout={layout} options={Platform.OS === "web" ? ["grid", "flip", "list"] : ["grid", "list"]} onChange={setLayout} />
         </View>
@@ -1866,7 +1884,7 @@ function RecordsGallery({
           <View {...ws("w-emptyicon")} style={styles.emptyIcon}><Search color={color.cyan} size={24} /></View>
           <Text {...ws("w-emptytitle")} style={styles.emptyTitle}>没找到「{query.trim()}」</Text>
           <Text style={styles.emptyDetail}>
-            {currentFolder ? `现在只在「${nameOf(currentFolder)}」里找。` : folderFilter === UNFILED ? "现在只在没放进文件夹的记录里找。" : folderFilter === REPEATED ? `现在只在「${repeatedLabel}」里找。` : ""}
+            {currentFolder ? `现在只在「${nameOf(currentFolder)}」里找。` : folderFilter === UNFILED ? "现在只在没放进文件夹的记录里找。" : extras.some((item) => item.id === folderFilter) ? `现在只在「${extras.find((item) => item.id === folderFilter)!.label}」里找。` : ""}
             换个词或少输几个词试试。只能搜到读进本机的记录{earliest ? `，最早一条是 ${formatLongDate(earliest)}` : ""}。
           </Text>
           <Pressable
@@ -1935,11 +1953,12 @@ function RecordsGallery({
       renderItem={({ item }) => {
         const filedIn = list && !privacy ? folderById.get(list.items[folderKey(item)] ?? "")?.name : undefined;
         // 「全部」里标出放在哪个文件夹；文件夹（或未分区）里只给刚移走、还留在原处的那几条标出新去处
-        const folderName = folderFilter === ALL_FOLDERS || folderFilter === REPEATED || !list || privacy ? filedIn
+        const folderName = folderFilter === ALL_FOLDERS || extras.some((extra) => extra.id === folderFilter) || !list || privacy ? filedIn
           : keptKeys.has(folderKey(item)) && (list.items[folderKey(item)] ?? UNFILED) !== folderFilter ? filedIn ?? "未分区"
           : undefined;
         const onFolderMenu = list && !privacy ? handlers.folder : undefined;
-        const note = folderFilter === REPEATED && !counterpart ? `看过 ${repeated.times.get(workKey(item))} 次` : undefined;
+        const gone = removedOf(item);
+        const note = folderFilter === REPEATED && !counterpart ? `看过 ${repeated.times.get(workKey(item))} 次` : gone ? REMOVED_LABEL[gone] : undefined;
         const onAnalyze = Platform.OS === "web" && !privacy && analysisVideoIdOf(item) ? handlers.analyze : undefined;
         if (flip) {
           const selection = selectionFor(item);
@@ -2009,6 +2028,8 @@ function RecordsGallery({
         state={folderDialog}
       />
     ) : null}
+    {checksOpen && checkedType ? <RecordChecksDialog checks={checks} type={checkedType} label={label} removedCount={removedRecords.length}
+      onShow={() => { setActiveFolder(REMOVED); setChecksOpen(false); }} onClose={() => setChecksOpen(false)} /> : null}
     {menu.element}
     </>
   );
