@@ -570,7 +570,7 @@ export function createBilibili({ dataDirectory, resolveAccountDirectory = (id) =
       qr: null,
       qrHint: "",
       interactive: Boolean(initial.interactive),
-      ...(type === "sync" ? { full: initial.full !== false } : {}),
+      ...(type === "sync" ? { full: initial.full !== false, lists: initial.lists } : {}),
       error: null,
       startedAt: new Date().toISOString(),
       finishedAt: null,
@@ -771,7 +771,7 @@ export function createBilibili({ dataDirectory, resolveAccountDirectory = (id) =
       } finally {
         await context?.close().catch(() => undefined);
       }
-    }), { full });
+    }), { full, lists: requested });
   }
 
   async function withContext(accountId, signal, task) {

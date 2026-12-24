@@ -63,8 +63,9 @@ export interface BilibiliJob {
   type: "login" | "sync";
   state: "starting" | "login" | "syncing" | "done" | "failed" | "cancelled";
   message: string;
-  /** 采集任务才有：完整读取还是增量 */
+  /** 采集任务才有：完整读取还是增量，读的是哪几类 */
   full?: boolean;
+  lists?: BilibiliListKey[];
   qr?: string | null;
   qrHint?: string;
   interactive?: boolean;
