@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { AssistantError } from "./assistant/chat.mjs";
@@ -6,6 +6,7 @@ import { resultTrack } from "./knowledgeBase.mjs";
 import { videoIdFromUrl } from "./videoDownloader.mjs";
 import { VideoIndexEncoder } from "./videoIndexEncoder.mjs";
 import indexText from "./videoIndexText.js";
+import { renameRetrying } from "./renameRetrying.mjs";
 
 const { videoDescription, videoSegments } = indexText;
 const stopCodes = new Set(["login_required", "browser_reconnect_required", "direct_session_missing", "session_rejected", "account_mismatch", "verification_required",
@@ -69,7 +70,7 @@ export class VideoAutoIndex {
     this.writes = this.writes.catch(() => {}).then(async () => {
       await mkdir(path.dirname(this.file), { recursive: true, mode: 0o700 });
       await writeFile(`${this.file}.tmp`, json, { mode: 0o600 });
-      await rename(`${this.file}.tmp`, this.file);
+      await renameRetrying(`${this.file}.tmp`, this.file);
     });
     return this.writes;
   }

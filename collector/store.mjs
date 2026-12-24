@@ -5,6 +5,7 @@ import { hasChatShareEvidence, isSyntheticChatPlaceholder } from "./chatNormaliz
 import { chatCoverUrl, chatShareFields } from "./chatShare.mjs";
 import { normalizeVoiceResource } from "./chatVoice.mjs";
 import { createEmptyRecords, normalizeRecord } from "./normalizer.mjs";
+import { renameRetrying } from "./renameRetrying.mjs";
 
 export const SCHEMA_VERSION = 2;
 const LEGACY_SCHEMA_VERSION = 1;
@@ -428,7 +429,7 @@ export class CollectorStore {
       } finally {
         await file.close();
       }
-      await rename(temporaryPath, this.filePath);
+      await renameRetrying(temporaryPath, this.filePath);
     });
     this.writeQueue = task;
     return task;

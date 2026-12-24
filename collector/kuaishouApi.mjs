@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium, request as playwrightRequest } from "playwright-core";
+import { renameRetrying } from "./renameRetrying.mjs";
 
 export const KUAISHOU_ORIGIN = "https://www.kuaishou.com";
 export const KUAISHOU_GRAPHQL_URL = `${KUAISHOU_ORIGIN}/graphql`;
@@ -497,7 +498,7 @@ export async function saveKuaishouSession(dataDirectory, value, { accountDirecto
     await writeFile(temporary, JSON.stringify(payload, null, 2), { mode: 0o600, signal });
     signal?.throwIfAborted();
     onCommit?.();
-    await rename(temporary, destination);
+    await renameRetrying(temporary, destination);
   } finally {
     await rm(temporary, { force: true });
   }

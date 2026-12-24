@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { renameRetrying } from "./renameRetrying.mjs";
 
 export const USAGE_SOURCES = Object.freeze({ app: "软件窗口", chrome: "Chrome 网页", edge: "Edge 网页", comet: "Comet 网页" });
 const END_REASONS = new Set(["closed", "hidden", "left_site", "suspended", "stopped", "disconnected", "interrupted"]);
@@ -81,7 +82,7 @@ export class UsageSessions {
     await mkdir(path.dirname(this.file), { recursive: true, mode: 0o700 });
     const temporary = `${this.file}.tmp`;
     await writeFile(temporary, `${JSON.stringify({ version: 1, sessions: this.rows })}\n`, { mode: 0o600 });
-    await rename(temporary, this.file);
+    await renameRetrying(temporary, this.file);
   }
 
   begin(source, at, startKind) {

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { copyFile, open, readFile, rename } from "node:fs/promises";
 import path from "node:path";
+import { renameRetrying } from "./renameRetrying.mjs";
 
 const SCHEMA_VERSION = 1;
 const LIST_NAMES = ["watch_history", "liked_videos", "favorite_videos"];
@@ -121,7 +122,7 @@ export class RecordFolderStore {
       } finally {
         await file.close();
       }
-      await rename(temporaryPath, this.filePath);
+      await renameRetrying(temporaryPath, this.filePath);
       this.cached = next;
       return this.cached;
     });

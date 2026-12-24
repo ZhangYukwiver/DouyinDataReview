@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { request as playwrightRequest } from "playwright-core";
 import { BilibiliError } from "./bilibiliProtocol.mjs";
+import { renameRetrying } from "./renameRetrying.mjs";
 
 // B 站的登录资料：扫码登录后把 bilibili.com 的 Cookie 存在账号自己的目录里（只有本人可读，不上传），
 // 之后采集和在线功能都直接发请求，不再开浏览器。和快手、小黑盒的做法一样。
@@ -25,7 +26,7 @@ async function writeSession(directory, cookies, userAgent) {
   const temporary = `${file}.${randomUUID()}.tmp`;
   try {
     await writeFile(temporary, JSON.stringify({ version: 1, userAgent, cookies }), { mode: 0o600, flag: "wx" });
-    await rename(temporary, file);
+    await renameRetrying(temporary, file);
   } finally {
     await rm(temporary, { force: true });
   }

@@ -10,6 +10,7 @@ import { modelFetch } from "./systemProxy.mjs";
 import { askText } from "./videoAnalysisModel.mjs";
 import { knowledgeQuery } from "./knowledgeQuery.mjs";
 import { collectEvidence } from "./knowledgeEvidence.mjs";
+import { renameRetrying } from "./renameRetrying.mjs";
 
 // 知识库：视频解析出的逐字稿、学习笔记、分镜脚本都收进来，切段、检索、带引用提问。
 // 分块和向量模型沿用轻阅的参数；视频检索与回答单独评测过，改排序和提示词要重测。
@@ -406,7 +407,7 @@ export class KnowledgeBase {
       await mkdir(path.dirname(this.vectorFile), { recursive: true, mode: 0o700 });
       if (!rewrite) return lines.length && appendFile(this.vectorFile, `\n${lines.join("\n")}`, { mode: 0o600 });
       const temp = `${this.vectorFile}.${randomUUID()}.tmp`;
-      try { await writeFile(temp, [JSON.stringify({ signature }), ...lines].join("\n"), { mode: 0o600 }); await rename(temp, this.vectorFile); }
+      try { await writeFile(temp, [JSON.stringify({ signature }), ...lines].join("\n"), { mode: 0o600 }); await renameRetrying(temp, this.vectorFile); }
       finally { await rm(temp, { force: true }).catch(() => {}); }
     });
     await this.writing;

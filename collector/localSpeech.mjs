@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { EmbeddingModel } from "./knowledgeBase.mjs";
 import { extractSpeechWave } from "./videoAnalysisMedia.mjs";
+import { renameRetrying } from "./renameRetrying.mjs";
 
 const revision = "2365baeacb507f821a0c8120fcee3d484dba7a07";
 const files = {
@@ -93,7 +94,7 @@ export class LocalSpeech {
         }
         state.offset += 60000;
         await writeFile(`${checkpoint}.tmp`, JSON.stringify(state), { mode: 0o600 });
-        await rename(`${checkpoint}.tmp`, checkpoint);
+        await renameRetrying(`${checkpoint}.tmp`, checkpoint);
       }
       return state.entries;
     } finally {
