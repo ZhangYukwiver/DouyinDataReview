@@ -7,6 +7,22 @@ export function buildVideoFeed(records: PersonalVideoRecord[], initial: Personal
   return videos.some((item) => item.id === initial.id) ? videos : [initial, ...videos];
 }
 
+/** 随机回看：能播的打乱排好，看过多次的作品只留一条，免得反复抽到同一个 */
+export function shuffleVideoFeed(records: PersonalVideoRecord[], random: () => number = Math.random): PersonalVideoRecord[] {
+  const works = new Map<string, PersonalVideoRecord>();
+  for (const item of records) {
+    if (!item.url || item.mediaType === "live") continue;
+    const key = videoIdOf(item) ?? item.url;
+    if (!works.has(key)) works.set(key, item);
+  }
+  const feed = [...works.values()];
+  for (let last = feed.length - 1; last > 0; last -= 1) {
+    const pick = Math.floor(random() * (last + 1));
+    [feed[last], feed[pick]] = [feed[pick]!, feed[last]!];
+  }
+  return feed;
+}
+
 /** Bound the wheel lock even when trackpad momentum never becomes fully idle. */
 export function createVideoWheelGesture() {
   let last = -Infinity, switched = -Infinity, delta = 0, consumed = false;
