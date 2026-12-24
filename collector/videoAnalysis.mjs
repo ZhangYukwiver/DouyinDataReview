@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter, once } from "node:events";
-import { copyFile, link, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, link, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseAssistantConfig } from "./assistant/chat.mjs";
@@ -9,6 +9,7 @@ import { parseSubtitles } from "./videoSubtitles.mjs";
 import { AUDIO_CHUNK_TARGET_MS, detectAudioSilences, extractAudio, extractAudioChunk, extractFrameAt, extractFrames, extractMovText, inspectVideo, MAX_VIDEO_BYTES, planAudioSplits, visitVideoChunks, VideoAnalysisMediaError } from "./videoAnalysisMedia.mjs";
 import { describeCodexFrames, describeFrames, describeVideo, isMultiImageReject, makeStudyNotes, withOriginalDiagnostic } from "./videoAnalysisModel.mjs";
 import { runtimeLabel } from "./localAi.mjs";
+import { renameRetrying } from "./renameRetrying.mjs";
 
 const titles = { transcript: "带时间戳的逐字稿", script: "原片分镜脚本", notes: "学习笔记" };
 const engines = { bcut: "必剪", qwen: "Qwen3-ASR", local: "本机 SenseVoice" };
@@ -36,7 +37,7 @@ async function atomic(file, produce, signal) {
   try {
     await produce(temp);
     signal?.throwIfAborted();
-    await rename(temp, file);
+    await renameRetrying(temp, file);
   } finally { await rm(temp, { force: true }).catch(() => {}); }
 }
 const save = (file, value, signal) => atomic(file, temp => writeFile(temp, JSON.stringify(value), { mode: 0o600 }), signal);

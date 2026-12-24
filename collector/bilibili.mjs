@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { chromium } from "playwright-core";
 import { BrowserConnectionError } from "./browserConnection.mjs";
 import { BILIBILI_API as API_ORIGIN, BILIBILI_ORIGIN, BilibiliError, normalizeBvid, openBilibiliProtocol } from "./bilibiliProtocol.mjs";
 import { clearBilibiliSession, openBilibiliSession, saveBilibiliSession } from "./bilibiliSession.mjs";
+import { renameRetrying } from "./renameRetrying.mjs";
 
 export { BilibiliError, normalizeBvid };
 
@@ -259,7 +260,7 @@ async function writeJson(file, value, signal) {
   const temporary = `${file}.${randomUUID()}.tmp`;
   try {
     await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, { encoding: "utf8", mode: 0o600, flag: "wx", signal });
-    await rename(temporary, file);
+    await renameRetrying(temporary, file);
   } finally {
     await rm(temporary, { force: true });
   }

@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { renameRetrying } from "./renameRetrying.mjs";
 
 const SCHEMA_VERSION = 1;
 const ACCOUNT_ID_PATTERN = /^(default|[0-9a-f]{12})$/u;
@@ -168,7 +169,7 @@ export class AccountRegistry {
   async commit(next) {
     const temporaryPath = `${this.filePath}.${process.pid}.tmp`;
     await writeFile(temporaryPath, `${JSON.stringify(next, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
-    await rename(temporaryPath, this.filePath);
+    await renameRetrying(temporaryPath, this.filePath);
     this.data = next;
   }
 

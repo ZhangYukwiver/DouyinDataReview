@@ -44,6 +44,7 @@ import { OPTIONAL_PLATFORMS, openPlatformPacks } from "./platformPacks.mjs";
 import { platformFeedAnalysis } from "./platformFeedAnalysis.mjs";
 import { ContentLibraryStore } from "./contentLibrary.mjs";
 import { createContentLibraryRoutes, isContentLibraryPath } from "./contentLibraryRoutes.mjs";
+import { renameRetrying } from "./renameRetrying.mjs";
 
 const DEFAULT_PORT = 4765;
 const MAX_BODY_BYTES = 4 * 1024;
@@ -1850,7 +1851,7 @@ export async function startCollectorServer({
         const temporary = `${writeSettingsFile}.${randomUUID()}.tmp`;
         try {
           await writeFile(temporary, JSON.stringify({ enabled: body.enabled }), { mode: 0o600 });
-          await rename(temporary, writeSettingsFile);
+          await renameRetrying(temporary, writeSettingsFile);
         } catch {
           sendJson(response, 500, { error: "settings_save_failed", message: "设置没存上，请稍后再试。" });
           return;

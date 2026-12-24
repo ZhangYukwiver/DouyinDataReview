@@ -3,6 +3,7 @@ import { copyFile, open, readFile, rename } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { chatUid } from "./chatRecipient.mjs";
+import { renameRetrying } from "./renameRetrying.mjs";
 
 // 内容库「我的评论」：自己发出的评论和评论下面的回复。来源是抖音网页「通知 → 评论」那一栏（只读，不标已读），
 // 外加在本应用里发出去的评论。抖音那一栏只留最近 100 条，所以每次读取都并进本机这份，按评论 id 去重。
@@ -241,7 +242,7 @@ export class MyCommentStore {
       } finally {
         await file.close();
       }
-      await rename(temporaryPath, this.filePath);
+      await renameRetrying(temporaryPath, this.filePath);
       return this.cached = comments;
     });
   }

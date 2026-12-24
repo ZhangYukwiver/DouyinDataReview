@@ -2,6 +2,7 @@ import { copyFile, open, readFile, rename } from "node:fs/promises";
 import path from "node:path";
 
 import { normalizeAweme, normalizeRecord } from "./normalizer.mjs";
+import { renameRetrying } from "./renameRetrying.mjs";
 
 // 推荐流控制的词条、模式、处置记录和浏览器扩展的状态。不分账号：浏览器里登的号不一定是应用里正用的那个。
 // 扩展的固定 ID 来自 extension/manifest.json 里的 key；Edge 上扩展页地址是 extension:// 开头，两种都认
@@ -125,7 +126,7 @@ export class FeedFilterStore {
     } finally {
       await file.close();
     }
-    await rename(temporaryPath, this.filePath);
+    await renameRetrying(temporaryPath, this.filePath);
   }
 
   setSettings({ rules, mode, words, webPicks, pickEvery }) {

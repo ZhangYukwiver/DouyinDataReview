@@ -1,6 +1,7 @@
-import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { BrowserConnectionError, discoverBrowser } from "./browserConnection.mjs";
+import { renameRetrying } from "./renameRetrying.mjs";
 
 // 只检查本机端口，不在检查时连接 CDP。端口文件的更新时间区分重启后复用相同端口的浏览器。
 export async function discoverUsageBrowser(source) {
@@ -56,7 +57,7 @@ export class UsageAutoConnect {
       if (next.enabled === this.settings.enabled && next.browser === this.settings.browser) return this.snapshot();
       await mkdir(path.dirname(this.file), { recursive: true, mode: 0o700 });
       await writeFile(`${this.file}.tmp`, `${JSON.stringify(next)}\n`, { mode: 0o600 });
-      await rename(`${this.file}.tmp`, this.file);
+      await renameRetrying(`${this.file}.tmp`, this.file);
       ++this.revision;
       clearInterval(this.timer);
       // 改浏览器或关闭开关时，撤销本功能发起的连接；手动连接仍由使用记录面板控制。
