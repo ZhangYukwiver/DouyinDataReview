@@ -1574,6 +1574,13 @@ export async function clearCollectorRecords(baseUrl: string, token: string, acco
   return parseSnapshot(await requestJson(baseUrl, withAccount("/v1/records", accountId), { method: "DELETE" }, token));
 }
 
+/** 只删本机存的这个会话，抖音上的不动 */
+export async function deleteCollectorConversation(baseUrl: string, token: string, conversationId: string, accountId?: string | null): Promise<CollectorStatus> {
+  const value = await requestJson(baseUrl, withAccount(`/v1/chat/conversations/${encodeURIComponent(conversationId)}`, accountId), { method: "DELETE" }, token);
+  if (!isObject(value)) throw new LocalCollectorError("invalid_response", "采集服务未返回聊天读取状态。");
+  return parseStatus(value.status);
+}
+
 export interface CollectorImportResult {
   snapshot: CollectorSnapshot;
   added: { watch_history: number; liked_videos: number; favorite_videos: number; chat_messages: number };

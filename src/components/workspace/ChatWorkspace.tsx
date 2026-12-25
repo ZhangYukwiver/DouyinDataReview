@@ -67,6 +67,7 @@ import { CHAT_EMOJI } from "../../domain/chatEmoji";
 import { renderEmojiText } from "./emojiText";
 import { SparkCardPreview } from "./SparkCardPreview";
 import { useContextMenu, type MenuEntry } from "./ContextMenu";
+import { contextMenuProps, type MenuPoint } from "./recordMenu";
 import { studioHandoff, type StudioHandoff } from "../../services/chatStudioBridge";
 import { FriendExportDialog, GroupExportDialog } from "./DataExportDialog";
 import { saveChatVideo } from "../../services/conversationExport";
@@ -95,6 +96,8 @@ export interface ChatWorkspaceProps {
   status?: CollectorStatus | null;
   onToggleReception?: () => void;
   onCollectHistory?: () => void;
+  /** 删掉本机存的这个会话；不给（没连采集器、看的是导入文件）就没有这一项 */
+  onDeleteConversation?: (id: string, name: string) => void;
   /** 有连接才能发送；消息经采集器里的抖音网页发出。 */
   sendConnection?: ChatSendConnection | null;
   /** 界面上当前选中的抖音账号 ID，发私信时交给采集器核对，防止双窗口切号后发错号。 */
@@ -247,6 +250,7 @@ export function ChatWorkspace({
   status = null,
   onToggleReception,
   onCollectHistory,
+  onDeleteConversation,
   sendConnection = null,
   accountId = null,
   videoRecords,
@@ -280,7 +284,11 @@ export function ChatWorkspace({
     const timer = setInterval(load, 5 * 60_000);
     return () => { current = false; clearInterval(timer); };
   }, [liveReady, sendConnection?.baseUrl, sendConnection?.token, sparkBoard]);
-  const sparks = useMemo(() => mergeOfficialSparks(buildSparks(friendRows, selfId, now), official, now), [friendRows, now, official, selfId]);
+  // 抖音给的火花里有本机删掉的会话：列表里没有就不算
+  const sparks = useMemo(() => {
+    const listed = new Set(rows.map((row) => row.id));
+    return mergeOfficialSparks(buildSparks(friendRows, selfId, now), official, now).filter((spark) => listed.has(spark.id));
+  }, [friendRows, now, official, rows, selfId]);
   const sparkAlerts = sparks.filter((spark) => spark.state === "pending" && (spark.official !== undefined || spark.days >= SPARK_LIT_DAYS)).length;
   const shareVideos = useMemo(() => {
     const seen = new Set<string>();
@@ -344,6 +352,15 @@ export function ChatWorkspace({
     selectConversation(row);
   };
 
+  // 隐私模式看不到名字，容易删错；旧快照里没有会话 ID 的那几条（ID 是界面拼的）采集器认不出来
+  const deleteItem = (row: ChatConversationRow): MenuEntry[] => !onDeleteConversation || privacy || row.messages.some((message) => message.conversationId !== row.id) ? []
+    : [{ id: "delete", label: "删除会话", danger: true, onSelect: () => onDeleteConversation(row.id, row.name) }];
+  const rowMenu = useContextMenu();
+  const openRowMenu = (row: ChatConversationRow, at: MenuPoint) => {
+    const items = deleteItem(row);
+    if (items.length) rowMenu.open(at, items);
+  };
+
   const receiving = isChatReceiving(status);
   const chatAllowed = status?.readPermissions?.chat !== false;
   const chatError = status?.chat.state === "error" ? status.chat.message : null;
@@ -376,6 +393,7 @@ export function ChatWorkspace({
 
   return (
     <View style={styles.workspace} testID="chat-workspace">
+      {rowMenu.element}
       <View {...ws("c-bar g-ink")} style={styles.receptionBar}>
         <View style={styles.receptionCopy}>
           <View {...ws("dot", receiving && status?.chatConnection === "connected" && "on")} style={[styles.receptionDot, { backgroundColor: receiving && status?.chatConnection === "connected" ? color.green : color.textMuted }]} />
@@ -427,6 +445,7 @@ export function ChatWorkspace({
           onFocusSearch={() => searchRef.current?.focus()}
           onOpenSettings={onOpenSettings}
           onSelect={selectConversation}
+          onRowMenu={openRowMenu}
           onToggleSparks={() => setBoard((open) => open === "sparks" ? null : "sparks")}
           onToggleComments={() => setBoard((open) => open === "comments" ? null : "comments")}
           commentBoard={board === "comments"}
@@ -451,6 +470,7 @@ export function ChatWorkspace({
               onFocusSearch={() => searchRef.current?.focus()}
               onOpenSettings={onOpenSettings}
               onSelect={selectConversation}
+              onRowMenu={openRowMenu}
               onToggleSparks={() => setBoard((open) => open === "sparks" ? null : "sparks")}
               onToggleComments={() => setBoard((open) => open === "comments" ? null : "comments")}
               commentBoard={board === "comments"}
@@ -487,6 +507,7 @@ export function ChatWorkspace({
           ) : <ChatDetailPane
             key={`${selectedAccountId}:${selectedForDetail?.id ?? "none"}`}
             onOpenStudio={onOpenStudio}
+            deleteItem={deleteItem}
             mobile={mobile}
             onBack={() => setMobileDetail(false)}
             onOpenRecord={onOpenRecord}
@@ -516,6 +537,7 @@ function ChatListPane({
   onFocusSearch,
   onOpenSettings,
   onSelect,
+  onRowMenu,
   onToggleSparks,
   onToggleComments,
   commentBoard,
@@ -537,6 +559,7 @@ function ChatListPane({
   onFocusSearch: () => void;
   onOpenSettings: () => void;
   onSelect: (row: ChatConversationRow) => void;
+  onRowMenu: (row: ChatConversationRow, at: MenuPoint) => void;
   onToggleSparks: () => void;
   onToggleComments: () => void;
   commentBoard: boolean;
@@ -640,6 +663,7 @@ function ChatListPane({
         renderItem={({ item, index }) => (
           <ConversationListItem
             index={index}
+            onMenu={(at) => onRowMenu(item, at)}
             onPress={() => onSelect(item)}
             privacy={privacy}
             row={item}
@@ -655,12 +679,14 @@ function ChatListPane({
 
 function ConversationListItem({
   index,
+  onMenu,
   onPress,
   privacy,
   row,
   selected,
 }: {
   index: number;
+  onMenu: (at: MenuPoint) => void;
   onPress: () => void;
   privacy: boolean;
   row: ChatConversationRow;
@@ -671,6 +697,7 @@ function ConversationListItem({
   return (
     <Pressable
       {...fx({ motion: "rise", i: index < 12 ? index + 1 : 0, hover: "tint", ws: selected ? "c-conv on" : "c-conv" })}
+      {...contextMenuProps(onMenu)}
       accessibilityLabel={`${visibleName}，${row.messageCount} 条聊天消息`}
       accessibilityRole="button"
       onPress={onPress}
@@ -720,6 +747,7 @@ function ChatDetailPane({
   groupConnection,
   liveReady,
   onOpenStudio,
+  deleteItem,
   mobile,
   onBack,
   onOpenRecord,
@@ -749,6 +777,8 @@ function ChatDetailPane({
   /** 这个会话的火花（抖音给的或本机估算的），纪念卡用 */
   spark: Spark | null;
   onOpenStudio?: (handoff: StudioHandoff) => void;
+  /** 「更多」里的删除会话；不能删时是空的 */
+  deleteItem: (row: ChatConversationRow) => MenuEntry[];
 }) {
   const messageListRef = useRef<FlatList<ChatMessage>>(null);
   const [cardOpen, setCardOpen] = useState(false);
@@ -825,6 +855,8 @@ function ChatDetailPane({
       ? [{ id: "export", label: "导出记录", onSelect: () => setExportOpen(true) }] : []),
     ...(onOpenStudio && studioMessages.length > 0 ? [{ id: "studio-sep", separator: true as const }, { id: "studio", label: "送去演绎台", onSelect: openStudio }] : []),
   ];
+  const removal = deleteItem(row);
+  if (Platform.OS === "web" && removal.length) menuItems.push(...(menuItems.length ? [{ id: "delete-sep", separator: true as const }] : []), ...removal);
   const openMore = () => {
     const rect = (moreRef.current as unknown as HTMLElement | null)?.getBoundingClientRect?.();
     if (rect) more.open({ x: rect.right - 180, y: rect.bottom + 6 }, menuItems);
@@ -869,7 +901,7 @@ function ChatDetailPane({
             </Pressable>
           ) : null}
           {menuItems.length ? (
-            <Pressable {...ws("btn small")} ref={moreRef} accessibilityRole="button" accessibilityLabel="更多：导出、演绎台"
+            <Pressable {...ws("btn small")} ref={moreRef} accessibilityRole="button" accessibilityLabel="更多：导出、演绎台、删除"
               onPress={openMore} style={({ pressed }) => [styles.receptionButton, pressed && styles.pressed, webPointer]} testID="chat-more">
               <Ellipsis color={color.textSecondary} size={15} strokeWidth={2} />
             </Pressable>

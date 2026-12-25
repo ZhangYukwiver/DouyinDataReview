@@ -74,6 +74,14 @@ export class GroupHistory {
     });
   }
 
+  // 删除会话：删除那一刻之后才到的新消息留着
+  remove(room, until) {
+    this.transaction(db => {
+      db.prepare("DELETE FROM messages WHERE room=? AND sent<=?").run(room, until);
+      for (const table of ["members", "history"]) db.prepare(`DELETE FROM ${table} WHERE room=?`).run(room);
+    });
+  }
+
   // 翻页位置与这一页一起提交。推送和初始化返回的零散消息不能推进历史游标。
   save(room, messages, checkpoint) {
     this.transaction(db => {

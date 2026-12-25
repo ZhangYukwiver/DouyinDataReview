@@ -1334,6 +1334,33 @@ export class DouyinCollector {
     return this.getSnapshot();
   }
 
+  // 会话删掉以前的消息不再收；没删过的会话都收
+  keepsChatMessage(message) {
+    return !((Date.parse(message.sentAt ?? "") || 0) <= this.store.deletedChats?.[message.conversationId]);
+  }
+
+  // 只删本机存的这个会话，抖音上的不动。聊天接收不用停：正在攒的那份里一起去掉，之后来了新消息会话再出现
+  async deleteConversation(id) {
+    const conversation = this.snapshot.chatConversations.find((item) => item.id === id);
+    // 聊天按时间从新到旧存，第一条就是最新的；电脑时钟慢了也要盖过它
+    const latest = this.snapshot.chatMessages.find((item) => item.conversationId === id);
+    if (!conversation && !latest) throw new ChatSendError("conversation_not_found", "本机没有这个会话。", 404);
+    const until = Math.max(Date.now(), Date.parse(latest?.sentAt ?? "") || 0);
+    this.store.deletedChats = { ...this.store.deletedChats, [id]: until };
+    this.chat?.forget?.(id);
+    await this.saveSnapshot((snapshot) => [snapshot.records, snapshot.warnings, {
+      directSync: snapshot.directSync,
+      // 排队等存盘时刚到的新消息留着
+      chatMessages: snapshot.chatMessages.filter((item) => item.conversationId !== id || this.keepsChatMessage(item)),
+      chatConversations: snapshot.chatConversations.filter((item) => item.id !== id),
+    }]);
+    if (conversation?.kind === "group") this.groupHistory.remove(id, until);
+    this.updateStatus({
+      counts: recordCounts(this.snapshot.records, this.snapshot.chatMessages, this.snapshot.chatConversations),
+      updatedAt: this.snapshot.updatedAt,
+    });
+  }
+
   // 把本应用导出的文件并进本机记录：只补本机没有的，两边都有的以本机为准。
   // 聊天接收会拿内存里那份整份写回，所以和清除记录一样先停下，应用随后再接上
   async importRecords(data) {
@@ -1359,6 +1386,9 @@ export class DouyinCollector {
     const conversations = Array.isArray(data?.chatConversations)
       ? data.chatConversations.filter((conversation) => typeof conversation?.id === "string")
       : [];
+    // 文件里有的会话算用户要找回来，之前删过的也重新收
+    for (const id of [...conversations.map((item) => item.id), ...(Array.isArray(data?.chatMessages) ? data.chatMessages : []).map((item) => item?.conversationId)])
+      delete this.store.deletedChats[id];
     this.snapshot = await this.store.save(records, before.warnings, {
       directSync: before.directSync,
       // 存盘时按编号去重，排在前面的本机消息优先
@@ -1740,7 +1770,8 @@ export class DouyinCollector {
           await accept({ messages: page.pageMessages, conversations: job.pages ? [] : [job.conversation] });
           signal.throwIfAborted();
           job.pages++;
-          if (page.hasMore && job.pages < this.chatHistoryPageLimit) {
+          // 翻到删除会话以前的消息就不用再往前读
+          if (page.hasMore && job.pages < this.chatHistoryPageLimit && page.pageMessages.every((item) => this.keepsChatMessage(item))) {
             job.before = page.cursor;
             job.readyAt = Date.now() + 200;
             queue.push(job);
@@ -1784,8 +1815,10 @@ export class DouyinCollector {
       }
       signal.throwIfAborted();
       job.retries = 0;
-      const rows = page.messages.filter(m => m.conversationId === room);
-      const next = page.hasMore ? page.cursor : null;
+      const inRoom = page.messages.filter(m => m.conversationId === room);
+      const rows = inRoom.filter(m => this.keepsChatMessage(m));
+      // 翻到删除会话以前的消息就算到头
+      const next = page.hasMore && rows.length === inRoom.length ? page.cursor : null;
       let checkpoint;
       if (job.newer) {
         const times = rows.map(m => Date.parse(m.sentAt)).filter(Number.isFinite);
@@ -1824,6 +1857,10 @@ export class DouyinCollector {
     const newGroupMessages = new Map();
     const groupCounts = new Map();
     const changedGroups = new Set();
+    observation.forget = (id) => {
+      for (const [key, item] of messages.messages) if (item.conversationId === id) messages.messages.delete(key);
+      for (const held of [conversations.conversations, conversations.messageIds, conversations.messageSenders, initialGroups, newGroupMessages, groupCounts, changedGroups]) held.delete(id);
+    };
     let processing = Promise.resolve();
     // 存一次就是整份 records.json 重写，读历史时一页存一次会让同进程的窗口一卡一卡：
     // 读历史期间按读取进度的间隔攒着存，读完、停止或出错时补存最后一批；实时消息来一条存一条
@@ -1859,8 +1896,11 @@ export class DouyinCollector {
     const accept = (payload) => {
       const work = processing.then(async () => {
         if (!observation.active || runId !== this.chatRunId) return;
-        conversations.addConversations(payload.conversations || []);
-        const normalized = (payload.messages || []).map(message=>({ ...message,
+        const incoming = (payload.messages || []).filter(message=>this.keepsChatMessage(message));
+        // 删过的会话等有了新消息才重新进列表
+        conversations.addConversations((payload.conversations || []).filter(({ id })=>!this.store.deletedChats?.[id]
+          || conversations.conversations.has(id) || incoming.some(message=>message.conversationId === id)));
+        const normalized = incoming.map(message=>({ ...message,
           conversationType: client.conversations.get(message.conversationId)?.kind ?? message.conversationType }));
         const groups = new Map();
         for (const message of normalized) {
@@ -1922,6 +1962,7 @@ export class DouyinCollector {
         if (!signal.aborted) this.groupHistory.saveProfiles(room, profiles);
       };
       groupWork = this.readGroupHistory(client, runId, signal, async conversation => {
+        if (this.store.deletedChats?.[conversation.id] && !this.groupHistory.counts(conversation.id, api.session.uid).messageCount) return;
         conversations.addConversations([conversation]);
         changedGroups.add(conversation.id);
         unsaved = true;

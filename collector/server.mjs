@@ -2099,6 +2099,16 @@ export async function startCollectorServer({
     } else if (request.method === "POST" && url.pathname === "/v1/chat/observe/stop") {
       const stopped = await collector.stopChatObservation();
       sendJson(response, 200, { stopped, status: collector.getStatus() });
+    } else if (request.method === "DELETE" && url.pathname.startsWith("/v1/chat/conversations/")) {
+      if (rejectStaleAccount(response, url)) return;
+      const target = collector;
+      try {
+        await target.deleteConversation(decodeURIComponent(url.pathname.slice("/v1/chat/conversations/".length)));
+        sendJson(response, 200, { status: target.getStatus() });
+      } catch (error) {
+        const known = error instanceof ChatSendError;
+        sendJson(response, known ? error.status : 500, { error: known ? error.code : "chat_delete_failed", message: known ? error.message : "会话没删掉，请稍后再试。" });
+      }
     } else if (request.method === "DELETE" && url.pathname === "/v1/records") {
       if (rejectStaleAccount(response, url)) return;
       const target = collector;

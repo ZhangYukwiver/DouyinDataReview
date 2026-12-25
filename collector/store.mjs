@@ -326,6 +326,8 @@ export class CollectorStore {
     this.maxFileBytes = maxFileBytes;
     this.filePath = path.join(dataDirectory, "records.json");
     this.recordsRevision = 0;
+    // 删掉的聊天会话：会话 ID → 删除时间（毫秒）。再读聊天时这之前的消息不收，跟着 records.json 一起存
+    this.deletedChats = {};
   }
 
   async load() {
@@ -338,6 +340,7 @@ export class CollectorStore {
       ) {
         return emptyStoredSnapshot();
       }
+      this.deletedChats = Object.fromEntries(Object.entries(parsed.deletedChats ?? {}).filter(([, at]) => Number.isFinite(at)));
       const chatConversations = normalizeChatConversations(parsed.chatConversations);
       const groupConversationIds = new Set(chatConversations
         .filter((conversation) => conversation.kind === "group")
@@ -419,7 +422,7 @@ export class CollectorStore {
       } catch (error) {
         throw error instanceof RangeError ? recordsFileFullError() : error;
       }
-      const content = Buffer.concat([Buffer.from("{\"records\":"), this.recordsJson.bytes, Buffer.from(`,${JSON.stringify(rest).slice(1)}\n`)]);
+      const content = Buffer.concat([Buffer.from("{\"records\":"), this.recordsJson.bytes, Buffer.from(`,${JSON.stringify({ ...rest, deletedChats: this.deletedChats }).slice(1)}\n`)]);
       if (content.length > this.maxFileBytes) throw recordsFileFullError();
       const file = await open(temporaryPath, "w", 0o600);
       try {

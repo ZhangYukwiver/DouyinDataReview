@@ -51,6 +51,7 @@ import {
   addCollectorAccount,
   checkCollectorHealth,
   clearCollectorRecords,
+  deleteCollectorConversation,
   collectorAccountName,
   getCollectorAccounts,
   getCollectorPairingCode,
@@ -1608,6 +1609,29 @@ function AppContent() {
     );
   }
 
+  function deleteConversation(id: string, name: string) {
+    const token = collectorToken;
+    if (!token) return;
+    const accountId = collectorStatus?.account?.id ?? null;
+    confirmAlert(
+      "删除会话",
+      `将删除本机保存的「${name}」聊天记录，抖音上的聊天不受影响。以后读取不会再读回这些旧消息，有新消息时会话会重新出现。需要留底的话，先用「导出记录」。`,
+      "删除",
+      (confirmed) => {
+        if (!confirmed) return;
+        deleteCollectorConversation(collectorUrl, token, id, accountId).then((status) => {
+          setCollectorStatus(status);
+          setCollectorSnapshot((current) => current && {
+            ...current,
+            chatMessages: current.chatMessages.filter((message) => message.conversationId !== id),
+            chatConversations: current.chatConversations.filter((conversation) => conversation.id !== id),
+          });
+        }).catch((error) => showAlert("没能删除会话", collectorErrorMessage(error)));
+      },
+      true,
+    );
+  }
+
   // 清除和并入都要改采集器的本地记录：采集器会先停下聊天接收，这里先记下，改完自动接上
   async function changeCollectorRecords(operation: (token: string) => Promise<CollectorSnapshot>, failureTitle: string): Promise<boolean> {
     const token = collectorToken;
@@ -2614,6 +2638,7 @@ function AppContent() {
               ? endChatObservation(collectorUrl, collectorToken)
               : beginChatObservation(collectorUrl, collectorToken));
           }}
+          onDeleteConversation={collectorToken && displaySnapshot?.source === "collector" ? deleteConversation : undefined}
           onCollectChatHistory={() => {
             if (!collectorToken) { openSettings(); return; }
             void collectChatHistory(collectorUrl, collectorToken);

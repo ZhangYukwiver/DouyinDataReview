@@ -146,6 +146,23 @@ describe("collector accounts", () => {
       expect(transcribe).toHaveBeenCalledWith({ messageId: "123" }, { signal: expect.any(AbortSignal) });
     } finally { transcribe.mockRestore(); }
   });
+  it("deletes a stored chat only for the active account", async () => {
+    const id = "0:1:123:456";
+    const { dataDirectory, call } = await startPaired("chat-delete-", async (directory) => {
+      await writeSyntheticRecords(directory);
+      const file = path.join(directory, "records.json");
+      await writeFile(file, JSON.stringify({ ...JSON.parse(await readFile(file, "utf8")), chatConversations: [{ id, kind: "friend", name: "合成好友", messageCount: 1, ownMessageCount: 0 }],
+        chatMessages: [{ id: "1", conversationId: id, conversationType: "friend", senderId: "456", type: "text", text: "合成消息", sentAt: "2026-10-01T00:00:00.000Z" }] }));
+    });
+    const target = `/v1/chat/conversations/${encodeURIComponent(id)}`;
+    expect((await call(`${target}?account=another-account`, "DELETE")).status).toBe(409);
+    expect((await call("/v1/records?part=chat")).body.chatMessages).toHaveLength(1);
+    expect(await call(target, "DELETE")).toMatchObject({ status: 200, body: { status: { counts: { liked_videos: 1, chat_messages: 0 } } } });
+    const saved = JSON.parse(await readFile(path.join(dataDirectory, "records.json"), "utf8"));
+    expect(saved).toMatchObject({ chatMessages: [], chatConversations: [], deletedChats: { [id]: expect.any(Number) } });
+    expect(saved.records.liked_videos).toHaveLength(1);
+    expect((await call(target, "DELETE")).status).toBe(404);
+  });
   it("serves chat image bytes only for the active account and prevents disk caching", async () => {
     const data = Buffer.from("89504e470d0a1a0a", "hex");
     const image = vi.spyOn(DouyinCollector.prototype, "chatImage").mockResolvedValue({ data, type: "image/png" });
