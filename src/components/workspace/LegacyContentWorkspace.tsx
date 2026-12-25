@@ -179,6 +179,7 @@ export interface ContentWorkspaceProps {
   chatConnected?: boolean;
   onToggleChatReception?: () => void;
   onCollectChatHistory?: () => void;
+  onDeleteConversation?: (id: string, name: string) => void;
   report: AnnualReport | LivingReport | null;
   sourceLabel: string;
   updatedAt: string | null;
@@ -318,6 +319,7 @@ export function ContentWorkspace({
   chatConnected = false,
   onToggleChatReception,
   onCollectChatHistory,
+  onDeleteConversation,
   report,
   sourceLabel,
   updatedAt,
@@ -654,6 +656,7 @@ export function ContentWorkspace({
         status={status}
         onToggleReception={onToggleChatReception ?? onOpenSettings}
         onCollectHistory={onCollectChatHistory}
+        onDeleteConversation={onDeleteConversation}
         sendConnection={commentsConnection}
         accountId={status?.account?.id ?? null}
         videoRecords={records}

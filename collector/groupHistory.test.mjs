@@ -100,3 +100,62 @@ it("keeps counts above the friend limit across saves, status updates and reopeni
   const saved = await collector().store.load();
   expect(saved.chatConversations[0]).toMatchObject({messageCount:120000,ownMessageCount:110000});
 });
+
+it("deletes a chat locally, keeps old messages out of later reads, and brings it back on a new message or an import", async () => {
+  const friendRow = (id, sentAt, conversationId = "friend") => ({ id, conversationId, conversationType: "friend", senderId: "9", type: "text", text: id, sentAt });
+  const old = [friendRow("old-2", "2026-01-02T00:00:00.000Z"), friendRow("old-1", "2026-01-01T00:00:00.000Z")];
+  const oldGroup = [1, 2].map(id => row(id, { sentAt: `2026-01-0${id}T00:00:00.000Z` }));
+  const other = friendRow("other-1", "2026-01-01T00:00:00.000Z", "other");
+  // 按真实流程接收：每次都把抖音上的旧消息原样再给一遍
+  const receive = async c => {
+    let push;
+    const client = { conversations: new Map([["friend", { id: "friend", type: 1, kind: "friend", name: "好友" }], ["other", { id: "other", type: 1, kind: "friend", name: "别人" }],
+      ["group", { id: "group", type: 2, kind: "group", name: "群" }]]),
+      initialize: async ({ onPayload }) => onPayload({ conversations: [...client.conversations.values()], messages: [...old, ...oldGroup] }),
+      connect: async ({ onPayload }) => { push = onPayload; }, close: async () => {},
+      messages: vi.fn(async ({ conversationId }) => conversationId === "group" ? { messages: oldGroup, hasMore: false }
+        : { pageMessages: conversationId === "friend" ? old : [other], hasMore: conversationId === "friend", cursor: "1" }) };
+    c.chatHistoryPageLimit = 2;
+    c.ensureDirectApi = async () => ({ session: { uid: "me" }, chatClient: client });
+    c.startChatObservation();
+    await vi.waitFor(() => expect(c.chat?.historyReady).toBe(true), { timeout: 3_000 });
+    return { client, push: message => push({ messages: [message], conversations: [] }) };
+  };
+  const chats = c => c.snapshot.chatConversations.map(item => item.id).sort();
+  const texts = c => c.snapshot.chatMessages.map(item => item.id).sort();
+
+  const first = collector();
+  first.snapshot = await first.store.load();
+  const live = await receive(first);
+  await vi.waitFor(() => expect(first.groupHistory.page("group").messages).toHaveLength(2));
+  expect(chats(first)).toEqual(["friend", "group", "other"]);
+  // 接收中直接删，之后的存盘不能把它写回去
+  await first.deleteConversation("friend");
+  await first.deleteConversation("group");
+  await live.push(friendRow("other-2", new Date(Date.now() + 60_000).toISOString(), "other"));
+  expect(chats(first)).toEqual(["other"]);
+  expect(texts(first)).toEqual(["other-1", "other-2"]);
+  expect(first.groupHistory.page("group").messages).toEqual([]);
+  await expect(first.deleteConversation("friend")).rejects.toMatchObject({ code: "conversation_not_found", status: 404 });
+  await first.stopChatObservation();
+  first.groupHistory.close();
+
+  // 重启后整个重读：旧消息和空会话都不回来，也不再往前翻页
+  const second = collector();
+  second.snapshot = await second.store.load();
+  const again = await receive(second);
+  expect(again.client.messages.mock.calls.filter(([q]) => q.conversationId === "friend")).toHaveLength(1);
+  await vi.waitFor(() => expect(again.client.messages.mock.calls.some(([q]) => q.conversationId === "group")).toBe(true));
+  expect(chats(second)).toEqual(["other"]);
+  const fresh = new Date(Date.now() + 60_000).toISOString();
+  await again.push(friendRow("new-1", fresh));
+  await again.push(row(3, { sentAt: fresh }));
+  expect(chats(second)).toEqual(["friend", "group", "other"]);
+  expect(texts(second)).toEqual(["new-1", "other-1", "other-2"]);
+  expect(second.groupHistory.page("group").messages.map(item => item.id)).toEqual(["3"]);
+  expect(second.snapshot.chatConversations.find(item => item.id === "group").messageCount).toBe(1);
+
+  await second.importRecords({ chatMessages: old });
+  expect(texts(second)).toEqual(["new-1", "old-1", "old-2", "other-1", "other-2"]);
+  expect(second.store.deletedChats).not.toHaveProperty("friend");
+});
