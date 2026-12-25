@@ -62,11 +62,14 @@ describe("desktop update sources", () => {
     expect(openDownloadPage).toHaveBeenCalledWith(DOWNLOAD_PAGE);
   });
 
-  it.each([["darwin", "latest-mac.yml", dmg], ["win32", "latest.yml", exe], ["linux", "latest-linux.yml", deb]])("skips failed/invalid mirrors and uses the working %s route", async (platform, channel, installer) => {
+  it.each([
+    ["darwin", "latest-mac.yml", dmg, "<html>gateway</html>"],
+    ["win32", "latest.yml", exe, manifest("unexpected-file")],
+    ["linux", "latest-linux.yml", deb, "<html>gateway</html>"],
+  ])("skips a failed/invalid mirror and uses the working %s route", async (platform, channel, installer, badAnswer) => {
     const fetch = vi.fn()
       .mockResolvedValueOnce(new Response(null, { status: 403 }))
-      .mockResolvedValueOnce(new Response("<html>gateway</html>"))
-      .mockResolvedValueOnce(new Response(manifest("unexpected-file")))
+      .mockResolvedValueOnce(new Response(badAnswer))
       .mockResolvedValueOnce(new Response(manifest(installer)));
     const { controller, openDownloadPage } = setup({ platform, fetch });
     expect(await controller.check()).toMatchObject({ phase: "available", version, manualDownload: true });
@@ -74,7 +77,7 @@ describe("desktop update sources", () => {
       `${api}/latest`, ...DOWNLOAD_MIRRORS.map(mirror => `${mirror}${releases}/latest/download/${channel}`),
     ]);
     await controller.download();
-    expect(openDownloadPage).toHaveBeenCalledWith(`${DOWNLOAD_MIRRORS[2]}${releases}/download/v${version}/${installer}`);
+    expect(openDownloadPage).toHaveBeenCalledWith(`${DOWNLOAD_MIRRORS[1]}${releases}/download/v${version}/${installer}`);
   });
 
   it.each([version, "1.11.0"])("does not offer a downgrade for installed %s", async currentVersion => {
