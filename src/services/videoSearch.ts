@@ -6,7 +6,7 @@ import { searchTerms } from "./recordSearch";
 
 export const VIDEO_SOURCES = {
   watch_history: "看过", liked_videos: "喜欢", favorite_videos: "收藏", shared: "聊天分享",
-  transcript: "逐字稿", subtitle: "字幕", notes: "笔记", script: "分镜",
+  transcript: "逐字稿", subtitle: "字幕", notes: "笔记", script: "分镜", ocr: "图文 OCR",
 } as const;
 export type VideoSource = keyof typeof VIDEO_SOURCES;
 

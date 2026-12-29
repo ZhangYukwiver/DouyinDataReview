@@ -14,8 +14,8 @@ import { extensionVersion, syncFeedExtension } from "./feedExtension.mjs";
 import { createInAppBrowserConnector } from "./inAppBrowser.mjs";
 import { startStaticServer } from "./staticServer.mjs";
 import { startupFeedback } from "./startupFeedback.mjs";
-import { isVideoDownload, readVideoDownloadDirectory, saveVideoCopies, uniqueSavePath, writeVideoDownloadDirectory } from "./videoDownloads.mjs";
-import { isSameOriginUrl, isStoryUrl } from "./windowPolicy.mjs";
+import { isVideoDownload, readVideoDownloadDirectory, saveClientBundle, saveVideoCopies, uniqueSavePath, writeVideoDownloadDirectory } from "./videoDownloads.mjs";
+import { isSameOriginUrl, isStoryUrl, openExternalUrl } from "./windowPolicy.mjs";
 
 // 旧 MCP 配置可能漏传 ELECTRON_RUN_AS_NODE。macOS 在初始化桌面会话前换成后台进程，
 // 只运行应用自带的转发脚本，不执行命令行指定的文件。
@@ -88,15 +88,6 @@ function setQuitOnClose(enabled) {
   return quitOnClose();
 }
 
-function openExternalUrl(value) {
-  try {
-    const url = new URL(value);
-    if (url.protocol === "http:" || url.protocol === "https:") void shell.openExternal(url.toString());
-  } catch {
-    // Ignore malformed or unsupported external URLs.
-  }
-}
-
 function openStoryWindow(url, appUrl) {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const window = new BrowserWindow({
@@ -117,13 +108,13 @@ function openStoryWindow(url, appUrl) {
   storyWindows.add(window);
   window.webContents.setWindowOpenHandler(({ url: target }) => {
     if (isStoryUrl(target, appUrl)) openStoryWindow(target, appUrl);
-    else openExternalUrl(target);
+    else openExternalUrl(target, shell);
     return { action: "deny" };
   });
   window.webContents.on("will-navigate", (event, target) => {
     if (isStoryUrl(target, appUrl)) return;
     event.preventDefault();
-    openExternalUrl(target);
+    openExternalUrl(target, shell);
   });
   window.once("ready-to-show", () => window.show());
   window.on("closed", () => storyWindows.delete(window));
@@ -251,13 +242,13 @@ function createMainWindow(appUrl, { hidden = false } = {}) {
 
   window.webContents.setWindowOpenHandler(({ url }) => {
     if (isStoryUrl(url, appUrl)) openStoryWindow(url, appUrl);
-    else openExternalUrl(url);
+    else openExternalUrl(url, shell);
     return { action: "deny" };
   });
   window.webContents.on("will-navigate", (event, url) => {
     if (isSameOriginUrl(url, appUrl)) return;
     event.preventDefault();
-    openExternalUrl(url);
+    openExternalUrl(url, shell);
   });
   if (!hidden) window.once("ready-to-show", () => window.show());
   for (const event of ["show", "hide", "minimize", "restore"]) window.on(event, () => syncWindowVisibility(window));
@@ -311,6 +302,7 @@ async function startDesktopRuntime() {
     onPlatformPacksChanged: packs => refreshExtension(packs.asset),
     videoDownloadDirectory,
     saveExtensionDownload: files => saveVideoCopies(videoDownloadDirectory(), files, savingVideos),
+    saveMediaBundle: (file, name, signal) => saveClientBundle(videoDownloadDirectory(), file, name, signal, savingVideos),
     randomPortFallback: true,
     dataDirectory: path.join(app.getPath("userData"), "collector"),
     signerDirectory: app.isPackaged ? path.join(process.resourcesPath, "direct-signer") : undefined,
@@ -423,6 +415,11 @@ async function launch() {
     const directory = videoDownloadDirectory();
     mkdirSync(directory, { recursive: true });
     return (await shell.openPath(directory)) === "";
+  });
+  ipcMain.handle("desktop:open-media-bundle-directory", async (event, savedPath) => {
+    if (event.sender !== mainWindow?.webContents || typeof savedPath !== "string"
+        || savedPath !== desktopRuntime?.collector.getSavedBundlePath() || !existsSync(savedPath)) return false;
+    return (await shell.openPath(path.dirname(savedPath))) === "";
   });
   ipcMain.handle("desktop:get-collector-config", () => ({
     baseUrl: desktopRuntime?.collector.baseUrl,
