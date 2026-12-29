@@ -34,12 +34,13 @@ afterEach(async () => {
 });
 
 describe("故障反馈", () => {
+  // 加密、解密分别启动 PowerShell，每个子进程的超时上限是 15 秒。
   it.skipIf(process.platform !== "win32")("Windows 使用当前用户保护和读取 SMTP 设置", () => {
     const data = Buffer.from('{"mail":"demo@example.invalid","password":"TEST_ONLY_配置"}');
     const ciphertext = protect(data, "Protect");
     expect(ciphertext.includes("TEST_ONLY")).toBe(false);
     expect(protect(ciphertext, "Unprotect")).toEqual(data);
-  });
+  }, 35_000);
   it("启动失败能直接上传，不带异常原文；关闭原生窗口不会上传", async () => {
     await start();
     directory = mkdtempSync(path.join(tmpdir(), "feedback-startup-"));
