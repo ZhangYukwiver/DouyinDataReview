@@ -37,7 +37,7 @@
       "name": "更新日志与版本发布记录 · DouyinDataReview",
       "description": "DouyinDataReview 各版本更新日志与改动说明，涵盖多平台扩展、知识库、推荐流控制、私信、视频解析与年度报告等演进记录。",
       "inLanguage": "zh-CN",
-      "dateModified": "2026-12-26",
+      "dateModified": "2026-12-29",
       "isPartOf": {
         "@id": "https://zhangyukwiver.github.io/DouyinDataReview/#website"
       },
@@ -97,6 +97,15 @@ footer{margin-top:48px;font-size:14px;color:var(--sub)}
 <p class="sub" id="state">下方已包含发版时静态预渲染的最近版本记录；浏览器也会尝试从 <a href="https://github.com/ZhangYukwiver/DouyinDataReview/releases">GitHub 发布页</a> 同步更新的发布记录。</p>
 <div id="list">
 <!-- geo:changelog:start -->
+<section aria-labelledby="v1.58.2">
+<h2 id="v1.58.2">v1.58.2 修复 B 站收藏夹同步失败</h2>
+<p class="sub">2026-12-29 发布 · <a href="https://github.com/ZhangYukwiver/DouyinDataReview/releases/tag/v1.58.2">发布页与安装包</a></p>
+<ul>
+  <li>修复 B 站收藏夹里有失效或隐藏的视频时，整次同步失败的问题。现在其他收藏夹和观看历史会照常保存。</li>
+  <li>同步完成后，会提示收藏夹里有几条 B 站没有返回详情。B 站页面现在也会显示同步结果。</li>
+  <li>B 站没有返回完整内容的收藏夹，会保留这台电脑上原有的记录。你在 B 站取消收藏的视频，可能要等这个收藏夹能完整读取后才会从本机移除。</li>
+</ul>
+</section>
 <section aria-labelledby="v1.58.1">
 <h2 id="v1.58.1">v1.58.1 聊天页可以删除会话</h2>
 <p class="sub">2026-12-26 发布 · <a href="https://github.com/ZhangYukwiver/DouyinDataReview/releases/tag/v1.58.1">发布页与安装包</a></p>
@@ -249,17 +258,6 @@ footer{margin-top:48px;font-size:14px;color:var(--sub)}
   <li>群聊页新增「导出记录」：选近 7 天、近 30 天、近 90 天或全部，从抖音现读后按发言人勾选（全选 / 只选我），导出文本或 JSON；群消息照旧不存到本机。</li>
   <li>群聊里往上翻更早的消息时，不会再中途误报「没有更早的消息了」，超过 1000 条也能接着翻。</li>
   <li>探索里搜索时，抖音翻到后面开始塞和搜索词无关的推荐，会停止加载并提示；刷视频的「想看的词条」也不再混进这类无关视频。</li>
-</ul>
-</section>
-<section aria-labelledby="v1.48.0">
-<h2 id="v1.48.0">v1.48.0 知识库：解析过的视频能检索、能问 AI</h2>
-<p class="sub">2026-11-13 发布 · <a href="https://github.com/ZhangYukwiver/DouyinDataReview/releases/tag/v1.48.0">发布页与安装包</a></p>
-<ul>
-  <li>侧栏「我的」新增「知识库」：视频解析出的逐字稿、学习笔记和分镜脚本自动收进来，可以按关键词搜；下载本机语义模型（约 91 MB，只下一次）后，换个说法也能找到。</li>
-  <li>在知识库里向 AI 提问，回答只依据检索到的解析片段并标出引用，点开能看完整解析；一段都没检索到时不会调用 AI。</li>
-  <li>「设置 → AI」可以选 WorkBuddy：装好并登录 WorkBuddy 桌面端后，AI 对话、应用操作和口播学习笔记都能直接用它，不用填 API Key。</li>
-  <li>修复部分作品下载、边下边播和视频解析时报「作品接口没有返回可播放的媒体地址」。</li>
-  <li>对图文作品点解析，会直接说明这是图文作品、没有视频可以解析。</li>
 </ul>
 </section>
 <!-- geo:changelog:end -->
