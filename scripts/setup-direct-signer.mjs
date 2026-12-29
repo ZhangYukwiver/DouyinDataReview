@@ -3,6 +3,7 @@
 import { createHash } from "node:crypto";
 import { chmod, mkdir, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -17,7 +18,7 @@ const dataDirectory = path.join(projectDirectory, ".local-data");
 const targetDirectory = path.join(dataDirectory, "direct-signer");
 const sourceRoot = `https://raw.githubusercontent.com/mafqla/douyin-api/${DIRECT_SIGNER_COMMIT}`;
 
-async function download(relativePath) {
+async function downloadOnce(relativePath) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 30_000);
   try {
@@ -34,6 +35,19 @@ async function download(relativePath) {
     return body;
   } finally {
     clearTimeout(timer);
+  }
+}
+
+// 和 build-media-tools.sh 里的 curl 一样：出错就隔 5 秒再试，最多重试 5 次；每次都重新核对 SHA-256
+export async function download(relativePath, waitMs = 5_000) {
+  for (let retry = 1; ; retry += 1) {
+    try {
+      return await downloadOnce(relativePath);
+    } catch (error) {
+      if (retry > 5) throw error;
+      console.warn(`下载 ${relativePath} 失败：${error.message}，稍后重试（${retry}/5）`);
+      await delay(waitMs);
+    }
   }
 }
 
@@ -64,7 +78,9 @@ async function main() {
   console.log(`评论回复签名器已安装：mafqla/douyin-api@${DIRECT_SIGNER_COMMIT.slice(0, 7)}`);
 }
 
-main().catch((error) => {
-  console.error(error instanceof Error ? `安装失败：${error.message}` : "评论回复签名器安装失败。");
-  process.exitCode = 1;
-});
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((error) => {
+    console.error(error instanceof Error ? `安装失败：${error.message}` : "评论回复签名器安装失败。");
+    process.exitCode = 1;
+  });
+}
