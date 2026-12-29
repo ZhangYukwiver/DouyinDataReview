@@ -221,6 +221,10 @@ it("reports an unreadable directory instead of silently showing an empty library
   const { backup, directory } = await setup();
   await run(backup, { action: "add", ids: [A] });
   await rename(directory, directory + "-moved");
+  expect((await backup.view()).message).toContain("无法读取");
   await writeFile(directory, "not a folder");
   expect((await backup.view()).message).toContain("无法读取");
+  await rm(directory);
+  await rename(directory + "-moved", directory);
+  expect(await backup.view()).toMatchObject({ message: "", files: { [A]: 5 } });
 });

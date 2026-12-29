@@ -1,4 +1,4 @@
-import { lstat, mkdir, readdir, readFile, rm, statfs, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, rm, stat, statfs, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { renameRetrying } from "./renameRetrying.mjs";
@@ -116,8 +116,9 @@ export class OriginalBackup {
         } catch (error) { this.warning = error.message; }
       }));
       for (const folder of missingFolders) {
-        try { await lstat(folder); }
-        catch { this.warning = "部分备份目录无法访问，请检查磁盘连接和文件权限。"; }
+        // Windows 上父目录变成普通文件时，查子文件也可能只返回 ENOENT。
+        const info = await stat(folder).catch(() => null);
+        if (!info?.isDirectory()) this.warning = "无法读取部分备份目录，请检查磁盘连接和文件权限。";
       }
     }
     const directory = this.directory();
