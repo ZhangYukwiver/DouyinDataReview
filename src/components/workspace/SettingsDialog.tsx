@@ -504,7 +504,7 @@ function Data({ appStyle, canClear, connected, onClearCache, onExportData }: Set
     <>
       {downloadDirectory !== null ? (
         <View style={styles.row}>
-          <RowCopy detail={`下载的视频和图文直接存到 ${downloadDirectory}，不再每次问存哪。`} title="视频下载位置" />
+          <RowCopy detail={`视频和图文存到 ${downloadDirectory}，原片备份在「原片备份」里按账号分开。更改位置后，从下一条开始存到新目录，旧备份留在原处，照样能播。`} title="视频下载位置" />
           <View style={{ flexDirection: "row", gap: 8 }}>
             <Button appStyle={appStyle} icon={FolderOpen} label="打开" onPress={openDesktopVideoDownloadDirectory} testID="settings-download-open" />
             <Button appStyle={appStyle} label="更改…" onPress={() => void getDesktopVideoDownloadDirectory(true).then((value) => { if (value) setDownloadDirectory(value); })} testID="settings-download-change" />

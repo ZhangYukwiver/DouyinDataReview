@@ -25,7 +25,7 @@ export function createDouyinFeed(connection: ExploreConnection, accountId: strin
         ? [{ ...item, platform: "douyin", nativeId: item.videoId, id: "douyin:" + item.videoId }] : []);
       return { items, next: String(++batch) };
     },
-    media: (item, signal) => loadCollectorVideo(connection.baseUrl, connection.token, item.url!, signal),
+    media: (item, signal) => loadCollectorVideo(connection.baseUrl, connection.token, item, signal),
     close() { if (sessions.size) void closeExplore(connection, [...sessions]).catch(() => {}); sessions.clear(); },
   };
 }

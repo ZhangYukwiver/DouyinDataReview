@@ -50,6 +50,14 @@ describe("video playback loading", () => {
   };
   const jobResponse = (status: string, extra = {}) => new Response(JSON.stringify({ job: { ...job, status, ...extra } }));
 
+  it("plays a short link by its saved video ID without resolving the redirect", async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(jobResponse("complete", { streamKey: "key" }));
+    vi.stubGlobal("fetch", fetchMock);
+    const record = { videoId: "1234567890", url: "https://v.douyin.com/short/" };
+    await loadCollectorVideo(baseUrl, "test", record, new AbortController().signal);
+    expect(JSON.parse(fetchMock.mock.calls[0]![1].body)).toMatchObject({ url: job.sourceUrl, playback: true });
+  });
+
   it("returns a keyed stream URL and keeps the job until the player closes", async () => {
     vi.useFakeTimers();
     const fetchMock = vi.fn()
@@ -60,7 +68,7 @@ describe("video playback loading", () => {
     vi.stubGlobal("fetch", fetchMock);
     const progress = vi.fn();
     const controller = new AbortController();
-    const pending = loadCollectorVideo(baseUrl, "session-secret", job.sourceUrl, controller.signal, progress);
+    const pending = loadCollectorVideo(baseUrl, "session-secret", { url: job.sourceUrl }, controller.signal, progress);
     await vi.advanceTimersByTimeAsync(1_600);
     await expect(pending).resolves.toBe(`${baseUrl}/v1/downloads/${job.id}/stream?key=stream%20key`);
     expect(fetchMock).toHaveBeenCalledTimes(3);
@@ -77,7 +85,7 @@ describe("video playback loading", () => {
     const controller = new AbortController();
     const fetchMock = vi.fn().mockResolvedValueOnce(jobResponse("queued")).mockResolvedValueOnce(new Response('{"ok":true}'));
     vi.stubGlobal("fetch", fetchMock);
-    const pending = loadCollectorVideo(baseUrl, "session-secret", job.sourceUrl, controller.signal);
+    const pending = loadCollectorVideo(baseUrl, "session-secret", { url: job.sourceUrl }, controller.signal);
     const rejected = expect(pending).rejects.toMatchObject({ name: "AbortError" });
     await vi.advanceTimersByTimeAsync(0);
     controller.abort();
@@ -93,7 +101,7 @@ describe("video playback loading", () => {
     controller.abort();
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
-    await expect(loadCollectorVideo(baseUrl, "session-secret", job.sourceUrl, controller.signal))
+    await expect(loadCollectorVideo(baseUrl, "session-secret", { url: job.sourceUrl }, controller.signal))
       .rejects.toMatchObject({ name: "AbortError" });
     expect(fetchMock).not.toHaveBeenCalled();
   });
@@ -104,7 +112,7 @@ describe("video playback loading", () => {
     const fetchMock = vi.fn().mockImplementationOnce(() => new Promise<Response>((done) => { resolve = done; }))
       .mockResolvedValueOnce(new Response('{"ok":true}'));
     vi.stubGlobal("fetch", fetchMock);
-    const pending = loadCollectorVideo(baseUrl, "session-secret", job.sourceUrl, controller.signal);
+    const pending = loadCollectorVideo(baseUrl, "session-secret", { url: job.sourceUrl }, controller.signal);
     const rejected = expect(pending).rejects.toMatchObject({ name: "AbortError" });
     controller.abort();
     resolve(jobResponse("running"));
@@ -118,7 +126,7 @@ describe("video playback loading", () => {
     vi.useFakeTimers();
     const fetchMock = vi.fn((_url, init) => Promise.resolve(init.method === "DELETE" ? new Response('{"ok":true}') : jobResponse("queued")));
     vi.stubGlobal("fetch", fetchMock);
-    const pending = loadCollectorVideo(baseUrl, "session-secret", job.sourceUrl, new AbortController().signal);
+    const pending = loadCollectorVideo(baseUrl, "session-secret", { url: job.sourceUrl }, new AbortController().signal);
     const rejected = expect(pending).rejects.toMatchObject({ code: "timeout" });
     await vi.advanceTimersByTimeAsync(91_000);
     await rejected;
@@ -142,7 +150,7 @@ describe("video playback loading", () => {
   it("surfaces a failed job without fetching a video file", async () => {
     const fetchMock = vi.fn().mockResolvedValueOnce(jobResponse("failed", { errorCode: "media_not_found", error: "没有可播放的视频" })).mockResolvedValueOnce(new Response('{"ok":true}'));
     vi.stubGlobal("fetch", fetchMock);
-    await expect(loadCollectorVideo(baseUrl, "session-secret", job.sourceUrl, new AbortController().signal))
+    await expect(loadCollectorVideo(baseUrl, "session-secret", { url: job.sourceUrl }, new AbortController().signal))
       .rejects.toMatchObject({ code: "media_not_found", message: "没有可播放的视频" });
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(fetchMock.mock.lastCall?.[1].method).toBe("DELETE");
@@ -152,7 +160,7 @@ describe("video playback loading", () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({
       error: "download_start_failed", message: "采集器正在执行其他任务，请稍后再试。",
     }), { status: 409 })));
-    await expect(loadCollectorVideo(baseUrl, "session-secret", job.sourceUrl, new AbortController().signal))
+    await expect(loadCollectorVideo(baseUrl, "session-secret", { url: job.sourceUrl }, new AbortController().signal))
       .rejects.toMatchObject({ code: "download_start_failed", message: "采集器正在执行其他任务，请稍后再试。" });
   });
 });
