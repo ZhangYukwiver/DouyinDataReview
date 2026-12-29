@@ -166,7 +166,7 @@ export function BilibiliWorkspace({ connection: given, accountId = "default", on
       </View>
     </View>
     </>}
-    {syncActive && status?.job ? <Text style={kit.muted} accessibilityLiveRegion="polite">{status.job.message}</Text> : null}
+    {status?.job?.type === "sync" && (active || status.job.state === "done") ? <Text style={kit.muted} accessibilityLiveRegion="polite">{status.job.message}</Text> : null}
     {error ? <ErrorLine text={error} onRetry={() => void reload().catch(() => undefined)} />
       : failedSync ? <ErrorLine text={`同步失败：${failedSync.message}`} onRetry={() => {
         if (!account) onAccounts(true);
