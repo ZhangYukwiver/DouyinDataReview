@@ -62,7 +62,8 @@ describe("knowledge base", () => {
     await result(root, "111", "notes", { ...common, kind: "notes", article: { overview: "分析折射" },
       entries: [{ startMs: 0, title: "折射原理", text: "开始", figure: "data:image/png,private" }] });
     const { hits } = await db.searchVideos({ terms: ["折射", "偏振镜"] });
-    expect(hits).toHaveLength(2);
+    expect(hits.map(hit => hit.videoId)).toEqual(["111", "111"]);
+    expect((await db.view("")).documents).toContainEqual(expect.objectContaining({ videoId: "bili-111" }));
     expect(hits.find(hit => hit.kind === "transcript")).toMatchObject({ count: 5, matches: [
       { startMs: 78032, quote: "透过玻璃，利用光线折射拍出虚影" }, { startMs: 88000 }, { startMs: null }, { startMs: 92000 },
     ] });
@@ -76,6 +77,21 @@ describe("knowledge base", () => {
     await result(root, "9876543210123456789", "transcript", { ...common, kind: "transcript", entries: [{ text: "实拍" }] });
     expect(await db.searchVideos({ terms: ["9876543210123456789"] })).toMatchObject({ analyzedVideos: 3,
       hits: [{ videoId: "9876543210123456789", kind: "transcript", matches: [], count: 0 }] });
+  });
+
+  it("indexes collection summaries separately and retains OCR search passages", async () => {
+    const root = await workspace();
+    const analysisRoot = path.join(root, "video-analysis");
+    const db = new KnowledgeBase({ analysisRoot, directory: root });
+    const common = { createdAt: "2026-12-10" };
+    await result(root, "111", "ocr", { ...common, kind: "ocr", entries: [{ text: "折射实验" }] });
+    await mkdir(path.join(analysisRoot, "collections"));
+    await writeFile(path.join(analysisRoot, "collections", "batch.json"), JSON.stringify({ ...common, kind: "collection-summary",
+      itemCount: 2, article: { title: "主题综述", overview: "内容提到偏振镜。", summary: "暂无更多信息。" }, entries: [] }));
+    expect((await db.view("")).documents.map(doc => doc.kind).sort()).toEqual(["collection-summary", "ocr"]);
+    expect(await db.searchVideos({ terms: ["折射"] })).toMatchObject({ analyzedVideos: 1, hits: [{ videoId: "111", kind: "ocr" }] });
+    expect(await db.search({ query: "偏振镜" })).toMatchObject({ hits: [expect.objectContaining({ kind: "collection-summary" })] });
+    expect(await db.videoContent()).toEqual({ tracks: [] });
   });
 
   it("cuts 1100-character passages with 140 characters of overlap, ending on a sentence", () => {

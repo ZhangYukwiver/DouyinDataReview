@@ -50,6 +50,7 @@ interface DesktopRuntimeBridge {
   getVideoDownloadDirectory?(): Promise<unknown>;
   chooseVideoDownloadDirectory?(): Promise<unknown>;
   openVideoDownloadDirectory?(): Promise<unknown>;
+  openMediaBundleDirectory?(path: string): Promise<unknown>;
 }
 
 declare global {
@@ -252,6 +253,14 @@ export async function getDesktopVideoDownloadDirectory(choose = false): Promise<
 
 export function openDesktopVideoDownloadDirectory(): void {
   void getDesktopRuntime()?.openVideoDownloadDirectory?.()?.catch(() => undefined);
+}
+
+export function canExportDesktopMediaBundle(): boolean {
+  return typeof getDesktopRuntime()?.openMediaBundleDirectory === "function";
+}
+
+export async function openDesktopMediaBundleDirectory(path: string): Promise<boolean> {
+  return (await getDesktopRuntime()?.openMediaBundleDirectory?.(path)) === true;
 }
 
 /** 桌面版才能把推荐流过滤扩展从设置页拖到浏览器扩展页 */
