@@ -390,9 +390,11 @@ function pageSignature(rows, selector = value => value) {
 }
 
 // known：增量读取时这个收藏夹里已有的 bvid，碰到整页都见过就停；读到的随时放进 result，停下也拿得到已读的
+// 返回 missing：读到底后比收藏夹数量少几条（失效、隐藏的条目 B 站只计数、不给详情）；emptyEnd：最后是一张空页
 async function readFolderItems(context, account, folder, signal, { known = new Set(), result = [], onProgress = () => {}, ...timing } = {}) {
   const seenPages = new Set();
   const delayMs = timing.requestDelayMs ?? DEFAULT_REQUEST_DELAY_MS;
+  let missing = folder.mediaCount;
   for (let pageNumber = 1; ; pageNumber += 1) {
     signal?.throwIfAborted();
     if (pageNumber > 1) await abortableDelay(delayMs, signal);
@@ -400,11 +402,10 @@ async function readFolderItems(context, account, folder, signal, { known = new S
     const response = await apiJson(context, url, signal, timing);
     const medias = response.data?.medias;
     const more = response.data?.has_more;
-    if (typeof more !== "boolean" || (medias !== null && !Array.isArray(medias)) ||
-        (!medias?.length && (more || pageNumber > 1 || folder.mediaCount > 0))) {
+    if (typeof more !== "boolean" || (medias !== null && !Array.isArray(medias)) || (!medias?.length && more)) {
       throw new BilibiliError("bilibili_pagination_incomplete", "B 站收藏夹分页返回不完整，本次没有覆盖本地快照。", 502);
     }
-    if (!medias?.length) return result;
+    if (!medias?.length) return { missing, emptyEnd: true };
     const signature = pageSignature(medias, raw => raw?.bvid ?? raw?.bv_id ?? raw?.id ?? raw?.aid);
     if (!signature || seenPages.has(signature)) throw new BilibiliError("bilibili_pagination_incomplete", "B 站收藏夹分页重复，本次没有覆盖本地快照。", 502);
     seenPages.add(signature);
@@ -414,7 +415,9 @@ async function readFolderItems(context, account, folder, signal, { known = new S
     }
     result.push(...found);
     onProgress();
-    if (!more || (found.length && found.every(item => known.has(item.bvid)))) return result;
+    missing = Math.max(0, missing - medias.length);
+    if (!more) return { missing, emptyEnd: false };
+    if (found.length && found.every(item => known.has(item.bvid))) return { missing: 0, emptyEnd: false };
   }
 }
 
@@ -459,21 +462,23 @@ function completeOf(snapshot) {
   return snapshot?.complete ?? { favorites: items.some(item => item.sources?.includes("favorite")), history: items.some(item => item.sources?.includes("history")) };
 }
 
-/** replace：整份换掉这几类（完整读取）；不在里面的只并进去。complete：这次之后各类算不算读到过底 */
-function mergeSnapshot(snapshot, account, folders, folderItems, history, { replace = [], complete = {}, fetchedAt = new Date().toISOString() } = {}) {
+/** replace：整份换掉这几类（完整读取）；不在里面的只并进去。keepFolders：整份换收藏时，这几个夹的旧记录留着。complete：这次之后各类算不算读到过底 */
+function mergeSnapshot(snapshot, account, folders, folderItems, history, { replace = [], keepFolders = new Set(), complete = {}, fetchedAt = new Date().toISOString() } = {}) {
   const replaceFavorites = replace.includes("favorites");
   const replaceHistory = replace.includes("history");
   const preserved = (snapshot?.items ?? []).map(item => {
+    const folderIds = replaceFavorites ? (item?.folderIds ?? []).filter(id => keepFolders.has(id)) : item?.folderIds;
+    const dropFavorite = replaceFavorites && !folderIds.length;
     const sources = Array.isArray(item?.sources) ? item.sources.filter(source =>
-      !(replaceFavorites && source === "favorite") && !(replaceHistory && source === "history")) : [];
+      !(dropFavorite && source === "favorite") && !(replaceHistory && source === "history")) : [];
     return {
       ...item,
       sources,
       // Folder membership is wholly owned by a favorites sync. This removes
       // stale assignments after an upstream move/removal while retaining a
       // manual/history copy of the same video.
-      folderIds: replaceFavorites ? [] : item?.folderIds,
-      favoritedAt: replaceFavorites ? null : item?.favoritedAt,
+      folderIds,
+      favoritedAt: dropFavorite ? null : item?.favoritedAt,
     };
   }).filter(item => item.sources.length || item.savedAt);
   const items = mergeItems([
@@ -711,11 +716,13 @@ export function createBilibili({ dataDirectory, resolveAccountDirectory = (id) =
         const favorites = [];
         const history = [];
         const finished = {};
+        const keepFolders = new Set();
+        let missing = 0;
         const report = () => { job.message = `正在读取${finished.favorites || !requested.includes("favorites") ? `观看历史，已读 ${history.length}` : `收藏夹，已读 ${favorites.length}`} 条`; };
         await mkdir(path.dirname(snapshotFile(directory)), { recursive: true, mode: 0o700 });
         const save = async (replace, fetchedAt) => {
           const snapshot = mergeSnapshot(previous, account, folders, favorites, history, {
-            replace, fetchedAt, complete: Object.fromEntries(requested.map(key => [key, finished[key] === true])),
+            replace, keepFolders, fetchedAt, complete: Object.fromEntries(requested.map(key => [key, finished[key] === true])),
           });
           await writeJson(snapshotFile(directory), snapshot);
           return snapshot;
@@ -738,9 +745,12 @@ export function createBilibili({ dataDirectory, resolveAccountDirectory = (id) =
           }
           for (const [index, folder] of folders.entries()) {
             if (index) await abortableDelay(requestDelayMs, signal);
-            await readFolderItems(context, account, folder, signal, {
+            const read = await readFolderItems(context, account, folder, signal, {
               result: favorites, onProgress: report, ...requestTiming, known: knownByFolder.get(folder.id),
             });
+            missing += read.missing;
+            // 空页收尾又对不上数量，分不清是真失效还是 B 站临时没给，旧记录先不删
+            if (read.missing && read.emptyEnd) keepFolders.add(folder.id);
           }
           finished.favorites = true;
         }
@@ -760,7 +770,7 @@ export function createBilibili({ dataDirectory, resolveAccountDirectory = (id) =
           const own = snapshot.items.filter(item => item.sources.includes(read[key][1]));
           const old = new Set(items.filter(item => item.sources?.includes(read[key][1])).map(item => item.bvid));
           return full ? `${read[key][0]} ${own.length} 条` : `${read[key][0]}新增 ${own.filter(item => !old.has(item.bvid)).length} 条`;
-        }).join("、")}`;
+        }).join("、")}${missing ? `，收藏夹另有 ${missing} 条 B 站没有返回详情` : ""}`;
         await notify(onAccountIdentity, { accountId: safeId(accountId), account, lastSyncedAt: snapshot.fetchedAt });
         await notify(onSnapshot, { accountId: safeId(accountId), account, snapshot, directory, reason: "sync" });
         return snapshot;

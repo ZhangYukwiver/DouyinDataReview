@@ -188,6 +188,56 @@ describe("bilibili sync safety", () => {
     } finally { await service.close(); await rm(directory, { recursive: true, force: true }); }
   });
 
+  it("空页且没有下一页算读完：报出没返回详情的条数，旧记录留着，其他收藏夹照常更新", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "bilibili-hidden-"));
+    const video = n => ({ bvid: `BV1${String(n).padStart(9, "0")}`, fav_time: 1_760_000_000 + n });
+    const many = Array.from({ length: 40 }, (_, i) => video(i + 100));
+    let folders = [], pages = {};
+    const context = { pages: () => [{ evaluate: async (_, target) => {
+      const { pathname, searchParams } = new URL(target);
+      const data = pathname.endsWith("/nav") ? { isLogin: true, mid: 123, uname: "测试账号" }
+        : pathname.endsWith("/list-all") ? { list: folders }
+        : pathname.endsWith("/history") ? [] : pages[searchParams.get("media_id")][Number(searchParams.get("pn")) - 1];
+      return { status: 200, body: { code: 0, data } };
+    } }] };
+    const service = createBilibili({ dataDirectory: directory, requestDelayMs: 0, openApi: async () => apiOf(context) });
+    const sync = async (full = true) => waitForJob(service, "default", service.startSync("default", { full }).id);
+    const inFolder = (snapshot, id) => snapshot.items.filter(item => item.sources.includes("favorite") && item.folderIds.includes(id)).map(item => item.bvid).sort();
+    const end = medias => ({ medias, has_more: false });
+    try {
+      folders = [{ id: 10, media_count: 2 }, { id: 20, media_count: 1 }, { id: 30, media_count: 41 }];
+      pages = { 10: [end([video(1), video(2)])], 20: [end([video(3)])], 30: [{ medias: many, has_more: true }, end([video(200)])] };
+      const first = await sync();
+      expect(first.job).toMatchObject({ state: "done", message: "读完了：观看历史 0 条、收藏夹 44 条" });
+
+      // 夹 10 整夹没有详情、夹 30 末页是空的：旧记录都在；夹 20 换了内容，旧的照常删掉
+      for (const empty of [[], null]) {
+        pages = { 10: [end(empty)], 20: [end([video(4)])], 30: [{ medias: many, has_more: true }, end(empty)] };
+        const next = await sync();
+        expect(next.job).toMatchObject({ state: "done", message: "读完了：观看历史 0 条、收藏夹 44 条，收藏夹另有 3 条 B 站没有返回详情" });
+        expect(inFolder(next.snapshot, "10")).toEqual([video(1).bvid, video(2).bvid]);
+        expect(inFolder(next.snapshot, "20")).toEqual([video(4).bvid]);
+        expect(inFolder(next.snapshot, "30")).toEqual([...many.map(row => row.bvid), video(200).bvid]);
+        expect(next.snapshot.items.find(item => item.bvid === video(1).bvid).favoritedAt).toBeTruthy();
+      }
+      // 增量碰到读过的整页就停，没翻到底不报条数
+      pages[10] = [end([video(1), video(2)])];
+      expect((await sync(false)).job.message).toBe("增量读完：观看历史新增 0 条、收藏夹新增 0 条");
+
+      // 空页却说还有下一页，仍然当没读完，不动本地
+      const before = (await service.status()).snapshot;
+      pages[10] = [{ medias: [], has_more: true }];
+      const refused = await sync();
+      expect(refused.job).toMatchObject({ state: "failed", error: "bilibili_pagination_incomplete" });
+      expect(refused.snapshot).toEqual(before);
+
+      // 收藏夹真的空了：照常清掉
+      folders[0].media_count = 0;
+      pages[10] = [end(null)];
+      expect(inFolder((await sync()).snapshot, "10")).toEqual([]);
+    } finally { await service.close(); await rm(directory, { recursive: true, force: true }); }
+  });
+
   it("跨过 100 个收藏夹、100 页和一万条后，完整读取到末页，增量仍能保存新记录", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "bilibili-large-"));
     const video = n => ({ bvid: `BV1${String(n).padStart(9, "0")}` });
