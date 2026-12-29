@@ -308,6 +308,7 @@ async function startDesktopRuntime() {
     port: COLLECTOR_PORT,
     feedExtensionVersion: () => extensionVersion(feedExtensionDirectory()),
     onPlatformPacksChanged: packs => refreshExtension(packs.asset),
+    videoDownloadDirectory,
     saveExtensionDownload: files => saveVideoCopies(videoDownloadDirectory(), files, savingVideos),
     randomPortFallback: true,
     dataDirectory: path.join(app.getPath("userData"), "collector"),

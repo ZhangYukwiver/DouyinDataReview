@@ -367,7 +367,7 @@ export function ExploreWorkspace({ connection, accountId = null, onOpenSettings,
       onDownload={onDownloadRecord ? (item) => void onDownloadRecord(item as ExploreVideo) : undefined} downloadStates={downloadStates}
       onSeen={(item, previous) => recordExploreWatch(connection, item, previous)}
       commentsConnection={connection} accountId={accountId} onOpenRecord={onOpenRecord}
-      onLoadVideo={(item, signal, onProgress) => loadCollectorVideo(connection.baseUrl, connection.token, item.url!, signal, onProgress)} onClose={() => setPlaying(null)} /> : null}
+      onLoadVideo={(item, signal, onProgress) => loadCollectorVideo(connection.baseUrl, connection.token, item, signal, onProgress)} onClose={() => setPlaying(null)} /> : null}
   </ScrollView>;
 }
 
@@ -427,7 +427,7 @@ export function FeedWorkspace({ connection, accountId = null, onOpenSettings, on
       onDownload={onDownloadRecord ? (item) => void onDownloadRecord(item as ExploreVideo) : undefined} downloadStates={downloadStates}
       onSeen={(item, previous) => recordExploreWatch(connection, item, previous)}
       commentsConnection={connection} accountId={accountId} onOpenRecord={onOpenRecord}
-      onLoadVideo={(item, signal, onProgress) => loadCollectorVideo(connection.baseUrl, connection.token, item.url!, signal, onProgress)} />
+      onLoadVideo={(item, signal, onProgress) => loadCollectorVideo(connection.baseUrl, connection.token, item, signal, onProgress)} />
   </View>;
   return <View testID="feed-workspace" {...ws("e-empty")} style={[styles.empty, styles.feedEmpty]}>
     {!connection ? <>

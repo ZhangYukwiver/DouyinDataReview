@@ -61,6 +61,7 @@ import {
   ChevronDown,
   UserRound,
   UsersRound,
+  HardDriveDownload,
 } from "lucide-react-native";
 
 import type {
@@ -92,6 +93,7 @@ import { videoAnalysisBatch } from "../../services/videoAnalysis";
 import { LiveRoomPlayer, type LiveTarget } from "./LiveRoomPlayer";
 import { liveRoomIdFrom, readFollowingLive, type LiveFollowing } from "../../services/liveRoom";
 import { RecordChecksDialog, REMOVED, REMOVED_LABEL, useRecordChecks, type CheckedType } from "./RecordChecks";
+import { BACKED_UP, OriginalBackupDialog, useOriginalBackup } from "./OriginalBackup";
 import { REPEATED, repeatedWorks, workKey } from "../../services/recordDuplicates";
 import { analysisVideoIdOf, shuffleVideoFeed, waitForCollector } from "../../services/videoFeed";
 import { useRecordCover } from "../../services/recordCovers";
@@ -1226,7 +1228,7 @@ function FolderBar({
   list: RecordFolderList;
   counts: Map<string, number>;
   total: number;
-  /** 不是文件夹的筛选：重复的、已失效的；数量是 0 的不显示 */
+  /** 不是文件夹的筛选：重复的、已失效的、已备份的；数量是 0 的不显示 */
   extras: { id: string; label: string; count: number }[];
   active: string;
   /** 从「所有文件夹」里挑的那个排到最前面，免得落在藏起来的第二行 */
@@ -1537,11 +1539,17 @@ function RecordsGallery({
   useEffect(() => { setChecksOpen(false); }, [label, privacy, accountId]);
   const removedOf = (record: PersonalVideoRecord) => checks.removed[workKey(record)];
   const removedRecords = useMemo(() => checkedType ? records.filter((record) => checks.removed[workKey(record)]) : NO_RECORDS, [checkedType, records, checks.removed]);
-  const extras = [{ id: REPEATED, label: repeatedLabel, count: repeated.records.length }, { id: REMOVED, label: "已失效", count: removedRecords.length }];
+  const backup = useOriginalBackup(commentsConnection, accountId);
+  const [backupTarget, setBackupTarget] = useState<{ ids: string[]; scope: string } | null>(null);
+  useEffect(() => { setBackupTarget(null); }, [label, privacy, accountId]);
+  const backedUp = (record: PersonalVideoRecord) => workKey(record) in backup.files;
+  const backedRecords = useMemo(() => list ? records.filter((record) => workKey(record) in backup.files) : NO_RECORDS, [Boolean(list), records, backup.files]);
+  const extras = [{ id: REPEATED, label: repeatedLabel, count: repeated.records.length }, { id: REMOVED, label: "已失效", count: removedRecords.length }, { id: BACKED_UP, label: "已备份", count: backedRecords.length }];
   const folderFilter = !list
     ? ALL_FOLDERS
     : activeFolder === REPEATED ? (repeated.records.length ? REPEATED : ALL_FOLDERS)
     : activeFolder === REMOVED ? (removedRecords.length ? REMOVED : ALL_FOLDERS)
+    : activeFolder === BACKED_UP ? (backedRecords.length ? BACKED_UP : ALL_FOLDERS)
     : activeFolder === UNFILED ? (list.folders.length ? UNFILED : ALL_FOLDERS)
       : folderById.has(activeFolder) ? activeFolder : ALL_FOLDERS;
   // 回到「全部」要记下来，不然之后再建文件夹，视图会自己跳回原来那个筛选；文件夹还没读到时不动
@@ -1549,7 +1557,7 @@ function RecordsGallery({
   const currentFolder = folderById.get(folderFilter) ?? null;
   // 隐私模式下文件夹名也是内容，按顺序叫「文件夹 1、2…」
   const nameOf = (folder: RecordFolder) => privacy ? `文件夹 ${list!.folders.indexOf(folder) + 1}` : folder.name;
-  const folderRecords = useMemo(() => (folderFilter === REPEATED ? repeated.records : folderFilter === REMOVED ? removedRecords : list ? filterByFolder(records, list, folderFilter, keptKeys) : records), [records, list, folderFilter, keptKeys, repeated, removedRecords]);
+  const folderRecords = useMemo(() => (folderFilter === REPEATED ? repeated.records : folderFilter === REMOVED ? removedRecords : folderFilter === BACKED_UP ? backedRecords : list ? filterByFolder(records, list, folderFilter, keptKeys) : records), [records, list, folderFilter, keptKeys, repeated, removedRecords, backedRecords]);
   const folderCounts = useMemo(() => (list ? countByFolder(records, list) : null), [records, list]);
   const changeFolders = (update: (current: RecordFolderList) => RecordFolderList) => onChangeFolders?.(update);
   const keepInView = (targets: PersonalVideoRecord[]) => {
@@ -1586,13 +1594,17 @@ function RecordsGallery({
       disabled: list.folders.length >= FOLDERS_MAX ? `最多建 ${FOLDERS_MAX} 个文件夹` : null,
       onSelect: () => setFolderDialog({ mode: "create", move: targets }),
     });
+    const backupId = targets.length === 1 && !done && backup.value ? analysisVideoIdOf(targets[0]!) : null;
+    if (backupId) entries.push({ id: "backup-separator", separator: true }, backedUp(targets[0]!)
+      ? { id: "backup", label: "删除原片备份…", icon: <Trash2 color={color.textSecondary} size={14} />, onSelect: () => setBackupTarget({ ids: [backupId], scope: "这个作品" }) }
+      : { id: "backup", label: "备份原片", icon: <HardDriveDownload color={color.textSecondary} size={14} />, onSelect: () => { setBackupTarget({ ids: [backupId], scope: "这个作品" }); void backup.act("add", [backupId]); } });
     menu.open(at, entries, list.folders.length > 12 ? { search: "搜文件夹" } : undefined);
   };
   const openAllFolders = (at: MenuPoint) => {
     if (!list) return;
     const extraEntries: MenuEntry[] = extras.filter((item) => item.count).map((item) => ({
       id: item.id, label: item.label, hint: item.count.toLocaleString("zh-CN"),
-      icon: folderFilter === item.id ? <Check color={color.cyan} size={14} /> : item.id === REMOVED ? <Unlink color={color.textSecondary} size={14} /> : <Copy color={color.textSecondary} size={14} />,
+      icon: folderFilter === item.id ? <Check color={color.cyan} size={14} /> : item.id === REMOVED ? <Unlink color={color.textSecondary} size={14} /> : item.id === BACKED_UP ? <HardDriveDownload color={color.textSecondary} size={14} /> : <Copy color={color.textSecondary} size={14} />,
       onSelect: () => setActiveFolder(item.id),
     }));
     if (extraEntries.length) extraEntries.push({ id: "extra-separator", separator: true });
@@ -1695,7 +1707,7 @@ function RecordsGallery({
   }, [searching]);
   // 范围就是眼前这份列表（栏目、文件夹、搜索词）；播放器里的「下一条」顺着打乱的顺序走，看完一轮前不重复
   const playRandom = () => {
-    const shuffled = shuffleVideoFeed(shownRecords.filter((record) => !removedOf(record)));
+    const shuffled = shuffleVideoFeed(shownRecords.filter((record) => !removedOf(record) || backedUp(record)));
     if (shuffled[0]) setPlayingRecord({ record: shuffled[0], shuffled });
   };
   // 喜欢和收藏的时间是上次播放的时间，不是点赞收藏的时间，拿来说「最早一条」会误导
@@ -1710,6 +1722,7 @@ function RecordsGallery({
     const videoId = analysisVideoIdOf(record);
     return videoId ? [{ videoId, title: record.title ?? "" }] : [];
   });
+  const openBackup = (targets: PersonalVideoRecord[], scope: string) => setBackupTarget({ scope, ids: [...new Set(targets.flatMap((record) => analysisVideoIdOf(record) ?? []))] });
   // 整理不限条数，常开着连勾几十条：同一条、勾选状态没变就给同一个对象，卡片的 memo 才拦得住，勾一下只重画那一张
   const folderSelections = useRef(new Map<string, RecordSelection>());
   useEffect(() => { folderSelections.current.clear(); }, [selectMode]);
@@ -1752,7 +1765,8 @@ function RecordsGallery({
     ? `在 ${folderRecords.length} 条记录里找到 ${shownRecords.length} 条${earliest ? `，本机最早一条是 ${formatLongDate(earliest)}` : ""}`
     : currentFolder ? `「${nameOf(currentFolder)}」里有 ${folderCounts?.get(currentFolder.id) ?? 0} 个作品，全部共有 ${records.length} 条记录`
     : folderFilter === REPEATED ? (counterpart ? `${repeated.records.length} 个作品同时在喜欢和收藏里` : `${repeated.records.length} 个作品分开看过不止一次，次数多的在前`)
-    : folderFilter === REMOVED ? `${removedRecords.length} 个作品已经删除或不可见`
+    : folderFilter === REMOVED ? `${removedRecords.length} 个作品已经删除或不可见${backup.value ? `，其中 ${removedRecords.filter(backedUp).length} 个本机有原片备份` : ""}`
+    : folderFilter === BACKED_UP ? `${backedRecords.length} 条记录的原片在本机，断网也能播`
     : folderFilter === UNFILED ? `还有 ${folderCounts?.get(UNFILED) ?? 0} 条没放进文件夹`
     : feedFiltered ? `刷视频时碰到的 ${records.length} 条，新的在前`
     : `${sourceLabel} · ${status?.message ?? `${records.length} 条本地记录`}`;
@@ -1804,13 +1818,17 @@ function RecordsGallery({
           style={[styles.batchButton, analyzable.length === 0 && styles.buttonDisabled]}>
           <Sparkles size={14} color={color.textSecondary} /><Text style={styles.batchButtonText}>解析所选（{analyzable.length}）</Text>
         </Pressable>
+        {backup.value ? <Pressable {...ws("btn")} accessibilityRole="button" accessibilityState={{ disabled: analyzable.length === 0 }} disabled={analyzable.length === 0}
+          onPress={() => openBackup(chosen, "选中的")} style={[styles.batchButton, analyzable.length === 0 && styles.buttonDisabled]}>
+          <HardDriveDownload size={14} color={color.textSecondary} /><Text style={styles.batchButtonText}>原片备份（{analyzable.length}）</Text>
+        </Pressable> : null}
         <Pressable {...ws("btn-solid")} accessibilityRole="button" accessibilityState={{ disabled: chosen.length === 0 }} disabled={chosen.length === 0}
           onPress={() => { if (!commentsConnection) { onOpenSettings(); return; } setPlayingRecord(null); setBatchRecords(chosen); }}
           style={[styles.batchButton, styles.batchPrimary, chosen.length === 0 && styles.buttonDisabled]}>
           <Download size={14} color={color.buttonText} /><Text style={styles.batchPrimaryText}>下载所选（{chosen.length}）</Text>
         </Pressable>
       </View>
-      <Text style={styles.batchHint}>重复作品只选一次，图文、直播和无有效链接的记录会跳过。每个 ZIP 最多 50 个视频、合计 500 MB；解析一次最多 100 条，排队一条一条做。</Text>
+      <Text style={styles.batchHint}>重复作品只选一次，图文、直播和无有效链接的记录会跳过。每个 ZIP 最多 50 个视频、合计 500 MB；解析一次最多 100 条，排队一条一条做{backup.value ? "；原片备份会自动分批，存好后断网也能播" : ""}。</Text>
     </View> : null}
     <FlatList
       testID="record-grid"
@@ -1863,6 +1881,10 @@ function RecordsGallery({
           {checkedType && checks.value && !privacy && !selectMode && records.length > 0 ? <Pressable {...ws("btn")} accessibilityRole="button" onPress={() => setChecksOpen(true)} style={styles.batchButton}>
             <Unlink size={15} color={color.textSecondary} /><Text style={styles.batchButtonText}>{checks.value.running && checks.value.type === checkedType
               ? `检查中 ${Math.floor(checks.value.lists[checkedType].done / Math.max(1, checks.value.lists[checkedType].total) * 100)}%` : "检查失效"}</Text>
+          </Pressable> : null}
+          {backup.value && list && !privacy && !selectMode && hasDownloadable ? <Pressable {...ws("btn")} accessibilityRole="button" style={styles.batchButton}
+            onPress={() => openBackup(shownRecords, searching ? "搜到的" : currentFolder ? `「${nameOf(currentFolder)}」` : extras.find((item) => item.id === folderFilter)?.label ?? (folderFilter === UNFILED ? "未分区" : label))}>
+            <HardDriveDownload size={15} color={color.textSecondary} /><Text style={styles.batchButtonText}>{backup.value.running ? `备份中，剩 ${backup.value.queue.length} 个` : backup.value.queue.length ? "备份已停下" : "原片备份"}</Text>
           </Pressable> : null}
           <LibraryLayoutSwitch layout={layout} options={Platform.OS === "web" ? ["grid", "flip", "list"] : ["grid", "list"]} onChange={setLayout} />
         </View>
@@ -1961,7 +1983,7 @@ function RecordsGallery({
           : undefined;
         const onFolderMenu = list && !privacy ? handlers.folder : undefined;
         const gone = removedOf(item);
-        const note = folderFilter === REPEATED && !counterpart ? `看过 ${repeated.times.get(workKey(item))} 次` : gone ? REMOVED_LABEL[gone] : undefined;
+        const note = folderFilter === REPEATED && !counterpart ? `看过 ${repeated.times.get(workKey(item))} 次` : gone ? `${REMOVED_LABEL[gone]}${backedUp(item) ? " · 有备份" : ""}` : backedUp(item) && !item.feedFilter ? "已备份" : undefined;
         const onAnalyze = Platform.OS === "web" && !privacy && analysisVideoIdOf(item) ? handlers.analyze : undefined;
         if (flip) {
           const selection = selectionFor(item);
@@ -2033,6 +2055,8 @@ function RecordsGallery({
     ) : null}
     {checksOpen && checkedType ? <RecordChecksDialog checks={checks} type={checkedType} label={label} removedCount={removedRecords.length}
       onShow={() => { setActiveFolder(REMOVED); setChecksOpen(false); }} onClose={() => setChecksOpen(false)} /> : null}
+    {backupTarget && !privacy ? <OriginalBackupDialog backup={backup} targets={backupTarget.ids} scope={backupTarget.scope}
+      onStarted={() => { setSelectMode(null); setSelected(new Set()); }} onClose={() => setBackupTarget(null)} /> : null}
     {menu.element}
     </>
   );

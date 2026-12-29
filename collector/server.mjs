@@ -19,6 +19,7 @@ import { VideoAnalysis } from "./videoAnalysis.mjs";
 import { EmbeddingModel, KnowledgeBase } from "./knowledgeBase.mjs";
 import { LocalSpeech } from "./localSpeech.mjs";
 import { RecordChecks } from "./recordChecks.mjs";
+import { BACKUP_FOLDER, OriginalBackup } from "./originalBackup.mjs";
 import { VideoAutoIndex } from "./videoAutoIndex.mjs";
 import { DouyinCollector } from "./douyinCollector.mjs";
 import { BrowserConnectionError, browserDirectories, connectExternalBrowser, listBrowserSources, openBrowserPage } from "./browserConnection.mjs";
@@ -296,7 +297,9 @@ export async function startCollectorServer({
   randomPortFallback = false,
   // 扩展文件夹里装的推荐流过滤扩展版本（桌面版给）；扩展发现比自己新就重新加载
   feedExtensionVersion = null,
-  saveExtensionDownload = files => saveVideoCopies(path.join(homedir(), "Downloads", "抖音视频"), files),
+  // 视频下载位置；桌面版给的是设置里选的那个
+  videoDownloadDirectory = () => path.join(homedir(), "Downloads", "抖音视频"),
+  saveExtensionDownload = files => saveVideoCopies(videoDownloadDirectory(), files),
   origins = [],
   dataDirectory = path.join(projectDirectory, ".local-data"),
   signerDirectory,
@@ -375,6 +378,8 @@ export async function startCollectorServer({
     await next.autoIndex.restore();
     next.recordChecks = new RecordChecks(next);
     await next.recordChecks.restore();
+    next.originalBackup = new OriginalBackup(next, { directory: () => path.join(videoDownloadDirectory(), BACKUP_FOLDER, account.id) });
+    await next.originalBackup.restore();
     return next;
   };
   let collector = await openCollector(accounts.active());
@@ -1641,6 +1646,14 @@ export async function startCollectorServer({
         else if (request.method === "POST") sendJson(response, 200, await target.recordChecks.action(await readJsonBody(request)));
         else sendJson(response, 405, { error: "method_not_allowed" });
       } catch (error) { sendJson(response, error.status || 500, { error: error.code || "record_checks_error", message: error.code ? error.message : "失效检查暂不可用。" }); }
+    } else if (url.pathname === "/v1/original-backups") {
+      try {
+        const body = request.method === "POST" ? await readJsonBody(request, 2 * 1024 * 1024) : null;
+        if (rejectWhileSwitching(response) || rejectStaleAccount(response, url)) return;
+        if (request.method === "GET") sendJson(response, 200, await collector.originalBackup.view(!url.searchParams.has("poll")));
+        else if (request.method === "POST") sendJson(response, 200, await collector.originalBackup.action(body));
+        else sendJson(response, 405, { error: "method_not_allowed" });
+      } catch (error) { sendJson(response, error.status || 500, { error: error.code || "original_backup_error", message: error.status ? error.message : "原片备份暂不可用。" }); }
     } else if (url.pathname.startsWith("/v1/video-analysis/")) {
       const id = url.pathname.slice("/v1/video-analysis/".length);
       const target = collector;
@@ -2179,6 +2192,7 @@ export async function startCollectorServer({
       await clearPendingBrowser();
       await collector.autoIndex?.suspend();
       await collector.recordChecks?.suspend();
+      await collector.originalBackup?.suspend();
       await collector.videoAnalysis.stop();
       await assistant.close();
       await explorer.close();

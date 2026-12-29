@@ -1248,10 +1248,14 @@ export async function fetchCollectorVideoFiles(baseUrl: string, token: string, j
 export async function loadCollectorVideo(
   baseUrl: string,
   token: string,
-  url: string,
+  record: Pick<PersonalVideoRecord, "url" | "videoId">,
   signal: AbortSignal,
   onProgress?: (message: string) => void,
 ): Promise<PlaybackMedia> {
+  // 记录里的作品编号不依赖网络，短链接也能直接命中本机备份。
+  const url = record.videoId && /^\d{5,30}$/u.test(record.videoId) && (!record.url || /^https:\/\/(v|m)\.(ies)?douyin\.com\//iu.test(record.url))
+    ? `https://www.douyin.com/video/${record.videoId}` : record.url;
+  if (!url) throw new LocalCollectorError("invalid_url", "该记录没有可用的抖音链接。");
   const deadline = Date.now() + 90_000;
   let job: VideoDownloadJob | undefined;
   const release = () => {

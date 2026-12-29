@@ -532,7 +532,7 @@ export function ChatStudio({ connection = null, incoming = null, onPlay }: ChatS
         <RecordVideoPlayer title="演绎台" onClose={() => setPlaying(null)} commentsConnection={connection}
           record={{ id: playing.key, videoId: playing.contentId, title: playing.title || playing.contentId, author: playing.author, url: playing.url,
             coverUrl: playing.coverUrl ?? null, occurredAt: null, mediaType: isPhotoItem(playing) ? "image" : "video" }}
-          onLoadVideo={(record, signal, onProgress) => loadCollectorVideo(connection.baseUrl, connection.token, record.url!, signal, onProgress)} />
+          onLoadVideo={(record, signal, onProgress) => loadCollectorVideo(connection.baseUrl, connection.token, record, signal, onProgress)} />
       ) : null}
     </div>
   );
