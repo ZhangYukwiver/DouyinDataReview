@@ -131,6 +131,48 @@ describe("collector accounts", () => {
     expect(await part.text()).toBe("3456");
     expect((await fetch(url + job.streamKey, { headers: { Range: "bytes=100-" } })).status).toBe(416);
   });
+  it("plays a backed-up original without login, per account, and only answers paired clients", async () => {
+    const downloads = await mkdtemp(path.join(tmpdir(), "backup-files-"));
+    const dataDirectory = await mkdtemp(path.join(tmpdir(), "backup-play-"));
+    temporaryDirectories.push(downloads, dataDirectory);
+    const folder = path.join(downloads, "原片备份", "default");
+    await mkdir(folder, { recursive: true });
+    const file = path.join(folder, "标题-12345678.mp4");
+    await writeFile(file, "0123456789");
+    const { ino, mtimeMs, size } = await stat(file);
+    const files = [["12345678", { file, ino, mtimeMs, bytes: size }]];
+    await writeFile(path.join(dataDirectory, "original-backups.json"), JSON.stringify({ files, queue: [], failed: [], paused: false, message: "" }));
+    const runtime = await startCollectorServer({ port: 0, dataDirectory, videoDownloadDirectory: () => downloads });
+    runtimes.push(runtime);
+    const { token } = await fetch(`${runtime.baseUrl}/v1/pair`, { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: runtime.getPairingCode() }) }).then(r => r.json());
+    const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+    const backups = `${runtime.baseUrl}/v1/original-backups`;
+    expect((await fetch(backups)).status).toBe(401);
+    expect((await fetch(`${backups}?account=another`, { headers })).status).toBe(409);
+    expect(await fetch(backups, { headers }).then(r => r.json())).toMatchObject({ running: false, files: { 12345678: 10 }, directory: folder });
+    const post = body => fetch(backups, { method: "POST", headers, body: JSON.stringify(body) });
+    expect((await post({ action: "remove", ids: ["../12345678"] })).status).toBe(400);
+
+    const switchAccount = route => fetch(runtime.baseUrl + route, { method: "POST", headers }).then(r => r.json());
+    const second = await switchAccount("/v1/accounts");
+    expect(second.activeId).toMatch(/^[a-f0-9]{12}$/u);
+    const other = await fetch(backups, { headers }).then(r => r.json());
+    expect(other.directory).toBe(path.join(downloads, "原片备份", second.activeId));
+    expect(other.files).toEqual({});
+    expect((await post({ action: "remove", ids: ["12345678"] })).status).toBe(200);
+    expect(await readFile(file, "utf8")).toBe("0123456789");
+    await switchAccount("/v1/accounts/default/activate");
+    const jobs = `${runtime.baseUrl}/v1/downloads`;
+    const { job } = await fetch(jobs, { method: "POST", headers, body: JSON.stringify({ url: "https://www.douyin.com/video/12345678", playback: true }) }).then(r => r.json());
+    await vi.waitFor(async () => expect((await fetch(`${jobs}/${job.id}`, { headers }).then(r => r.json())).job.status).toBe("complete"));
+    const part = await fetch(`${jobs}/${job.id}/stream?key=${job.streamKey}`, { headers: { Range: "bytes=3-6" } });
+    expect(part.status).toBe(206);
+    expect(await part.text()).toBe("3456");
+
+    expect(await post({ action: "remove", ids: ["12345678"] }).then(r => r.json())).toMatchObject({ files: {} });
+    expect(await readdir(folder)).toEqual([]);
+  });
   it("scopes voice transcription to the expected account and forwards only the requested local message", async () => {
     const transcribe = vi.spyOn(DouyinCollector.prototype, "transcribeChatVoice").mockResolvedValue({ id: "123", text: "合成转写" });
     try {

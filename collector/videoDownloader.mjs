@@ -7,6 +7,7 @@ import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { zipSync } from "fflate";
+import { saveVideoCopy } from "../desktop/videoDownloads.mjs";
 import { makeVideoDetailEvidence, makeVideoMediaEvidence } from "./videoEvidence.mjs";
 import { probeVideo } from "./videoAnalysisMedia.mjs";
 import downloadModes from "./downloadModes.json" with { type: "json" };
@@ -772,6 +773,7 @@ export async function downloadMediaFile({
   media,
   outputDirectory,
   fileName,
+  backup = false,
   referer = "https://www.douyin.com/",
   userAgent,
   signal,
@@ -795,13 +797,15 @@ export async function downloadMediaFile({
   })();
   const finalPath = path.join(outputDirectory, safeName);
   await mkdir(outputDirectory, { recursive: true, mode: 0o700 });
-  try {
-    const existing = await stat(finalPath);
-    if (!audio && existing.size > 0 && await hasVideoSignature(finalPath)) {
-      return { filePath: finalPath, fileName: safeName, bytes: existing.size, skipped: true };
+  if (!backup && !audio) {
+    try {
+      const existing = await stat(finalPath);
+      if (existing.size > 0 && await hasVideoSignature(finalPath)) {
+        return { filePath: finalPath, fileName: safeName, bytes: existing.size, skipped: true };
+      }
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
     }
-  } catch {
-    // The file does not exist yet.
   }
 
   const controller = new AbortController();
@@ -811,7 +815,8 @@ export async function downloadMediaFile({
     else signal.addEventListener("abort", abortFromCaller, { once: true });
   }
   const timer = setTimeout(() => controller.abort(new Error("download_timeout")), timeoutMs);
-  const temporaryPath = `${finalPath}.${process.pid}.${Date.now()}.part`;
+  const temporaryPath = backup ? path.join(outputDirectory, `.backup-${process.pid}-${randomUUID()}.part`)
+    : `${finalPath}.${process.pid}.${Date.now()}.part`;
   let bytes = 0;
   let requestStartedAt = null;
   let responseReceivedAt = null;
@@ -905,11 +910,18 @@ export async function downloadMediaFile({
       throw new VideoDownloadError("invalid_media", "下载结果不是可识别的视频文件。", { retryable: false });
     }
     digest = hash.digest("hex");
-    await rm(finalPath, { force: true });
-    await rename(temporaryPath, finalPath);
+    // 备份目录归用户所有，已有同名文件要保留，不能复用或覆盖。
+    let savedName = safeName;
+    if (backup) {
+      savedName = await saveVideoCopy(outputDirectory, temporaryPath, safeName);
+      await rm(temporaryPath);
+    } else {
+      await rm(finalPath, { force: true });
+      await rename(temporaryPath, finalPath);
+    }
     evidenceOutcome = "downloaded";
     recordEvidence(evidenceOutcome, digest);
-    return { filePath: finalPath, fileName: safeName, bytes, skipped: false, evidence };
+    return { filePath: path.join(outputDirectory, savedName), fileName: savedName, bytes, skipped: false, evidence };
   } catch (error) {
     await rm(temporaryPath, { force: true }).catch(() => undefined);
     if (evidenceOutcome === "network_error" && error instanceof VideoDownloadError) {
@@ -921,6 +933,7 @@ export async function downloadMediaFile({
       evidenceOutcome = code;
       throw new VideoDownloadError(code, code === "download_timeout" ? "视频下载超时，请稍后重试。" : "视频下载已取消。");
     }
+    if (backup && error.syscall) throw error;
     evidenceOutcome = "network_error";
     throw new VideoDownloadError("media_download_failed", "视频文件下载失败，请稍后重试。");
   } finally {
@@ -1035,6 +1048,7 @@ export async function downloadDouyinVideo({
   context,
   sourceUrl,
   outputDirectory,
+  backup = false,
   signal,
   onProgress,
   pageTimeoutMs,
@@ -1049,6 +1063,7 @@ export async function downloadDouyinVideo({
   const parsed = await discoverDouyinVideo(context, sourceUrl, { pageTimeoutMs, mediaWaitMs, signal, onEvidence, quality, mode, maxBytes });
   signal?.throwIfAborted();
   if (parsed.article) throw new VideoDownloadError("not_video", "这是抖音文章，没有视频可以下载。", { retryable: false });
+  if (backup && parsed.images) throw new VideoDownloadError("not_video", "这是图文作品，暂时只能备份视频。", { retryable: false });
   const fileName = makeVideoFileName({
     title: parsed.title,
     videoId: parsed.videoId,
@@ -1078,7 +1093,7 @@ export async function downloadDouyinVideo({
     if (!media?.url || tried.has(media.url)) continue;
     tried.add(media.url);
     try {
-      const downloaded = await downloadMediaFile({ ...options, media, fileName: nameFor(media) });
+      const downloaded = await downloadMediaFile({ ...options, media, fileName: nameFor(media), backup });
       return { ...parsed, media, ...downloaded };
     } catch (error) {
       if (!(error instanceof VideoDownloadError) || error.code !== "media_too_large") throw error;

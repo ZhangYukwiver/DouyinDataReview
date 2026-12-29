@@ -1232,7 +1232,9 @@ export class DouyinCollector {
     });
     try {
       if (job.playback) {
-        const cachedFile = await this.videoAnalysis?.cachedSource(videoIdFromUrl(job.sourceUrl));
+        // 本机有原片就播本机的，断网、作品下架了也能看
+        const videoId = videoIdFromUrl(job.sourceUrl);
+        const cachedFile = await this.originalBackup?.source(videoId) ?? await this.videoAnalysis?.cachedSource(videoId);
         if (cachedFile) {
           controller.signal.throwIfAborted();
           job.stream = { cachedFile };
@@ -2531,6 +2533,7 @@ export class DouyinCollector {
   async shutdown() {
     await this.autoIndex?.suspend();
     await this.recordChecks?.suspend();
+    await this.originalBackup?.suspend();
     await this.videoAnalysis?.stop();
     clearTimeout(this.liveRooms.releaseTimer);
     await this.liveRooms.closeAll({ release: false });

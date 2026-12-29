@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -204,6 +204,29 @@ describe("media candidate selection", () => {
     });
     expect(request).toHaveBeenCalledWith("/aweme/v1/web/aweme/detail/", expect.objectContaining({ query: { aweme_id: "7714138905959877923" } }));
     await expect(downloadDouyinVideo({ context, sourceUrl, outputDirectory: tmpdir() })).rejects.toMatchObject({ code: "not_video" });
+  });
+
+  it("rejects albums before fetching any pictures and preserves existing ZIP and MP4 files", async () => {
+    const outputDirectory = await mkdtemp(path.join(tmpdir(), "backup-conflict-"));
+    temporaryDirectories.push(outputDirectory);
+    const detail = { aweme_id: "12345678", desc: "测试", images: [{ url_list: ["https://p3.douyinpic.com/1.jpg"] }] };
+    const context = { directApi: true, request: async () => ({ aweme_detail: detail }) };
+    const options = { context, sourceUrl: "https://www.douyin.com/video/12345678", outputDirectory, backup: true };
+    const media = vi.fn(async () => new Response(Buffer.from("\0\0\0\u0018ftypisom-video")));
+    vi.stubGlobal("fetch", media);
+    const zip = path.join(outputDirectory, "测试-12345678.zip");
+    const mp4 = path.join(outputDirectory, "测试-12345678.mp4");
+    await writeFile(zip, "mine");
+    await expect(downloadDouyinVideo(options)).rejects.toMatchObject({ code: "not_video" });
+    expect(media).not.toHaveBeenCalled();
+    expect(await readFile(zip, "utf8")).toBe("mine");
+    delete detail.images;
+    detail.video = { play_addr: { url_list: ["https://p3.douyinvod.com/1.mp4"] } };
+    await writeFile(mp4, "\0\0\0\u0018ftypisom-mine");
+    const saved = await downloadDouyinVideo(options);
+    expect(saved.filePath).not.toBe(mp4);
+    expect(await readFile(mp4, "utf8")).toContain("mine");
+    expect(await readFile(saved.filePath, "utf8")).toContain("video");
   });
 
   it("takes an image post as all of its pictures and zips every one, live clips included", async () => {
