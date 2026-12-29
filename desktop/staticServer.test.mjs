@@ -24,6 +24,17 @@ async function fixture() {
 }
 
 describe("desktop static server", () => {
+  it.each(["https://reports.example.org/v1/feedback", "https://*.example.org/v1/feedback", "https://example.org/a; script-src *"])("restricts additional app access to one validated feedback URL (%s)", async endpoint => {
+    const rootDirectory = await fixture();
+    await writeFile(path.join(rootDirectory, "feedback.json"), JSON.stringify({ endpoint }));
+    const runtime = await startStaticServer({ rootDirectory });
+    runtimes.push(runtime);
+    const response = await fetch(runtime.url);
+    const csp = response.headers.get("content-security-policy");
+    expect(csp.includes(endpoint)).toBe(endpoint.includes("reports.example"));
+    expect(csp).not.toContain("script-src *");
+  });
+
   it("serves exported assets with security headers", async () => {
     const runtime = await startStaticServer({ rootDirectory: await fixture() });
     runtimes.push(runtime);

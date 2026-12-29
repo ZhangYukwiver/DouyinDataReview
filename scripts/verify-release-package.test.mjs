@@ -1,6 +1,24 @@
 import { describe, expect, it } from "vitest";
 
-import { assertPackagedWebSocketManifest, assertPublicPackagePath, assertPublicUpdateMetadata } from "./verify-release-package.mjs";
+import { assertPackagedFeedback, assertPackagedWebSocketManifest, assertPublicPackagePath, assertPublicUpdateMetadata } from "./verify-release-package.mjs";
+import { appFeedbackEndpoint } from "../desktop/feedbackEndpoint.mjs";
+
+describe("desktop release feedback", () => {
+  const endpoint = "https://feedback.kwiverweb.top/v1/feedback";
+  const source = [endpoint, "feedback-open", "feedback-send", "feedback-ticket", "settings-feedback-history"].join(" ");
+  it("ships the official feedback service with no build-time configuration", () => {
+    expect(appFeedbackEndpoint()).toBe(endpoint);
+    expect(appFeedbackEndpoint("")).toBe(endpoint);
+    assertPackagedFeedback({ endpoint }, source);
+  });
+  it("rejects a local test endpoint, missing action or server credentials", () => {
+    const local = appFeedbackEndpoint("http://127.0.0.1:47860/v1/feedback");
+    expect(local).toBe("http://127.0.0.1:47860/v1/feedback");
+    expect(() => assertPackagedFeedback({ endpoint: local }, source)).toThrow();
+    expect(() => assertPackagedFeedback({ endpoint }, source.replace("feedback-send", ""))).toThrow();
+    expect(() => assertPackagedFeedback({ endpoint }, source + " FEEDBACK_ADMIN_TOKEN")).toThrow();
+  });
+});
 
 describe("packaged WebSocket dependency", () => {
   const runtime = { name: "ws", version: "8.18.3", main: "index.js", exports: { ".": { import: "./wrapper.mjs", require: "./index.js" } } };

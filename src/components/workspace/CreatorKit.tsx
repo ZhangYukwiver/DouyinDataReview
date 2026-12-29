@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { FeedbackLink } from "./Feedback";
 import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { Check, Download, Info } from "lucide-react-native";
 import { toCsv } from "../../domain/creatorCenter";
@@ -108,9 +109,10 @@ export function Loading({ label }: { label?: string }) {
   return <View accessibilityLiveRegion="polite" style={styles.loading}><ActivityIndicator color={color.cyan} />{label ? <Text {...ws("cr-note")} style={styles.muted}>{label}</Text> : null}</View>;
 }
 
-export function ErrorLine({ text, onRetry }: { text: string; onRetry?: () => void }) {
+export function ErrorLine({ text, onRetry, feedback }: { text: string; onRetry?: () => void; feedback?: import("../../services/feedback").Failure }) {
   return <View accessibilityRole="alert" style={styles.error}>
     <Text style={styles.errorText}>{text}</Text>
+    <FeedbackLink operation="workspace" cause={text} {...feedback} />
     {onRetry ? <Pressable accessibilityRole="button" onPress={onRetry} style={styles.smallButton}><Text style={styles.smallButtonText}>重试</Text></Pressable> : null}
   </View>;
 }
@@ -143,7 +145,8 @@ export function ExportButton({ build }: { build: () => Promise<{ fileName: strin
     }
   };
   const label = state === "busy" ? "正在导出…" : state === "error" ? "导出失败，再试一次" : "导出表格";
-  return <SmallButton label={label} disabled={state === "busy"} done={state === "done"} onPress={() => void run()}><Download size={14} color={color.text} /></SmallButton>;
+  return <><SmallButton label={label} disabled={state === "busy"} done={state === "done"} onPress={() => void run()}><Download size={14} color={color.text} /></SmallButton>
+    {state === "error" && <FeedbackLink operation="export" stage="save" />}</>;
 }
 
 /** 名次 + 名称 + 值的两列表（地域、兴趣、热词、搜索词这类）。 */

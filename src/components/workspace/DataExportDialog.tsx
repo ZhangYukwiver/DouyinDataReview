@@ -1,4 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { FeedbackButton, FeedbackLink } from "./Feedback";
+import { rememberFailure, type FeedbackEntry } from "../../services/feedback";
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import type { ChatConversationSummary, ChatMessage } from "../../domain/chatRecords";
 import { extendLiveHistory, loadGroupMessages, type GroupConnection, type LiveHistory } from "../../services/chatLive";
@@ -155,8 +157,9 @@ function ConversationExportOptions({ conversation, messages, selfId, onClose, sp
   const [progress, setProgress] = useState<ChatExportProgress | null>(null);
   const controller = useRef<AbortController | null>(null);
   useEffect(() => () => controller.current?.abort(), []);
+  const [feedback, setFeedback] = useState<FeedbackEntry>();
   const [result, setResult] = useState<string | null>(null);
-  useEffect(() => setResult(null), [messages, content, downloadVideos]);
+  useEffect(() => { setResult(null); setFeedback(undefined); }, [messages, content, downloadVideos]);
   const count = useMemo(() => selectChatMessages(messages, content, downloadVideos).length, [messages, content, downloadVideos]);
   const blocked = Boolean(reading || progress) || !count;
   const mediaOnly = mediaAction(content, downloadVideos);
@@ -164,7 +167,7 @@ function ConversationExportOptions({ conversation, messages, selfId, onClose, sp
     if (controller.current) return;
     const stop = new AbortController();
     controller.current = stop;
-    setResult(null);
+    setResult(null); setFeedback(undefined);
     onBusy?.(true);
     try {
       const summary = conversation.kind === "group" && content === null
@@ -176,9 +179,11 @@ function ConversationExportOptions({ conversation, messages, selfId, onClose, sp
       const { saved, failed, parts } = await saveConversationExport(data, selfId, format, {
         sparkDays, downloadVideos, target, signal: stop.signal, onProgress: setProgress,
       });
+      if (failed) setFeedback(rememberFailure({ operation: "export", platform: "douyin", stage: "media", symptom: "partial" }));
       setResult((format === "media" ? `已保存 ${saved} 个媒体文件` : `已导出 ${data.chatMessages.length.toLocaleString("zh-CN")} 条`)
         + (failed ? `，${failed} 项失败，详见包内清单` : "") + (parts ? `。请将 ${parts} 个 ZIP 解压到同一目录。` : ""));
     } catch (reason) {
+      if (!stop.signal.aborted) setFeedback(rememberFailure({ operation: "export", platform: "douyin", stage: "archive", cause: reason }));
       if (!stop.signal.aborted) setResult(reason instanceof Error ? reason.message : "导出失败，请重试。");
     } finally {
       controller.current = null;
@@ -193,6 +198,7 @@ function ConversationExportOptions({ conversation, messages, selfId, onClose, sp
       : content?.length === 1 && content.includes("video") ? "文本格式每行一个链接。没有链接的直发视频请选择「下载视频」。"
       : `图片保存原图，媒体文件与聊天记录打包为 ZIP。${content === null || content.includes("voice") ? "语音通过抖音联网转写成文字，失败时保留原消息和原因。" : ""}`}</Text>
     {result ? <Text accessibilityRole="alert" style={styles.detail}>{result}</Text> : null}
+    {feedback && <FeedbackButton entry={feedback} />}
     <View style={styles.actions}>
       <Pressable accessibilityRole="button" onPress={() => { controller.current?.abort(); onClose(); }} style={styles.button} testID={`${conversation.kind}-export-cancel`}><Text style={styles.text}>{progress ? "取消导出" : "关闭"}</Text></Pressable>
       {mediaOnly ? <Pressable accessibilityRole="button" disabled={blocked} onPress={() => void exportAs("media")}
@@ -280,6 +286,7 @@ export function GroupExportDialog({ connection, conversation, selfId, onClose }:
         </View>
         <View style={styles.statusRow}>
           <Text accessibilityLiveRegion="polite" style={[styles.detail, { flex: 1 }]} testID="group-export-status">{status}</Text>
+          {error && <FeedbackLink operation="export" platform="douyin" stage="chat_messages" cause={error} />}
           {reading ? <Pressable accessibilityRole="button" onPress={stopReading} style={styles.range} testID="group-export-stop"><Text style={styles.text}>停止</Text></Pressable>
             : <Pressable accessibilityRole="button" disabled={exporting} onPress={() => { historyRef.current = null; setHistory(null); setRefresh(n => n + 1); }} style={styles.range}><Text style={styles.text}>刷新本地记录</Text></Pressable>}
         </View>

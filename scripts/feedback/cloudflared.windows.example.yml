@@ -1,0 +1,8 @@
+# 独立、本地管理的命名隧道示例。替换 UUID、凭据路径及域名，勿覆盖其它隧道。
+tunnel: 00000000-0000-4000-8000-000000000000
+credentials-file: C:\ProgramData\DouyinFeedback\private\00000000-0000-4000-8000-000000000000.json
+ingress:
+  - hostname: feedback.example.invalid
+    path: ^/v1/feedback$
+    service: http://127.0.0.1:47860
+  - service: http_status:404

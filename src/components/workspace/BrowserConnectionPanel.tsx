@@ -1,4 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
+import { FeedbackLink } from "./Feedback";
+import { failureCode } from "../../services/feedback";
 import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View } from "react-native";
 import { cancelBrowserLogin, confirmBrowserLogin, disconnectBrowserLogin, getBrowserLoginQrCode, getBrowserLoginSources, getBrowserVerification, sendBrowserSmsVerify, type BrowserSmsVerify, inspectBrowserLogin, LocalCollectorError, showBrowserLoginWindow,
   type BrowserLoginCandidate, type BrowserLoginSource, type CollectorAccountChange, type CollectorReadPermissions, type CollectorStatus } from "../../services/localCollector";
@@ -65,6 +67,7 @@ export function BrowserConnectionPanel({ visible, baseUrl, token, status, blocke
   const [busy, setBusy] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const loginCode = useRef<string | null>(null);
   const [appImportFailed, setAppImportFailed] = useState(false);
   const loggedIn = status?.browserSource?.credentials === "ready";
   const needsNewQr = credentialsExpired(visible, status) || appImportFailed;
@@ -134,6 +137,7 @@ export function BrowserConnectionPanel({ visible, baseUrl, token, status, blocke
   const openVerifyWindow = () => { void showBrowserLoginWindow(baseUrl, token).catch(reason => setError(reason instanceof Error ? reason.message : "登录窗口打不开。")); };
   // 首屏上的短信验证码：只是替用户点后台页面里的同一个按钮、填同一个框；页面里找不到就请用户去窗口里做
   const onSms = (action: "choose" | "send" | "submit", code = "") => {
+    loginCode.current = null;
     setError(null);
     void sendBrowserSmsVerify(baseUrl, token, action, code).then(ok => {
       if (!ok) setError("没在验证页面里找到对应的按钮或输入框，请点「打开验证窗口」在窗口里完成。");
@@ -142,11 +146,15 @@ export function BrowserConnectionPanel({ visible, baseUrl, token, status, blocke
 
   async function run(work: () => Promise<void>) {
     if (runningRef.current || blocked) return;
+    loginCode.current = null;
     runningRef.current = true; setBusy(true); setError(null); setNotice(null); onBusyChange(true);
     try { await work(); }
     catch (reason) {
       if (reason instanceof LocalCollectorError && reason.code === "browser_debugging_required") setNotice(reason.message);
-      else setError(reason instanceof Error ? reason.message : "浏览器连接没有完成，请重试。");
+      else {
+        loginCode.current = failureCode(reason);
+        setError(reason instanceof Error ? reason.message : "浏览器连接没有完成，请重试。");
+      }
     }
     finally { runningRef.current = false; setBusy(false); onBusyChange(false); }
   }
@@ -242,6 +250,7 @@ export function BrowserConnectionPanel({ visible, baseUrl, token, status, blocke
             ? `为保障账号安全，抖音要先确认是你本人。可以直接在这里收短信验证码，验证码由你自己填；也可以打开验证窗口换别的方式。完成后${after}。`
             : `为保障账号安全，抖音要先确认是你本人。点一下打开抖音的验证窗口，选一种方式完成验证（短信、密码都由你自己操作），完成后${after}。` })}
         {error ? <Text accessibilityLiveRegion="polite" style={styles.error} testID="browser-login-error">{error}</Text> : null}
+        {error && <FeedbackLink operation="login" platform="douyin" code={loginCode.current} cause={error} stage={verifying ? "verify" : candidate ? "credentials" : "qr"} />}
       </View>
     );
   }
@@ -269,6 +278,7 @@ export function BrowserConnectionPanel({ visible, baseUrl, token, status, blocke
             : loggedIn ? `已登录${name}。凭据失效或要调整读取权限时，再扫一次就行。` : "用抖音 App 扫一扫，核对账号后自动开始读取。" })}
         {notice ? <Text accessibilityLiveRegion="polite" style={styles.detail} testID="browser-login-notice">{notice}</Text> : null}
         {error ? <Text accessibilityLiveRegion="polite" style={styles.error} testID="browser-login-error">{error}</Text> : null}
+        {error && <FeedbackLink operation="login" platform="douyin" code={loginCode.current} cause={error} stage={verifying ? "verify" : candidate ? "credentials" : "qr"} />}
       </View>
     );
   }
@@ -359,6 +369,7 @@ export function BrowserConnectionPanel({ visible, baseUrl, token, status, blocke
       </View> : null}
       {notice ? <Text accessibilityLiveRegion="polite" style={styles.detail} testID="browser-login-notice">{notice}</Text> : null}
       {error ? <Text accessibilityLiveRegion="polite" style={styles.error} testID="browser-login-error">{error}</Text> : null}
+      {error && <FeedbackLink operation="login" platform="douyin" code={loginCode.current} cause={error} stage={verifying ? "verify" : candidate ? "credentials" : "qr"} />}
     </View>
   );
 }

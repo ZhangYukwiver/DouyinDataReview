@@ -383,7 +383,7 @@ export function KuaishouVideoDetail({
                 : `下载中 · ${describeDownloadProgress(downloadJob.received_bytes, downloadJob.total_bytes).text}`}
           </Text>
         ) : null}
-        {downloadError ? <ErrorLine text={downloadError} /> : null}
+        {downloadError ? <ErrorLine feedback={{ operation: "download", platform: "kuaishou" }} text={downloadError} /> : null}
       </Panel>
 
       <Panel

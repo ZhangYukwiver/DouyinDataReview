@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { FeedbackLink } from "./Feedback";
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import type { PersonalVideoRecord } from "../../domain/personalRecords";
 import type { ExploreConnection } from "../../services/explorer";
@@ -139,6 +140,9 @@ export function BatchVideoDownloadDialog({ records, connection, onClose, privacy
         </ScrollView>
         {stopping ? <Text accessibilityLiveRegion="polite" style={styles.hint}>正在完成当前视频，之后停止；已完成的视频仍可保存。</Text> : null}
         {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
+        {(error || (!running && failed > 0)) && <FeedbackLink operation="batchDownload" platform="douyin"
+          code={items.find(item => item.status === "failed" && item.code !== "batch_size_limit")?.code} cause={error}
+          symptom={complete > 0 && !error ? "partial" : undefined} />}
         {saved ? <Text accessibilityLiveRegion="polite" style={styles.meta}>{isDesktopApp() ? "ZIP 已存到视频下载位置（设置 → 数据里可以打开或更改）。" : "已发起 ZIP 保存，请在浏览器下载列表中查看。"}</Text> : null}
         <View style={styles.actions}>
           {running ? <Button label={stopping ? "正在停止…" : "停止后续下载"} disabled={stopping} onPress={stopQueue} /> : (pending || failed) && !full ? <Button label={complete || failed ? (pending ? "继续未完成" : "重试失败项") : "开始下载"} disabled={packing} onPress={() => void start()} primary /> : null}

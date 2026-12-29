@@ -332,36 +332,32 @@ describe("diagnosticText", () => {
       "DouyinDataReview 诊断信息",
       "时间：2026-11-14T00:00:00.000Z",
       "版本：1.49.0",
-      "系统：UA/1",
+      "系统：其他",
       "风格：minimal",
       "采集器：error，错误码 rate_limited，阶段 watch_history，方式 direct_records",
-      "采集器提示：触发限流",
-      "登录凭据：reconnect_required（independent / app，浏览器未连接）",
+      "登录状态：reconnect_required，来源 app",
       "聊天接收：idle，错误码 无，连接 无",
-      "聊天提示：无",
       "最近发送失败：无",
-      "已读条数：观看 12，喜欢 3，收藏 4，聊天 5",
-      "页面报错：读取失败",
+      "页面报错：有（原文已省略）",
     ]);
   });
 
-  it("carries the last failed send with its step and platform status", () => {
-    const text = diagnosticText({ ...base, connected: true, status: status({ chat: { state: "observing", connection: "connected", message: null, progress: null, code: null,
-      lastSendError: { code: "platform_rejected", step: "conversation_info", platformStatus: "1", at: "2026-11-24T08:30:00.000Z" } } }) });
-    expect(text).toContain("最近发送失败：2026-11-24T08:30:00.000Z，错误码 platform_rejected，步骤 conversation_info，回执码 1");
-  });
-
-  it("leaves out the account and masks the nickname quoted in a message", () => {
+  it("never copies raw error details, credentials or identifying strings", () => {
+    const sensitive = "小明 /Users/Example/Documents/a.txt https://test.invalid/?token=DEMO_ONLY";
     const text = diagnosticText({
-      ...base, connected: true, error: "导入的登录凭据属于另一个抖音号「小明」，这次读到的没有保存。",
-      status: status({ account: { id: "a", uid: "998877", nickname: "小明", avatar: "https://example.com/a.jpg" }, message: "属于「小明」" }),
+      ...base, connected: true, error: sensitive, userAgent: sensitive, appStyle: sensitive,
+      update: { phase: "error", error: sensitive } as DesktopUpdateState,
+      status: status({ account: { id: "a", uid: "998877", nickname: "小明", avatar: sensitive }, message: sensitive, code: sensitive,
+        chat: { state: "error", connection: "connected", message: sensitive, progress: null, code: sensitive,
+          lastSendError: { code: "platform_rejected", step: sensitive, platformStatus: sensitive, at: sensitive } } }),
     });
-    expect(text).not.toMatch(/小明|998877|example\.com/u);
-    expect(text).toContain("页面报错：导入的登录凭据属于另一个抖音号「…」，这次读到的没有保存。");
+    expect(text).not.toMatch(/小明|998877|Example|test\.invalid|DEMO_ONLY/u);
+    expect(text).toContain("最近发送失败：platform_rejected");
+    expect(text).toContain("应用更新：error");
   });
 
   it("still says something useful before the collector is reachable", () => {
-    expect(diagnosticText({ ...base, connected: false, status: null, error: "连不上采集器" })).toContain("采集器：未连接\n页面报错：连不上采集器");
+    expect(diagnosticText({ ...base, connected: false, status: null, error: "连不上采集器" })).toContain("采集器：未连接\n页面报错：有");
   });
 });
 

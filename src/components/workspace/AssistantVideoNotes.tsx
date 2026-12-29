@@ -83,7 +83,7 @@ export function AssistantVideoNotes({ connection, accountId, records, onClose }:
       <TextInput accessibilityLabel={tab === "library" ? "搜索内容库视频" : "搜索已生成笔记"} placeholder={tab === "library" ? "搜标题、作者或话题" : "搜笔记或视频标题"}
         placeholderTextColor={color.textMuted} style={styles.search} value={query} onChangeText={v => { setQuery(v); setPage(0); }} />
     </View>
-    {tab === "notes" && error ? <ErrorLine text={error} onRetry={() => refresh(v => v + 1)} />
+    {tab === "notes" && error ? <ErrorLine feedback={{ operation: "analysis", stage: "notes" }} text={error} onRetry={() => refresh(v => v + 1)} />
       : tab === "notes" && !notes ? <Loading label="正在读取已生成笔记" />
       : !count ? <Empty text={query ? "没有找到匹配的结果" : tab === "library" ? "这里还没有可解析的视频" : "还没有学习笔记，先从内容库选一条视频。"} />
       : <ScrollView key={`${tab}-${source}-${current}`} style={{ flex: 1 }}>{rows.map(row =>

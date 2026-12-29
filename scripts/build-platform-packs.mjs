@@ -5,6 +5,8 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { zipSync } from "fflate";
 import { OPTIONAL_PLATFORMS, packFilename } from "../collector/platformPacks.mjs";
+import { appFeedbackEndpoint } from "../desktop/feedbackEndpoint.mjs";
+import { get as getExpoEnv } from "@expo/env";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 export async function buildPlatformPack(id, extraFiles = {}) {
@@ -22,6 +24,11 @@ export async function buildPlatformPack(id, extraFiles = {}) {
 }
 
 async function main() {
+  process.env.NODE_ENV ??= "production";
+  const configured = process.env.EXPO_PUBLIC_FEEDBACK_URL ?? getExpoEnv(root, { silent: true }).env.EXPO_PUBLIC_FEEDBACK_URL;
+  const endpoint = appFeedbackEndpoint(configured);
+  if (!endpoint) throw new Error("无效的反馈服务地址，请使用 https://域名/v1/feedback");
+  await writeFile(path.join(root, "dist", "feedback.json"), JSON.stringify({ endpoint }));
   const { version } = JSON.parse(await readFile(path.join(root, "package.json"), "utf8"));
   const build = path.join(root, "build");
   const out = path.join(build, "platform-packs");

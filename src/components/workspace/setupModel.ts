@@ -1,4 +1,6 @@
 import type { DesktopUpdateState } from "../../desktopRuntime";
+import { system } from "../../services/feedback";
+import { member, safeCode, stages, validVersion } from "../../services/feedbackSchema";
 import type { PlatformAccount } from "../../services/contentWorkspace";
 import { canReadCollector, collectorAccountName, type CollectorAccounts, type CollectorStatus } from "../../services/localCollector";
 
@@ -330,36 +332,29 @@ export interface DiagnosticInput {
   now?: Date;
 }
 
-/** 「复制诊断信息」的全文：反馈问题时一键带上版本、系统、采集器状态和眼前的报错。
- * 状态里的 account 整个不取，也碰不到 Cookie、令牌和记录内容。 */
-// ponytail: 只带眼前这一次的状态和报错，不留历史；要「最近几次错误码」再让采集器记一个环形日志。
-// ponytail: 系统版本取自 UA，是冻结值（Win11 也写 NT 10.0）；要精确版本再走主进程 os.release()。
+/** 复制到聊天软件的诊断摘要同样不能含原始提示、UA、更新错误或服务器返回的任意字符串。 */
 export function diagnosticText({ version, userAgent, appStyle, connected, status, error, update, now = new Date() }: DiagnosticInput): string {
-  // 提示语里唯一会带出昵称的是「账号对不上」那句，昵称在引号里；引号内容一律打码，错误码已经够定位
-  const safe = (text: string | null | undefined) => text?.trim().replace(/「[^」]*」/gu, "「…」") || "无";
+  const choice = (value: string | null | undefined, list: string[]) => value && list.includes(value) ? value : "无";
+  const state = (value: string) => choice(value, ["idle", "launching_browser", "awaiting_login", "observing", "collecting", "complete", "partial", "error"]);
+  const code = (value?: string | null) => value ? safeCode(value) : "无";
   const lines = [
-    "DouyinDataReview 诊断信息",
-    `时间：${now.toISOString()}`,
-    `版本：${version ?? "未知"}`,
-    `系统：${userAgent}`,
-    `风格：${appStyle}`,
+    "DouyinDataReview 诊断信息", `时间：${now.toISOString()}`,
+    `版本：${validVersion(version) ? version : "未知"}`, `系统：${system(userAgent)}`,
+    `风格：${choice(appStyle, ["minimal", "poster", "trace"])}`,
   ];
   if (!connected || !status) lines.push(`采集器：${connected ? "已连接，还没拿到状态" : "未连接"}`);
   else {
     const source = status.browserSource;
-    const { watch_history: watch, liked_videos: liked, favorite_videos: favorite, chat_messages: chat } = status.counts;
+    const failure = status.chat.lastSendError;
     lines.push(
-      `采集器：${status.state}，错误码 ${status.code ?? "无"}，阶段 ${status.phase ?? "无"}，方式 ${status.syncMode ?? "无"}`,
-      `采集器提示：${safe(status.message)}`,
-      `登录凭据：${source ? `${source.credentials ?? "未知"}（${source.mode} / ${source.browser ?? "无"}，浏览器${source.connected ? "已连接" : "未连接"}）` : "未知"}`,
-      `聊天接收：${status.chat.state}，错误码 ${status.chat.code ?? "无"}，连接 ${status.chat.connection ?? "无"}`,
-      `聊天提示：${safe(status.chat.message)}`,
-      `最近发送失败：${status.chat.lastSendError ? `${status.chat.lastSendError.at}，错误码 ${status.chat.lastSendError.code ?? "无"}，步骤 ${status.chat.lastSendError.step ?? "无"}，回执码 ${status.chat.lastSendError.platformStatus ?? "无"}` : "无"}`,
-      `已读条数：观看 ${watch}，喜欢 ${liked}，收藏 ${favorite}，聊天 ${chat}`,
+      `采集器：${state(status.state)}，错误码 ${code(status.code)}，阶段 ${member(stages, status.phase) ? status.phase : "无"}，方式 ${choice(status.syncMode, ["page", "direct_records"])}`,
+      `登录状态：${choice(source?.credentials, ["ready", "reconnect_required", "exporting"])}，来源 ${choice(source?.browser, ["app", "desktop", "chrome", "edge", "comet"])}`,
+      `聊天接收：${state(status.chat.state)}，错误码 ${code(status.chat.code)}，连接 ${choice(status.chat.connection, ["connected", "connecting", "reconnecting"])}`,
+      `最近发送失败：${failure ? code(failure.code) : "无"}`,
     );
   }
-  lines.push(`页面报错：${safe(error)}`);
-  if (update) lines.push(`应用更新：${update.phase}${update.error ? `，${update.error}` : ""}`);
+  lines.push(`页面报错：${error ? "有（原文已省略）" : "无"}`);
+  if (update) lines.push(`应用更新：${choice(update.phase, ["idle", "checking", "available", "downloading", "downloaded", "error", "up-to-date", "unsupported"])}`);
   return lines.join("\n");
 }
 

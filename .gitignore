@@ -14,6 +14,10 @@ release-*/
 .local-data-test/
 .env*
 !.env.example
+.dev.vars*
+.wrangler/
+scripts/feedback/.deploy/
+scripts/feedback/.secrets*.json
 npm-debug.log*
 
 # Local visual-production intermediates and capture evidence.

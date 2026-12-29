@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { FeedbackButton } from "./Feedback";
 import {
   ActivityIndicator,
   Image,
@@ -297,6 +298,7 @@ export function MinimalSetupWorkspace({
                 {collect ? <>
                   <ReadButtons actions={collect.actions} oneRow onRun={collect.run} />
                   <Text accessibilityLiveRegion="polite" numberOfLines={2} style={[styles.hint, collect.failed && styles.hintFailed]} testID="platform-collect-note">{collect.hint}</Text>
+                  {collect.feedback && <FeedbackButton entry={collect.feedback} />}
                   <View style={[styles.rule, short && styles.ruleShort]} />
                   <AutoRow detail={tight ? undefined : `回到前台时自动采集新增的记录，至少隔 ${AUTO_COLLECT_GAP_MS[collect.platform] / 60_000} 分钟一次。`} disabled={collect.auto.disabled} on={collect.auto.on} onToggle={collect.auto.toggle} state={collect.auto.state} />
                 </> : <>

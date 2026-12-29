@@ -9,6 +9,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { extractFile as extractArchiveFile, listPackage, statFile as statArchiveFile } from "@electron/asar";
 import { DIRECT_SIGNER_FILES, verifyDirectSigner } from "../collector/directHistory.mjs";
+import { OFFICIAL_FEEDBACK_URL } from "../desktop/feedbackEndpoint.mjs";
+import { applicationCsp } from "../desktop/staticServer.mjs";
 
 const projectDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const execFile = promisify(execFileCallback);
@@ -55,6 +57,16 @@ export function assertPublicUpdateMetadata(value, packageName) {
   if (process.env.GITHUB_REPOSITORY) {
     assert.equal(`${metadata.owner}/${metadata.repo}`, process.env.GITHUB_REPOSITORY);
   }
+}
+
+export function assertPackagedFeedback(manifest, webSource) {
+  assert.deepEqual(manifest, { endpoint: OFFICIAL_FEEDBACK_URL }, "Release feedback must use the official endpoint only");
+  const connections = applicationCsp(manifest.endpoint).split(";").find(rule => rule.trim().startsWith("connect-src "));
+  assert(connections?.split(/\s+/).includes(OFFICIAL_FEEDBACK_URL), "Desktop CSP blocks feedback");
+  for (const marker of [OFFICIAL_FEEDBACK_URL, "feedback-open", "feedback-send", "feedback-ticket", "settings-feedback-history"]) {
+    assert(webSource.includes(marker), "Release web bundle is missing " + marker);
+  }
+  assert(!/FEEDBACK_(?:SMTP_PASS|ADMIN_TOKEN|WEBHOOK_TOKEN)/.test(webSource), "Server credentials must stay out of the web bundle");
 }
 
 export function assertPackagedWebSocketManifest(packed, source) {
@@ -110,6 +122,7 @@ export async function verifyReleasePackage(resourcesDirectory, { sourceDirectory
     "collector/licenses/abogus-Apache-2.0.txt", "desktop/main.mjs", "desktop/inAppBrowser.mjs", "desktop/feedExtension.mjs",
     "extension/filter.js", // 刷视频和扩展共用的词条匹配，采集器一启动就要加载
     "desktop/updateProvider.mjs", "docs/downloadSources.mjs", "collector/platformPacks.mjs", "build/platform-packs.json",
+    "desktop/feedbackEndpoint.mjs", "desktop/startupFeedback.mjs", "desktop/staticServer.mjs",
     "node_modules/ws/index.js",
     "collector/downloadModes.json", "node_modules/mediabunny/dist/modules/src/index.js",
     "node_modules/ws/wrapper.mjs", "node_modules/ws/lib/websocket.js",
@@ -127,11 +140,14 @@ export async function verifyReleasePackage(resourcesDirectory, { sourceDirectory
   const packedDist = entries.filter((entry) => entry.startsWith("dist/") && !("files" in statFile(archive, entry)));
   assert.deepEqual(packedDist.sort(), distFiles.map((entry) => `dist/${entry}`).sort(), "Packaged web file list differs from current build");
   let credentialImportBundled = false;
+  const feedbackManifest = JSON.parse(extractFile(archive, "dist/feedback.json").toString("utf8"));
+  let appEntry;
   for (const relative of distFiles) {
     const contents = extractFile(archive, `dist/${relative}`);
     assert.deepEqual(contents, await readFile(path.join(sourceDirectory, "dist", relative)), `Outdated packaged web asset: ${relative}`);
     if (relative.endsWith(".js")) {
       const source = contents.toString("utf8");
+      if (/^AppEntry-.*\.js$/.test(path.basename(relative))) appEntry = source;
       credentialImportBundled ||= ["browser-login-connect", "browser-login-confirm", "browser-login-status", "browser_reconnect_required",
         "browser-read-videos", "browser-read-chat", "data-export-dialog", "data-export-confirm"]
         .every(marker => source.includes(marker));
@@ -140,6 +156,7 @@ export async function verifyReleasePackage(resourcesDirectory, { sourceDirectory
     }
   }
   assert(credentialImportBundled, "Web bundle is missing CDP credential import and reconnection guidance");
+  assertPackagedFeedback(feedbackManifest, appEntry ?? "");
   assert(!extractFile(archive, "collector/douyinCollector.mjs").toString("utf8").includes("launchPersistentContext"),
     "Collector still launches a dedicated browser");
 
