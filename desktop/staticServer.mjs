@@ -1,6 +1,7 @@
 import { readFile, stat } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
+import { feedbackEndpoint } from "./feedbackEndpoint.mjs";
 import { readDouyinEmojiUrls, selectStudioEmojiUrls, STUDIO_EMOJI_PATH } from "../collector/douyinEmoji.mjs";
 
 const CONTENT_TYPES = new Map([
@@ -48,10 +49,18 @@ function send(response, statusCode, headers, body, headOnly) {
   response.end(headOnly ? undefined : body);
 }
 
+export function applicationCsp(endpoint) {
+  const feedback = feedbackEndpoint(endpoint);
+  return SECURITY_HEADERS["Content-Security-Policy"].replace("connect-src 'self'",
+    feedback?.startsWith("https:") ? "connect-src 'self' " + feedback : "connect-src 'self'");
+}
+
 export async function startStaticServer({ rootDirectory, host = "127.0.0.1", port = 0, platformPackAsset }) {
   const absoluteRoot = path.resolve(rootDirectory);
   const indexPath = path.join(absoluteRoot, "index.html");
   const indexBody = await readFile(indexPath);
+  const appCsp = await readFile(path.join(absoluteRoot, "feedback.json"), "utf8")
+    .then(text => applicationCsp(JSON.parse(text).endpoint)).catch(() => applicationCsp(null));
   let studioEmojiRequest;
   let studioEmojiRefreshAt = 0;
 
@@ -117,7 +126,7 @@ export async function startStaticServer({ rootDirectory, host = "127.0.0.1", por
       const cacheControl = story || pathname.startsWith("/knowledge/") || path.basename(assetPath) === "index.html"
         ? "no-cache"
         : "public, max-age=31536000, immutable";
-      send(response, 200, { "Cache-Control": cacheControl, "Content-Type": contentType, ...(story && { "Content-Security-Policy": STORY_CSP }) }, body, headOnly);
+      send(response, 200, { "Cache-Control": cacheControl, "Content-Type": contentType, "Content-Security-Policy": story ? STORY_CSP : appCsp }, body, headOnly);
     } catch (error) {
       if (error?.code !== "ENOENT") {
         send(response, 500, { "Content-Type": "text/plain; charset=utf-8" }, Buffer.from("Internal Server Error"), headOnly);
@@ -125,7 +134,7 @@ export async function startStaticServer({ rootDirectory, host = "127.0.0.1", por
       }
       const acceptsHtml = request.headers.accept?.includes("text/html") ?? false;
       if (acceptsHtml) {
-        send(response, 200, { "Cache-Control": "no-cache", "Content-Type": "text/html; charset=utf-8" }, indexBody, headOnly);
+        send(response, 200, { "Cache-Control": "no-cache", "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": appCsp }, indexBody, headOnly);
       } else {
         send(response, 404, { "Content-Type": "text/plain; charset=utf-8" }, Buffer.from("Not Found"), headOnly);
       }

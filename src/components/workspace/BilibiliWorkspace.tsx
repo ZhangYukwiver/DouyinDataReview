@@ -168,7 +168,7 @@ export function BilibiliWorkspace({ connection: given, accountId = "default", on
     </>}
     {status?.job?.type === "sync" && (active || status.job.state === "done") ? <Text style={kit.muted} accessibilityLiveRegion="polite">{status.job.message}</Text> : null}
     {error ? <ErrorLine text={error} onRetry={() => void reload().catch(() => undefined)} />
-      : failedSync ? <ErrorLine text={`同步失败：${failedSync.message}`} onRetry={() => {
+      : failedSync ? <ErrorLine feedback={{ operation: "sync", platform: "bilibili", code: failedSync.error, mode: failedSync.full ? "full" : "incremental" }} text={`同步失败：${failedSync.message}`} onRetry={() => {
         if (!account) onAccounts(true);
         else if (!busy) run(() => startBilibiliSync(connection, accountId, failedSync.lists, failedSync.full));
       }} /> : null}

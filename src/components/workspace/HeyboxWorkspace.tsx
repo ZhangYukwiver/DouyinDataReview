@@ -97,7 +97,7 @@ export function HeyboxWorkspace({ connection: given, onOpenSettings, onOpen, onA
       {active ? <SmallButton label="取消" disabled={busy} onPress={() => void act("cancel")} /> : null}
     </View>
     {job?.state === "done" ? <Text style={kit.muted} accessibilityLiveRegion="polite">{job.message}</Text> : null}
-    {error || job?.state === "failed" ? <ErrorLine text={error || job!.message} onRetry={error ? () => void reload() : () => (account ? void act("sync") : onAccounts(true))} /> : null}
+    {error || job?.state === "failed" ? <ErrorLine feedback={{ operation: "sync", platform: "heybox", code: job?.error }} text={error || job!.message} onRetry={error ? () => void reload() : () => (account ? void act("sync") : onAccounts(true))} /> : null}
     {snapshot ? <>
       <Tabs<Tab> value={tab} onChange={setTab} options={[{ value: "history", label: `浏览历史（${snapshot.history.length}）` }, { value: "favorites", label: `收藏（${snapshot.favorites.length}）` }]} />
       <SearchField label="搜索小黑盒记录" placeholder={tab === "history" ? "搜索帖子标题" : "搜索标题、作者、话题或简介"} value={query} onChange={setQuery} />

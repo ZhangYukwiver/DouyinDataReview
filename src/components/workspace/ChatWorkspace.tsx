@@ -1,4 +1,5 @@
 import React, { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { FeedbackLink } from "./Feedback";
 import { createPortal } from "react-dom";
 import {
   ActivityIndicator,
@@ -2050,6 +2051,7 @@ function ChatVideo({ message, target }: { message: ChatMessage; target: VoiceTar
       {message.callDurationSeconds !== null ? <ImText style={styles.imVideoText}>{formatDuration(message.callDurationSeconds)}</ImText> : null}
     </Pressable>
     {error ? <ImText accessibilityRole="alert" style={{ color: color.danger, fontSize: 12 }}>{error}</ImText> : null}
+    {error && <FeedbackLink operation="download" platform="douyin" stage="chat_messages" cause={error} />}
   </View>;
 }
 

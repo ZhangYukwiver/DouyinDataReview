@@ -2,7 +2,7 @@ import { expect, it, vi } from "vitest";
 import type { VideoAnalysisJob } from "../../services/videoAnalysis";
 import { bcutFallbackKey, jobForOptions } from "./VideoAnalysisPanel";
 
-vi.mock("react-native", () => ({ Modal: () => null }));
+vi.mock("react-native", () => ({ Modal: () => null, Platform: { OS: "web" } }));
 vi.mock("lucide-react-native", () => ({ Clipboard: () => null, Download: () => null, Square: () => null, X: () => null }));
 vi.mock("./AiRuntimeField", () => ({ RUNTIME_LABELS: {} }));
 vi.mock("./markdownView", () => ({ Markdown: () => null }));

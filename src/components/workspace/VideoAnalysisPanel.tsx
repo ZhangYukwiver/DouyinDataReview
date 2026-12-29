@@ -1,4 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
+import { FeedbackLink } from "./Feedback";
+import { failureCode } from "../../services/feedback";
 import { Modal } from "react-native";
 import { Clipboard, Download, Square, X } from "lucide-react-native";
 import { isLocalAiRuntime, loadAssistantConfig, loadVideoModelConfig, resolveVideoModel, type AssistantConfig, type VideoModelConfig } from "../../services/assistant";
@@ -86,6 +88,7 @@ export function VideoAnalysisBatchDialog({ connection, accountId, items, onClose
   const [started, setStarted] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const failure = useRef({ stage: "status", code: "unknown" });
   const [revision, refresh] = useState(0);
   const [viewing, view] = useState<VideoAnalysisBatchItem | null>(null);
   const running = batch?.status === "running";
@@ -107,6 +110,7 @@ export function VideoAnalysisBatchDialog({ connection, accountId, items, onClose
       } catch (cause) {
         if (controller.signal.aborted) return;
         setBatch(current => current ?? null);
+        failure.current = { stage: "status", code: failureCode(cause) };
         setError(cause instanceof Error ? cause.message : "读取批量解析的进度失败。");
       }
     }
@@ -122,6 +126,7 @@ export function VideoAnalysisBatchDialog({ connection, accountId, items, onClose
       setStarted(true);
       refresh(v => v + 1);
     } catch (cause) {
+      failure.current = { stage: "request", code: failureCode(cause) };
       setError(cause instanceof Error ? cause.message : "批量解析请求失败，请重试。");
     } finally { setBusy(false); }
   }
@@ -167,6 +172,8 @@ export function VideoAnalysisBatchDialog({ connection, accountId, items, onClose
               </li>)}</ol></div>
           </>}
         {error && <p className="rv-analysis-error" role="alert">{error}</p>}
+        {(error || (!setup && !running && count("failed") > 0)) && <FeedbackLink operation="batchAnalysis" mode={batch?.kind}
+          {...(error && failure.current)} cause={error || rows.find(item => item.status === "failed")?.message} />}
       </section>
     </div>
   </Modal>;
@@ -193,6 +200,7 @@ export function VideoAnalysisPanel({ connection, accountId, videoId, title, onSe
   const [selectedKey, selectKey] = useState(initialNotes?.key ?? "");
   const [pending, setPending] = useState(true);
   const [error, setError] = useState("");
+  const failure = useRef({ stage: "status", code: "unknown" });
   const [revision, refresh] = useState(0);
   const firstRead = useRef(true);
   const previousJob = useRef<VideoAnalysisJob | null>(null);
@@ -236,6 +244,7 @@ export function VideoAnalysisPanel({ connection, accountId, videoId, title, onSe
       } catch (cause) {
         if (!controller.signal.aborted) {
           setPending(false);
+          failure.current = { stage: "status", code: failureCode(cause) };
           setError(cause instanceof Error ? cause.message : "读取解析状态失败。");
         }
       }
@@ -263,7 +272,10 @@ export function VideoAnalysisPanel({ connection, accountId, videoId, title, onSe
       const { count } = await importVideoSubtitles(connection, accountId, videoId, await file.text(), controller.signal);
       notify(`已导入 ${count} 条字幕，在搜索页刷新内容索引后可按大意查找。`);
     } catch (cause) {
-      if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "字幕导入失败。");
+      if (!controller.signal.aborted) {
+        failure.current = { stage: "subtitle", code: failureCode(cause) };
+        setError(cause instanceof Error ? cause.message : "字幕导入失败。");
+      }
     } finally {
       if (!controller.signal.aborted) setPending(false);
       action.current = null;
@@ -288,7 +300,10 @@ export function VideoAnalysisPanel({ connection, accountId, videoId, title, onSe
       selectKey(next.job?.resultKey ?? "");
       refresh(v => v + 1);
     } catch (cause) {
-      if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "解析请求失败，请重试。");
+      if (!controller.signal.aborted) {
+        failure.current = { stage: "request", code: failureCode(cause) };
+        setError(cause instanceof Error ? cause.message : "解析请求失败，请重试。");
+      }
     } finally {
       if (!controller.signal.aborted) setPending(false);
       action.current = null;
@@ -342,6 +357,8 @@ export function VideoAnalysisPanel({ connection, accountId, videoId, title, onSe
     {selectedJob?.note && <p className="rv-analysis-status" role="status">{selectedJob.note}</p>}
     {(error || failed) && <p className="rv-analysis-error" role="alert">{error || job?.message}
       {failed && job?.errorCode === "vision_unsupported" && <button className="rv-text-button" onClick={() => void submit("voice")}>仅按口播生成笔记</button>}</p>}
+    {(error || failed) && <FeedbackLink operation="analysis" platform={videoId.startsWith("bilibili:") ? "bilibili" : videoId.startsWith("kuaishou:") ? "kuaishou" : "douyin"}
+      mode={kind} code={error ? failure.current.code : selectedJob?.errorCode} stage={error ? failure.current.stage : selectedJob?.stage} cause={error || selectedJob?.message} />}
     {initialNotes?.key && selectedKey === initialNotes.key && !pending && !error && !result &&
       <p className="rv-analysis-error" role="alert">找不到这版笔记，请返回后刷新已生成笔记。</p>}
     {result && <div className="rv-analysis-result">

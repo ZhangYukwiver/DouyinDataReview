@@ -11,7 +11,7 @@ const connection = { baseUrl: "http://127.0.0.1:4765", token: "local-test-token"
 const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
 afterEach(() => vi.unstubAllGlobals());
 
-type Job = { id?: string; type?: string; verified?: boolean; state: string; message: string; full?: boolean } | null;
+type Job = { id?: string; type?: string; verified?: boolean; state: string; message: string; error?: string; full?: boolean } | null;
 /** 按顺序给出每次读到的任务；POST 记下来 */
 function fakeCollector(jobs: Job[], started: Job = { state: "starting", message: "正在准备" }, cancelOk = true) {
   const posts: Array<{ path: string; body: unknown }> = [];
@@ -113,6 +113,9 @@ describe("collectPlatform", () => {
   });
 
   it("任务失败抛出原因，停下不算失败", async () => {
+    fakeCollector([null, { state: "failed", message: "分页不完整", error: "bilibili_pagination_incomplete" }]);
+    await expect(collectPlatform(connection, "bilibili", "default", { lists: ["favorites"], full: true }, () => undefined, 0))
+      .rejects.toMatchObject({ message: "分页不完整", code: "bilibili_pagination_incomplete" });
     fakeCollector([null, { state: "failed", message: "快手登录已失效，请重新登录后再采集。" }]);
     await expect(collectPlatform(connection, "kuaishou", "default", { lists: ["likes"], full: false }, () => undefined, 0)).rejects.toThrow("登录已失效");
     fakeCollector([null, { state: "cancelled", message: "已停止，读到的已存好。" }]);

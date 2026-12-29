@@ -13,6 +13,7 @@ import { DOWNLOAD_MIRRORS, RELEASE_REPOSITORY } from "../docs/downloadSources.mj
 import { extensionVersion, syncFeedExtension } from "./feedExtension.mjs";
 import { createInAppBrowserConnector } from "./inAppBrowser.mjs";
 import { startStaticServer } from "./staticServer.mjs";
+import { startupFeedback } from "./startupFeedback.mjs";
 import { isVideoDownload, readVideoDownloadDirectory, saveVideoCopies, uniqueSavePath, writeVideoDownloadDirectory } from "./videoDownloads.mjs";
 import { isSameOriginUrl, isStoryUrl } from "./windowPolicy.mjs";
 
@@ -478,9 +479,12 @@ if (mcpLaunch) {
     if (!argv.includes(HIDDEN_ARG)) showMainWindow();
   });
 
-  app.whenReady().then(launch).catch((error) => {
-    dialog.showErrorBox(APP_NAME, error instanceof Error ? error.message : "应用启动失败。");
-    app.quit();
+  app.whenReady().then(launch).catch(async error => {
+    try {
+      if (openedAtLogin() && !showRequested) showNotification("启动失败，请手动打开工作台重试。");
+      else await startupFeedback({ dialog, error, version: APP_VERSION, root: path.join(projectDirectory, "dist") });
+    } catch { dialog.showErrorBox(APP_NAME, "应用启动失败，请检查安装目录及访问权限。"); }
+    finally { app.quit(); }
   });
 }
 

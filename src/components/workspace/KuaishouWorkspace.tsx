@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { FeedbackLink } from "./Feedback";
 import { describeDownloadProgress } from "../../services/downloadProgress";
 import { Image, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { CirclePlay, Download, ExternalLink, UserRound, Video } from "lucide-react-native";
@@ -350,6 +351,7 @@ export function KuaishouWorkspace({
                         : `下载中 · ${describeDownloadProgress(job.received_bytes, job.total_bytes).text}`}
                   </Text>
                 </View>
+                {job.status === "failed" && <FeedbackLink operation="download" platform="kuaishou" cause={job.error} />}
                 {job.status === "complete" && Platform.OS === "web" ? (
                   <SmallButton label="保存文件" onPress={() => void handleSaveFile(job)}>
                     <Download size={14} color={color.text} />

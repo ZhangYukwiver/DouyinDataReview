@@ -139,7 +139,7 @@ async function request<T>(connection: ExploreConnection, videoId: string, read: 
       headers: { "Content-Type": "application/json", ...(init.headers as Record<string, string> | undefined) },
     });
     const value = await response.json().catch(() => null);
-    if (!response.ok) throw new LocalCollectorError(value?.error ?? `video_analysis_${response.status}`, value?.message ?? "视频解析失败，请稍后重试。");
+    if (!response.ok) throw new LocalCollectorError(value?.error ?? `video_analysis_${response.status}`, value?.message ?? "视频解析失败，请稍后重试。", response.status);
     return read(value);
   } catch (error) {
     signal?.throwIfAborted();

@@ -152,6 +152,7 @@ export function usePlatformCollect(platforms: SetupPlatforms) {
     },
     auto: { on: auto && loggedIn, disabled: !loggedIn, state: !loggedIn ? "未登录" : auto ? "已开启" : "已暂停", toggle: () => platforms.onChangePrefs(platform, { auto: !auto }) },
     failed: Boolean(state?.failed) && !busy,
+    feedback: state?.feedback,
     hint: state?.note || stored?.error || (!loggedIn ? `${account?.lastSyncedAt ? "登录失效或已退出，重新登录后" : "登录后"}才能采集${names}，记录只存在这台电脑上。`
       : `${account!.lastSyncedAt ? `${formatDate(account!.lastSyncedAt)} 采集过` : "还没采集过"}。${platform === "kuaishou" ? "快手网页版没有观看历史，只能采集喜欢和收藏。" : `采集到的${names}会进内容库和专题。`}`),
   };

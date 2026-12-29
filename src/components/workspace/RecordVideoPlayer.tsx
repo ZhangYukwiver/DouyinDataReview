@@ -1,4 +1,5 @@
 import React, { memo, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { FeedbackLink } from "./Feedback";
 import { Modal } from "react-native";
 import { ArrowUp, ArrowUpRight, Bookmark, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Download, Forward, Heart, Link, Maximize, MessageCircle, Music2, Pause, Play, Search, Smile, Sparkles, Volume1, Volume2, VolumeX, X } from "lucide-react-native";
 import { CHAT_EMOJI, splitChatEmoji } from "../../domain/chatEmoji";
@@ -561,6 +562,7 @@ function Playback({ active, record, source, onLoadVideo, volumeState, onToggleMu
       {(!readyToPlay || error) && record.coverUrl ? <img className="rv-loading-cover" src={record.coverUrl} alt="" referrerPolicy="no-referrer" /> : null}
       {!readyToPlay || error ? <div className="rv-message" role={error ? "alert" : "status"} aria-label={error ? undefined : "视频加载中"}>
         {error ? <><p>{error}</p><button className="rv-button" onClick={() => setAttempt((value) => value + 1)}>重试</button>
+          <FeedbackLink operation="playback" platform={platformRecord?.platform ?? "douyin"} stage="media" cause={error} />
           {record.url && onOpenRecord ? <button className="rv-text-button" onClick={() => void onOpenRecord(record.url!)}>打开原视频</button> : null}</>
           : <VideoLoader />}
       </div> : paused ? <button className="rv-play-overlay" aria-label="开始播放" onClick={toggle}><Play color="#fff" fill="#fff" size={48} /></button> : null}

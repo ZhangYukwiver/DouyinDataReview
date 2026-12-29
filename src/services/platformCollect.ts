@@ -5,6 +5,7 @@ import type { ExploreConnection } from "./explorer";
 import type { KuaishouRecordList } from "./kuaishou";
 import { workspacePacks } from "../platforms/workspacePacks";
 import { loadAutoSync } from "./appStyle";
+import type { FeedbackEntry } from "./feedback";
 
 // 抖音的采集（增量、完整、聊天、自动补读）由 App 自己管；这里是另外三个平台：能采哪几类、增量和完整怎么发起和停下、
 // 自动补读的开关、本机已有哪些记录。
@@ -27,6 +28,7 @@ export interface CollectState {
   stopping?: boolean;
   note: string | null;
   failed?: boolean;
+  feedback?: FeedbackEntry;
 }
 /** 一个账号一份采集状态：换号以后不会把上一个号的进度算到它头上。小黑盒同时只有一个号 */
 export const collectKey = (platform: CollectPlatform, accountId: string | null | undefined) =>
@@ -67,7 +69,7 @@ export function shouldAutoCollect({ platform, auto, loggedIn, busy, lastSyncedAt
 
 // ---------- 采集 ----------
 
-type Job = { id: string; type?: "login" | "sync"; state: string; message: string; full?: boolean; verified?: boolean } | null;
+type Job = { id: string; type?: "login" | "sync"; state: string; error?: string | null; message: string; full?: boolean; verified?: boolean } | null;
 const running = (job: Job) => job != null && ["starting", "login", "syncing"].includes(job.state);
 const finished = (job: Job) => job != null && ["done", "failed", "cancelled"].includes(job.state);
 export interface CollectControl { stopRequested: boolean; onStopFailed?: (message: string) => void }
@@ -104,7 +106,7 @@ export async function collectPlatform(connection: ExploreConnection, platform: C
   while (true) {
     if (!job || !expected || job.id !== expected) throw unknown();
     if (finished(job)) {
-      if (job.state === "failed") throw new Error(job.message || "采集失败，请重试。");
+      if (job.state === "failed") throw Object.assign(new Error(job.message || "采集失败，请重试。"), { code: job.error });
       return job.message || (job.state === "cancelled" ? "已停止采集。" : "采集完成。");
     }
     if (!running(job)) throw unknown();

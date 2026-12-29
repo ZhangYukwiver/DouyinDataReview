@@ -135,6 +135,8 @@ import type { ChatExportContent } from "./src/services/chatExportContent";
 import { saveChatFiles, withMediaFiles, type ChatExportProgress } from "./src/services/chatMediaExport";
 import { readRecordFolders, type RecordFolders } from "./src/services/recordFolders";
 import { CreatorWorkspace } from "./src/components/workspace/CreatorWorkspace";
+import { CollectorFailure, FeedbackHost, reportableAlert } from "./src/components/workspace/Feedback";
+import { rememberFailure, type Failure, type FeedbackEntry } from "./src/services/feedback";
 import { KnowledgeWorkspace } from "./src/components/workspace/KnowledgeWorkspace";
 import { workspacePacks, useWorkspacePack } from "./src/platforms/workspacePacks";
 import { PlatformFeedWorkspace } from "./src/components/workspace/PlatformFeedWorkspace";
@@ -232,7 +234,11 @@ function pageHidden() {
     || (Platform.OS === "web" && typeof document !== "undefined" && document.visibilityState === "hidden");
 }
 
-function showAlert(title: string, message: string) {
+function showAlert(title: string, message: string, failure?: Failure) {
+  if (failure && Platform.OS === "web" && typeof window !== "undefined") {
+    reportableAlert(title, message, { platform: "douyin", ...failure }, pageHidden());
+    return;
+  }
   // 隐藏时的 alert 会把整个页面卡住，等用户打开窗口才能点掉；错误照样留在页面上
   if (pageHidden()) return;
   if (Platform.OS === "web" && typeof window !== "undefined") {
@@ -382,10 +388,11 @@ function AppContent() {
   const [accountEpoch, setAccountEpoch] = useState(0);
   const sparkRenewing = useSyncExternalStore(sparkRenewJob.subscribe, sparkRenewJob.snapshot)?.running === true;
   const [collectorError, setCollectorError] = useState<string | null>(null);
+  const [connectionFailure, setConnectionFailure] = useState<FeedbackEntry>();
   const [downloadStates, setDownloadStates] = useState<Record<string, RecordDownloadState>>({});
   const [downloadJobs, setDownloadJobs] = useState<Record<string, VideoDownloadJob>>({});
   // 右下角下载浮层里的条目：标题和失败原因；进度取自上面两份状态
-  const [downloadNotes, setDownloadNotes] = useState<Record<string, { title: string; error?: string; cancelled?: boolean }>>({});
+  const [downloadNotes, setDownloadNotes] = useState<Record<string, { title: string; error?: string; cancelled?: boolean; feedback?: FeedbackEntry }>>({});
   const [downloadChoice, setDownloadChoice] = useState<{ record: PersonalVideoRecord; keepExplore: boolean } | null>(null);
   const [batchDownloadActive, setBatchDownloadActive] = useState(false);
   const [appStyle, setAppStyle] = useState<AppStyle>(() => (Platform.OS === "web" ? loadAppStyle() : "minimal"));
@@ -927,7 +934,7 @@ function AppContent() {
       }
       const message = collectorErrorMessage(error);
       setCollectorError(message);
-      showAlert("无法读取同步状态", message);
+      showAlert("无法读取同步状态", message, { operation: "sync", stage: "status", cause: error });
     } finally {
       if (statusPollAbortRef.current === controller) statusPollAbortRef.current = null;
     }
@@ -967,7 +974,7 @@ function AppContent() {
       autoSyncInFlightRef.current = false;
       const message = collectorErrorMessage(error);
       setCollectorError(message);
-      showAlert(incremental ? "无法增量读取记录" : "无法完整读取记录", message);
+      showAlert(incremental ? "无法增量读取记录" : "无法完整读取记录", message, { operation: "sync", stage: "request", mode: incremental ? "incremental" : "full", cause: error });
     }
   }
 
@@ -1056,7 +1063,7 @@ function AppContent() {
       setCollectorBusy(false);
       const message = collectorErrorMessage(error);
       setCollectorError(message);
-      showAlert("无法停止读取", message);
+      showAlert("无法停止读取", message, { operation: "sync", stage: "stop", cause: error });
     } finally {
       if (stopRequestRef.current === stopId) setStoppingSync(false);
     }
@@ -1122,7 +1129,7 @@ function AppContent() {
       chatAutomaticRequestRef.current.clear();
       const message = collectorErrorMessage(error);
       setCollectorError(message);
-      showAlert("无法开始接收消息", message);
+      showAlert("无法开始接收消息", message, { operation: "chat", stage: "request", cause: error });
     } finally {
       finishChatControl(requestId);
     }
@@ -1155,7 +1162,7 @@ function AppContent() {
       chatPollRequestRef.current = null;
       const message = collectorErrorMessage(error);
       setCollectorError(message);
-      showAlert("无法暂停实时接收", message);
+      showAlert("无法暂停实时接收", message, { operation: "chat", stage: "stop", cause: error });
       return false;
     } finally {
       finishChatControl(requestId);
@@ -1200,6 +1207,7 @@ function AppContent() {
     let healthChecked = false;
     setCollectorBusy(true);
     setCollectorError(null);
+    setConnectionFailure(undefined);
     try {
       if (options.automaticPairing) {
         const desktopConfig = await getDesktopCollectorConfig();
@@ -1238,7 +1246,10 @@ function AppContent() {
       }
 
       normalizedUrl ??= normalizeCollectorBaseUrl(requestedUrl);
-      if (!healthChecked) await checkCollectorHealth(normalizedUrl);
+      if (!healthChecked) {
+        await checkCollectorHealth(normalizedUrl);
+        healthChecked = true;
+      }
       pairedToken = await pairCollector(normalizedUrl, requestedPairingCode);
       if (pollRequest.current !== requestId) return;
       setCollectorUrl(normalizedUrl);
@@ -1263,6 +1274,9 @@ function AppContent() {
       setCollectorError(pairedToken
         ? `${message} 配对已完成，稍后可从此页面继续操作。`
         : message);
+      if (Platform.OS === "web") setConnectionFailure(rememberFailure({
+        operation: "connect", stage: pairedToken ? "status" : healthChecked ? "pairing" : "health", cause: error,
+      }));
       setActiveView("sources");
     } finally {
       connectingRef.current = false;
@@ -1474,7 +1488,7 @@ function AppContent() {
       if (pollRequest.current !== requestId) return;
       const message = collectorErrorMessage(error);
       setCollectorError(message);
-      showAlert(adding ? "无法添加账号" : "无法切换账号", message);
+      showAlert(adding ? "无法添加账号" : "无法切换账号", message, { operation: "account", cause: error });
       void recoverAfterAccountChange(baseUrl, token, requestId, previousId);
     } finally {
       setSwitchingAccount(false);
@@ -1576,11 +1590,11 @@ function AppContent() {
         } catch (error) {
           if (importRequest.current !== requestId) return;
           setSelectedArchive({ ...archive, inspection: { status: "failed" } });
-          showAlert("无法读取备用文件", describePersonalArchiveError(error));
+          showAlert("无法读取备用文件", describePersonalArchiveError(error), { operation: "import", stage: "archive", cause: error });
         }
       }
     } catch {
-      showAlert("无法选择文件", "请检查文件访问权限后重试。");
+      showAlert("无法选择文件", "请检查文件访问权限后重试。", { operation: "import", symptom: "access" });
     } finally {
       if (importRequest.current === requestId) setPickingArchive(false);
     }
@@ -1626,7 +1640,7 @@ function AppContent() {
             chatMessages: current.chatMessages.filter((message) => message.conversationId !== id),
             chatConversations: current.chatConversations.filter((conversation) => conversation.id !== id),
           });
-        }).catch((error) => showAlert("没能删除会话", collectorErrorMessage(error)));
+        }).catch((error) => showAlert("没能删除会话", collectorErrorMessage(error), { operation: "chat", cause: error }));
       },
       true,
     );
@@ -1657,7 +1671,7 @@ function AppContent() {
       if (pollRequest.current !== requestId) return false;
       const message = collectorErrorMessage(error);
       setCollectorError(message);
-      showAlert(failureTitle, message);
+      showAlert(failureTitle, message, { operation: "account", cause: error });
       // 另一个窗口已经把采集器换到别的账号了：这边也换过去，别再停在旧账号上
       if (error instanceof LocalCollectorError && error.code === "account_changed") {
         forgetPreviousAccount();
@@ -1752,7 +1766,7 @@ function AppContent() {
       setPreferences(null);
       setExportSnapshot(snapshot);
     } catch (error) {
-      showAlert("无法导出数据", collectorErrorMessage(error));
+      showAlert("无法导出数据", collectorErrorMessage(error), { operation: "export", stage: "prepare", cause: error });
     }
   }
 
@@ -1789,9 +1803,11 @@ function AppContent() {
       setExportSnapshot(null);
       if (failed) data.warnings.push(`${failed} 项媒体下载失败，详见压缩包内的下载失败.txt。`);
       if (parts) data.warnings.push(`请将 ${parts} 个 ZIP 解压到同一目录。`);
-      if (data.warnings.length) showAlert("导出完成", data.warnings.join("\n"));
+      if (data.warnings.length) showAlert("导出完成", data.warnings.join("\n"), failed ? { operation: "export", stage: "media", symptom: "partial" } : undefined);
       else setExportToast(`已导出 ${zip ? fileName.replace(/\.json$/u, ".zip") : fileName}`);
-    } catch (error) { if (!controller.signal.aborted) showAlert("无法导出数据", collectorErrorMessage(error)); }
+    } catch (error) {
+      if (!controller.signal.aborted) showAlert("无法导出数据", error instanceof LocalCollectorError ? error.message : "导出文件未完成，请检查保存位置和可用空间后重试。", { operation: "export", stage: "archive", cause: error });
+    }
     finally {
       if (exportControllerRef.current === controller) {
         exportControllerRef.current = null;
@@ -1805,7 +1821,7 @@ function AppContent() {
       if (!(await Linking.canOpenURL(url))) throw new Error("unsupported_url");
       await Linking.openURL(url);
     } catch {
-      showAlert("无法打开视频", "该记录中的链接当前不可用。");
+      showAlert("无法打开视频", "该记录中的链接当前不可用。", { operation: "playback", code: "invalid_url" });
     }
   }
 
@@ -1837,7 +1853,7 @@ function AppContent() {
     }
     const sourceUrl = record.url?.trim();
     if (!sourceUrl) {
-      showAlert("无法下载视频", "该记录没有可用的抖音链接。");
+      showAlert("无法下载视频", "该记录没有可用的抖音链接。", { operation: "download", code: "invalid_url" });
       return;
     }
     const token = collectorToken;
@@ -1916,7 +1932,8 @@ function AppContent() {
       });
       // 失败原因留在下载浮层里（不弹 alert 挡操作），点 × 才收起
       const reason = downloadErrorText(error instanceof LocalCollectorError ? error.code : null, error instanceof Error ? error.message : null);
-      setDownloadNotes((current) => ({ ...current, [record.id]: { ...note, error: reason } }));
+      const feedback = rememberFailure({ operation: "download", platform: "douyin", cause: error });
+      setDownloadNotes((current) => ({ ...current, [record.id]: { ...note, error: reason, feedback } }));
     } finally {
       downloadInFlightRef.current.delete(record.id);
     }
@@ -2278,7 +2295,7 @@ function AppContent() {
       const files = await prepareVideoDownload(collectorUrl, collectorToken, job);
       for (const file of files) triggerBrowserDownload(file.blob, file.fileName ?? fileName);
     } catch (error) {
-      showAlert("没保存下来", collectorErrorMessage(error));
+      showAlert("没保存下来", collectorErrorMessage(error), { operation: "download", stage: "save", cause: error });
     }
   }
   // 要登录抖音或重新导入凭据：桌面版在页面里扫码，网页版是连浏览器的浮窗
@@ -2319,7 +2336,7 @@ function AppContent() {
     if (collectInFlightRef.current.has(key)) return;
     const control: CollectControl = { stopRequested: false, onStopFailed: message => {
       setCollecting(current => current[key]?.busy ? { ...current, [key]: { ...current[key], stopping: false } } : current);
-      showAlert("没能停下采集", message);
+      showAlert("没能停下采集", message, { operation: "sync", platform, stage: "stop", cause: message });
     } };
     collectInFlightRef.current.set(key, control);
     collectTriedRef.current.set(key, Date.now());
@@ -2330,7 +2347,8 @@ function AppContent() {
       const note = await collectPlatform(workspaceConnection, platform, accountId, { lists: collectPrefs[platform].lists, full, jobId, control }, progress);
       setCollecting((current) => ({ ...current, [key]: { busy: false, full, note } }));
     } catch (error) {
-      setCollecting((current) => ({ ...current, [key]: { busy: false, full, failed: true, note: error instanceof Error ? error.message : "采集失败，请重试。" } }));
+      const feedback = rememberFailure({ operation: "sync", platform, mode: full ? "full" : "incremental", cause: error });
+      setCollecting((current) => ({ ...current, [key]: { busy: false, full, failed: true, feedback, note: error instanceof Error ? error.message : "采集失败，请重试。" } }));
     } finally {
       collectInFlightRef.current.delete(key);
       refreshDirectory();
@@ -2565,6 +2583,7 @@ function AppContent() {
   return (
     <SafeAreaView edges={["top", "bottom"]} style={styles.safeArea}>
       <StatusBar style="light" />
+      {Platform.OS === "web" && <CollectorFailure status={collectorStatus} connection={collectorError ? connectionFailure : undefined} />}
       {/* 采集器页首屏自己就摆着扫码，不用再挂 */}
       {loginExpired && !loginNoticeHidden && space === "douyin"
         ? <CredentialBanner onLogin={openLogin} onDismiss={() => setLoginNoticeHidden(true)} /> : null}
@@ -2758,7 +2777,7 @@ function AppContent() {
       {Platform.OS === "web" ? <DownloadTray
         items={Object.entries(downloadNotes).map(([id, note]) => ({
           id, title: privacy ? "内容标题已隐藏" : note.title, state: note.cancelled ? "cancelled" as const : downloadStates[id] ?? "queued",
-          bytes: downloadJobs[id]?.bytes, totalBytes: downloadJobs[id]?.totalBytes, error: note.error,
+          bytes: downloadJobs[id]?.bytes, totalBytes: downloadJobs[id]?.totalBytes, error: note.error, feedback: note.feedback,
         }))}
         onCancel={cancelDownload}
         onDismiss={(id) => setDownloadNotes(({ [id]: _closed, ...rest }) => rest)} /> : null}
@@ -2777,6 +2796,7 @@ export default function App() {
     <SafeAreaProvider>
       <PlaybackContext.Provider value={playback}>
         <AppContent />
+        <FeedbackHost />
       </PlaybackContext.Provider>
     </SafeAreaProvider>
   );

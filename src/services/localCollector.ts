@@ -193,6 +193,7 @@ export class LocalCollectorError extends Error {
   constructor(
     public readonly code: string,
     message: string,
+    public readonly httpStatus?: number,
   ) {
     super(message);
     this.name = "LocalCollectorError";
@@ -1043,7 +1044,7 @@ async function requestJson(
           : errorCode === "account_not_found"
             ? "找不到这个账号，可能已经删掉了。"
           : `采集服务请求失败（${response.status}）。`;
-      throw new LocalCollectorError(errorCode, message);
+      throw new LocalCollectorError(errorCode, message, response.status);
     }
     return payload;
   } catch (error) {

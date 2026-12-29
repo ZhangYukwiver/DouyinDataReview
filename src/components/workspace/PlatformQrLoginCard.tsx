@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { FeedbackLink } from "./Feedback";
 import {
   ActivityIndicator,
   Image,
@@ -424,6 +425,7 @@ export function PlatformQrLoginPanel({
         </Text>
       ) : null}
 
+      {error && <FeedbackLink operation="login" platform={platform} stage="qr" code={job?.error} cause={error} />}
       <View style={styles.linksRow}>
         {active && !job?.interactive ? (
           <>

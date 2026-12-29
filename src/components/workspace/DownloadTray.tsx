@@ -1,5 +1,7 @@
 import React from "react";
 import { createPortal } from "react-dom";
+import { FeedbackButton } from "./Feedback";
+import type { FeedbackEntry } from "../../services/feedback";
 import { describeDownloadProgress } from "../../services/downloadProgress";
 import { isDesktopApp } from "../../desktopRuntime";
 import { workspaceColors as color, workspaceFonts as font, workspaceRadii as radius } from "./workspaceTheme";
@@ -11,6 +13,7 @@ export interface DownloadTrayItem {
   bytes?: number | null;
   totalBytes?: number | null;
   error?: string;
+  feedback?: FeedbackEntry;
 }
 
 // 单条视频下载的进度浮层：挂在 body 右下角（AI 圆钮上方），不挡操作，盖得住播放器这类 Modal。
@@ -53,6 +56,7 @@ export function DownloadTray({ items, onDismiss, onCancel }: { items: DownloadTr
             : <div style={{ width: `${fraction * 100}%`, height: 4, background: item.state === "complete" ? color.green : color.cyan, transition: "width .25s linear" }} />}
         </div>}
         <div data-testid="download-tray-text" style={{ color: item.state === "failed" ? color.danger : color.textSecondary, fontSize: 12, lineHeight: "18px" }}>{text}</div>
+        {item.state === "failed" && item.feedback && <FeedbackButton entry={item.feedback} />}
       </div>;
     })}
   </div>, document.body);

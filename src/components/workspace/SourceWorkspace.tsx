@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { FeedbackButton, FeedbackLink } from "./Feedback";
 import {
   ActivityIndicator,
   Image,
@@ -427,6 +428,7 @@ function SketchSetupWorkspace({
                   ))}
                 </View>
                 <Text accessibilityLiveRegion="polite" numberOfLines={2} style={styles.hint}>{collect.hint}</Text>
+                {collect.feedback && <FeedbackButton entry={collect.feedback} />}
                 <HRule seed="auto-rule" color={C.pencil} style={[styles.rule, short && styles.ruleShort]} />
                 <AutoRow disabled={collect.auto.disabled} on={collect.auto.on} onToggle={collect.auto.toggle} state={collect.auto.state} />
               </> : <>
@@ -1135,6 +1137,7 @@ function AppUpdatePanel({
       <Text numberOfLines={tight ? 1 : 2} style={styles.meta}>{state.message}</Text>
       {fresh ? <Text numberOfLines={1} style={styles.updateTarget}>目标版本 v{state.version}{state.releaseName ? ` · ${state.releaseName}` : ""}</Text> : null}
       {state.error ? <Text numberOfLines={tight ? 1 : 2} style={styles.updateError}>{state.error}</Text> : null}
+      {state.phase === "error" && <FeedbackLink operation="update" cause={state.error} />}
       {percent !== null && (downloading || state.phase === "downloaded") ? <View accessibilityLabel={`更新下载进度 ${percent}%`} accessibilityRole="progressbar" accessibilityValue={{ min: 0, max: 100, now: percent }}><SketchProgress percent={percent} seed="update-progress" /></View> : null}
     </View>
   );

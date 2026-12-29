@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { FeedbackLink, openFeedbackHistory } from "./Feedback";
 import { ActivityIndicator, Image, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from "react-native";
 import Svg, { Circle } from "react-native-svg";
 import { Check, Copy, Download, FolderOpen, Puzzle, RefreshCw, Trash2, X, type LucideIcon } from "lucide-react-native";
@@ -265,6 +266,7 @@ function Platforms({ collector, collectorError, installBlocked, appStyle, onPlat
         </View>;
       })}
       {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
+      {error && <FeedbackLink operation="pack" cause={error} />}
     </>}
   </>;
 }
@@ -885,7 +887,11 @@ function About({ appStyle, appUpdate, collectorError = null, collectorStatus = n
         {feedbackUrl ? <Button appStyle={appStyle} label="填写问卷" onPress={() => void Linking.openURL(feedbackUrl).catch(() => undefined)} testID="settings-feedback-survey" /> : null}
       </View>
       <View style={styles.row}>
-        <RowCopy detail="反馈问题时点一下复制，和问题一起发过来。里面只有应用版本、系统、采集器状态和眼前的报错，不含 Cookie 和记录内容。" title="诊断信息" />
+        <RowCopy title="最近的问题" detail="查看本机保存的脱敏摘要、补交报告或复制反馈编号。"/>
+        <Button appStyle={appStyle} label="查看记录" onPress={openFeedbackHistory} testID="settings-feedback-history" />
+      </View>
+      <View style={styles.row}>
+        <RowCopy detail="复制当前版本、系统、采集器状态和错误码。不会自动发送。" title="诊断信息" />
         <Button appStyle={appStyle} icon={copied ? Check : Copy} label={copied ? "已复制" : "复制"} onPress={copyDiagnostics} testID="settings-diagnostics" />
       </View>
     </>
@@ -941,6 +947,7 @@ function About({ appStyle, appUpdate, collectorError = null, collectorStatus = n
           <Text accessibilityLiveRegion="polite" style={styles.detail}>{appUpdate.message}</Text>
           {fresh && !appUpdate.message.includes(target) ? <Text style={styles.updateTarget}>可以更新到 {target}{releaseLabel}</Text> : null}
           {appUpdate.error ? <Text accessibilityRole="alert" style={styles.error}>{appUpdate.error}</Text> : null}
+          {appUpdate.phase === "error" && <FeedbackLink operation="update" cause={appUpdate.error} />}
           {percent !== null && (appUpdate.phase === "downloading" || appUpdate.phase === "downloaded") ? (
             <View accessibilityLabel={`更新下载进度 ${percent}%`} accessibilityRole="progressbar" accessibilityValue={{ min: 0, max: 100, now: percent }} style={styles.progressRow}>
               <View style={styles.progressTrack}><View style={[styles.progressFill, { width: `${percent}%` }]} /></View>
