@@ -50,6 +50,24 @@ function streamMocks() {
 }
 
 describe("bilibili route adapter", () => {
+  it("采集触发冷却后，手动重试和在线历史也不再请求上游，其他账号仍可用", async () => {
+    const directory = await root();
+    const context = protocolContext(() => ({ status: 412, body: "" }));
+    const routes = createBilibiliRoutes({ dataDirectory: directory, enabled: true, openApi: async () => context });
+    try {
+      const started = await request(routes, "/sync", { lists: ["history"], full: false });
+      await routes.service.jobs.get(started.body.job.id).promise;
+      const status = await routes.handle({ method: "GET", pathname: "/v1/bilibili" });
+      expect(status.body.cooldown.message).toContain("HTTP 412");
+      for (const path of ["/sync", "/history/read"]) {
+        expect(await request(routes, path, {})).toMatchObject({ status: 429, body: { error: "bilibili_rate_limited" } });
+      }
+      expect(context.request.fetch).toHaveBeenCalledTimes(1);
+      expect((await routes.service.status()).job.id).toBe(started.body.job.id);
+      expect((await routes.service.status("aaaaaaaaaaaa")).cooldown).toBeNull();
+    } finally { await routes.service.close(); await rm(directory, { recursive: true, force: true }); }
+  });
+
   it("keeps the normal entry closed until explicitly enabled", async () => {
     const directory = await root();
     try {

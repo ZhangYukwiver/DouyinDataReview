@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { chromium } from "playwright-core";
 import { BrowserConnectionError } from "./browserConnection.mjs";
-import { BILIBILI_API as API_ORIGIN, BILIBILI_ORIGIN, BilibiliError, normalizeBvid, openBilibiliProtocol } from "./bilibiliProtocol.mjs";
+import { BILIBILI_API as API_ORIGIN, BILIBILI_ORIGIN, BilibiliError, bilibiliRateLimit, historyRequest, normalizeBvid, openBilibiliProtocol, parseResponse } from "./bilibiliProtocol.mjs";
 import { clearBilibiliSession, openBilibiliSession, saveBilibiliSession } from "./bilibiliSession.mjs";
 import { renameRetrying } from "./renameRetrying.mjs";
 
@@ -23,7 +23,8 @@ export const BILIBILI_LISTS = Object.freeze({
 export const BILIBILI_ACTIVE_STATES = Object.freeze(["starting", "login", "syncing"]);
 
 const FAVORITES_PAGE_SIZE = 40;
-const DEFAULT_REQUEST_DELAY_MS = 150;
+const DEFAULT_REQUEST_DELAY_MS = 1_200;
+const COOLDOWN_MINUTES = [30, 120, 360];
 const DEFAULT_RETRY_BASE_DELAY_MS = 800;
 const MAX_REQUEST_RETRIES = 2;
 const SESSION_ORIGINS = [BILIBILI_ORIGIN, API_ORIGIN, "https://api.live.bilibili.com", "https://api.vc.bilibili.com", "https://member.bilibili.com"];
@@ -81,7 +82,7 @@ export function normalizeItem(raw, { accountId, source = "manual", folderId = nu
   if (!raw || typeof raw !== "object") return null;
   const bvid = normalizeBvid(raw.bvid ?? raw.bv_id) ?? bvidFromUrl(raw.url ?? raw.arcurl ?? "");
   if (!bvid) return null;
-  const aid = text(raw.aid ?? raw.id, 30) || null;
+  const aid = text(raw.aid ?? raw.id ?? (raw.business === "archive" ? raw.oid : null), 30) || null;
   const owner = raw.owner ?? raw.upper ?? raw.author ?? {};
   const title = text(raw.title ?? raw.show_title, 300) || "无标题视频";
   const url = `https://www.bilibili.com/video/${bvid}`;
@@ -286,9 +287,10 @@ function endpointLabel(url) {
   try { return new URL(url).pathname; } catch { return ""; }
 }
 
-async function apiJson(context, url, signal, { retryBaseDelayMs = DEFAULT_RETRY_BASE_DELAY_MS, maxRetries = MAX_REQUEST_RETRIES } = {}) {
+async function apiJson(context, url, signal, { beforeRequest, retryBaseDelayMs = DEFAULT_RETRY_BASE_DELAY_MS, maxRetries = MAX_REQUEST_RETRIES } = {}) {
   const endpoint = endpointLabel(url);
   for (let attempt = 0; ; attempt += 1) {
+    await beforeRequest?.(signal);
     signal?.throwIfAborted();
     let response;
     let status = 0;
@@ -300,7 +302,7 @@ async function apiJson(context, url, signal, { retryBaseDelayMs = DEFAULT_RETRY_
       });
       status = response.status();
       const raw = await response.text();
-      try { body = JSON.parse(raw); } catch { body = null; }
+      try { body = parseResponse(raw); } catch { body = null; }
     } catch {
       signal?.throwIfAborted();
     } finally {
@@ -309,19 +311,18 @@ async function apiJson(context, url, signal, { retryBaseDelayMs = DEFAULT_RETRY_
     signal?.throwIfAborted();
     const code = body?.code == null ? undefined : Number(body.code);
 
-    const rateLimited = status === 412 || status === 429 || [-352, -412, -509].includes(code);
-    const transientUpstream = !rateLimited && (status >= 500 || status === 0 || (!body && status >= 200 && status < 300));
-    if ((rateLimited || transientUpstream) && attempt < maxRetries) {
+    const limit = bilibiliRateLimit(status, body);
+    if (limit) {
+      const stage = endpoint.endsWith("/nav") ? "检查登录状态" : endpoint.includes("/fav/") ? "读取收藏夹"
+        : endpoint.includes("/history/") ? "读取观看历史" : "读取视频详情";
+      throw new BilibiliError("bilibili_rate_limited", `${stage}时被 B 站拦截（${limit}）`, 429);
+    }
+    const transientUpstream = status >= 500 || status === 0 || (!body && status >= 200 && status < 300);
+    if (transientUpstream && attempt < maxRetries) {
       await abortableDelay(retryBaseDelayMs * (attempt + 1), signal);
       continue;
     }
 
-    if (rateLimited) {
-      const detail = status === 412 || code === -412
-        ? "B 站触发了请求拦截（HTTP 412），请稍后再试。"
-        : "B 站限制了当前请求，请稍后再试。";
-      throw new BilibiliError("bilibili_rate_limited", detail, 429);
-    }
     if (status === 401 || code === -101 || body?.data?.isLogin === false) {
       throw new BilibiliError("bilibili_login_required", "B 站账号还没有登录，请先登录后重试。", 409);
     }
@@ -391,13 +392,10 @@ function pageSignature(rows, selector = value => value) {
 
 // known：增量读取时这个收藏夹里已有的 bvid，碰到整页都见过就停；读到的随时放进 result，停下也拿得到已读的
 // 返回 missing：读到底后比收藏夹数量少几条（失效、隐藏的条目 B 站只计数、不给详情）；emptyEnd：最后是一张空页
-async function readFolderItems(context, account, folder, signal, { known = new Set(), result = [], onProgress = () => {}, ...timing } = {}) {
+async function readFolderItems(context, account, folder, signal, { known, result, onProgress, checkpoint, byId, timing }) {
   const seenPages = new Set();
-  const delayMs = timing.requestDelayMs ?? DEFAULT_REQUEST_DELAY_MS;
-  let missing = folder.mediaCount;
-  for (let pageNumber = 1; ; pageNumber += 1) {
-    signal?.throwIfAborted();
-    if (pageNumber > 1) await abortableDelay(delayMs, signal);
+  let pageNumber = 1;
+  while (true) {
     const url = `${API_ORIGIN}/x/v3/fav/resource/list?media_id=${encodeURIComponent(folder.id)}&pn=${pageNumber}&ps=${FAVORITES_PAGE_SIZE}&keyword=&order=mtime&type=0&tid=0&platform=web`;
     const response = await apiJson(context, url, signal, timing);
     const medias = response.data?.medias;
@@ -405,7 +403,10 @@ async function readFolderItems(context, account, folder, signal, { known = new S
     if (typeof more !== "boolean" || (medias !== null && !Array.isArray(medias)) || (!medias?.length && more)) {
       throw new BilibiliError("bilibili_pagination_incomplete", "B 站收藏夹分页返回不完整，本次没有覆盖本地快照。", 502);
     }
-    if (!medias?.length) return { missing, emptyEnd: true };
+    if (!medias?.length) {
+      if (pageNumber === 1) delete checkpoint[folder.id];
+      return { missing: pageNumber === 1 ? folder.mediaCount : checkpoint[folder.id].missing, emptyEnd: true };
+    }
     const signature = pageSignature(medias, raw => raw?.bvid ?? raw?.bv_id ?? raw?.id ?? raw?.aid);
     if (!signature || seenPages.has(signature)) throw new BilibiliError("bilibili_pagination_incomplete", "B 站收藏夹分页重复，本次没有覆盖本地快照。", 502);
     seenPages.add(signature);
@@ -413,37 +414,86 @@ async function readFolderItems(context, account, folder, signal, { known = new S
     if (!found.length && !medias.some(row => row?.id || row?.aid)) {
       throw new BilibiliError("bilibili_pagination_incomplete", "无法识别 B 站收藏夹内容，本次没有覆盖本地快照。", 502);
     }
+    // 收藏夹是页码分页。重新核对数量和首页，避免冷却期间增删收藏后按旧页码跳过记录。
+    if (pageNumber === 1) {
+      const saved = checkpoint[folder.id];
+      if (more && saved?.first === signature && saved.count === folder.mediaCount && saved.ids.every(id => byId.has(id))) {
+        result.push(...found);
+        for (const id of saved.ids.slice(found.length)) result.push({ ...byId.get(id), sources: ["favorite"], folderIds: [folder.id] });
+        seenPages.add(saved.last);
+        onProgress();
+        if (!saved.next) return { missing: saved.missing, emptyEnd: false };
+        pageNumber = saved.next;
+        continue;
+      }
+      checkpoint[folder.id] = { first: signature, count: folder.mediaCount, ids: [], missing: folder.mediaCount };
+    }
+    const progress = checkpoint[folder.id];
+    progress.ids.push(...found.map(item => item.bvid));
+    progress.missing = Math.max(0, progress.missing - medias.length);
+    progress.last = signature;
+    progress.next = more ? pageNumber + 1 : null;
     result.push(...found);
     onProgress();
-    missing = Math.max(0, missing - medias.length);
-    if (!more) return { missing, emptyEnd: false };
-    if (found.length && found.every(item => known.has(item.bvid))) return { missing: 0, emptyEnd: false };
+    if (!more) return { missing: progress.missing, emptyEnd: false };
+    if (found.length && found.every(item => known?.has(item.bvid))) {
+      delete checkpoint[folder.id]; // 增量提前结束的夹子不能当作全量断点
+      return { missing: 0, emptyEnd: false };
+    }
+    pageNumber += 1;
   }
 }
 
 // known：增量读取时已有的 bvid → 看的时间，碰到整页都没变就停
-async function readHistory(context, account, signal, { known = new Map(), result = [], onProgress = () => {}, ...timing } = {}) {
+async function readHistory(context, account, signal, { known, result, onProgress, checkpoint, byId, timing }) {
   const seenPages = new Set();
-  const delayMs = timing.requestDelayMs ?? DEFAULT_REQUEST_DELAY_MS;
-  // The endpoint uses pn for the web history page and remains readable without WBI signing.
-  for (let pageNumber = 1; ; pageNumber += 1) {
-    signal?.throwIfAborted();
-    if (pageNumber > 1) await abortableDelay(delayMs, signal);
-    const response = await apiJson(context, `${API_ORIGIN}/x/v2/history?pn=${pageNumber}`, signal, timing);
-    const rows = response.data;
+  const seenCursors = new Set();
+  let cursor = {};
+  while (true) {
+    const { route, params } = historyRequest({ kind: "archive", pageSize: 30, ...cursor });
+    const response = await apiJson(context, `${API_ORIGIN}${route}?${new URLSearchParams(params)}`, signal, timing);
+    const rows = response.data?.list;
     if (!Array.isArray(rows)) throw new BilibiliError("bilibili_pagination_incomplete", "B 站没有返回有效的观看历史，本次没有覆盖本地快照。", 502);
     if (!rows.length) return result;
-    const signature = pageSignature(rows, raw => raw?.history?.bvid ?? raw?.bvid ?? raw?.history?.aid ?? raw?.aid ?? raw?.history?.kid ?? raw?.kid);
+    const signature = pageSignature(rows, raw => raw?.history?.bvid ?? raw?.bvid ?? raw?.history?.oid ?? raw?.aid);
     if (!signature || seenPages.has(signature)) throw new BilibiliError("bilibili_pagination_incomplete", "B 站观看历史分页重复，本次没有覆盖本地快照。", 502);
     seenPages.add(signature);
     const found = rows.map(raw => normalizeItem(raw?.history && typeof raw.history === "object" ? { ...raw, ...raw.history } : raw,
       { accountId: account.accountId, source: "history" })).filter(Boolean);
-    if (!found.length && !rows.some(row => row?.business || row?.aid || row?.kid || row?.history?.business || row?.history?.aid || row?.history?.kid)) {
+    if (!found.length && !rows.some(row => row?.aid || row?.history?.oid || row?.history?.aid)) {
       throw new BilibiliError("bilibili_pagination_incomplete", "无法识别 B 站观看历史，本次没有覆盖本地快照。", 502);
+    }
+    const next = response.data.cursor;
+    if (!next || !/^\d{1,20}$/u.test(next.max) || !/^\d{1,20}$/u.test(next.view_at)) {
+      throw new BilibiliError("bilibili_pagination_incomplete", "B 站没有返回有效的历史游标，本次没有覆盖本地快照。", 502);
+    }
+    const max = Number(next.max) ? String(next.max) : undefined;
+    const viewAt = Number(next.view_at) ? String(next.view_at) : undefined;
+    const end = !max && !viewAt;
+    const key = `${max}:${viewAt}`;
+    if (seenCursors.has(key)) throw new BilibiliError("bilibili_pagination_incomplete", "B 站观看历史游标重复，本次没有覆盖本地快照。", 502);
+    seenCursors.add(key);
+    if (seenPages.size === 1) {
+      // 首页相同才接上旧游标。若有新观看，重新顺着新游标读取，不能跳过新旧记录之间的空档。
+      const saved = checkpoint.history;
+      if (!end && saved?.first === signature && saved.firstCursor === key && saved.ids.every(id => byId.has(id))) {
+        result.push(...found);
+        for (const id of saved.ids.slice(found.length)) result.push({ ...byId.get(id), sources: ["history"], folderIds: [], favoritedAt: null });
+        onProgress();
+        cursor = saved.cursor;
+        seenPages.add(saved.last);
+        seenCursors.add(`${cursor.max}:${cursor.viewAt}`);
+        continue;
+      }
+      checkpoint.history = { first: signature, firstCursor: key, ids: [] };
     }
     result.push(...found);
     onProgress();
-    if (rows.length < 20 || (found.length && found.every(item => known.has(item.bvid) && known.get(item.bvid) === item.watchedAt))) return result;
+    if (end || (found.length && found.every(item => known.has(item.bvid) && known.get(item.bvid) === item.watchedAt))) return result;
+    cursor = { max, viewAt };
+    checkpoint.history.last = signature;
+    checkpoint.history.ids.push(...found.map(item => item.bvid));
+    checkpoint.history.cursor = cursor;
   }
 }
 
@@ -466,11 +516,13 @@ function completeOf(snapshot) {
 function mergeSnapshot(snapshot, account, folders, folderItems, history, { replace = [], keepFolders = new Set(), complete = {}, fetchedAt = new Date().toISOString() } = {}) {
   const replaceFavorites = replace.includes("favorites");
   const replaceHistory = replace.includes("history");
+  // 游标接口的部分记录没有统计数和发布时间。仍在历史中的视频沿用已知字段。
+  const historyIds = replaceHistory ? new Set(history.map(item => item.bvid)) : null;
   const preserved = (snapshot?.items ?? []).map(item => {
     const folderIds = replaceFavorites ? (item?.folderIds ?? []).filter(id => keepFolders.has(id)) : item?.folderIds;
     const dropFavorite = replaceFavorites && !folderIds.length;
     const sources = Array.isArray(item?.sources) ? item.sources.filter(source =>
-      !(dropFavorite && source === "favorite") && !(replaceHistory && source === "history")) : [];
+      !(dropFavorite && source === "favorite") && !(replaceHistory && source === "history" && !historyIds.has(item.bvid))) : [];
     return {
       ...item,
       sources,
@@ -497,11 +549,24 @@ function mergeSnapshot(snapshot, account, folders, folderItems, history, { repla
   };
 }
 
+function activeCooldown(cooldown) {
+  if (!cooldown || cooldown.until <= Date.now()) return null;
+  const when = new Date(cooldown.until).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+  return { until: cooldown.until, message: `${cooldown.reason}。已保留本地记录，${when} 后可继续采集。` };
+}
+
 export function createBilibili({ dataDirectory, resolveAccountDirectory = (id) => defaultAccountDirectory(dataDirectory, id), openContext = launchContext,
   openApi = null, onAccountIdentity = null, onSnapshot = null,
   requestDelayMs = DEFAULT_REQUEST_DELAY_MS, retryBaseDelayMs = DEFAULT_RETRY_BASE_DELAY_MS, maxRetries = MAX_REQUEST_RETRIES } = {}) {
   if (!dataDirectory) throw new TypeError("dataDirectory is required");
-  const requestTiming = { requestDelayMs, retryBaseDelayMs, maxRetries };
+  const requestTiming = { retryBaseDelayMs, maxRetries };
+  // 所有采集轮次共用一个间隔，覆盖 nav、收藏夹目录、各页和网络重试。
+  let nextRequestAt = 0;
+  const syncTiming = { ...requestTiming, async beforeRequest(signal) {
+    if (!requestDelayMs) return;
+    while (nextRequestAt > Date.now()) await abortableDelay(nextRequestAt - Date.now(), signal);
+    nextRequestAt = Date.now() + requestDelayMs;
+  } };
   const jobs = new Map();
   const operations = new Map();
   const deviceIds = new Map();
@@ -555,7 +620,10 @@ export function createBilibili({ dataDirectory, resolveAccountDirectory = (id) =
     // 先记录任务状态，避免把写入前读到的旧快照和刚完成的任务一起返回。
     const jobAtRead = job ? { ...job } : null;
     const snapshot = await readSnapshot(accountId);
-    return { account: snapshot?.account ?? null, snapshot, job: jobAtRead };
+    const cooldown = activeCooldown(snapshot?.syncState?.cooldown);
+    // 页码、游标和断点里的视频 ID 仅供采集器内部使用。
+    if (snapshot) delete snapshot.syncState;
+    return { account: snapshot?.account ?? null, snapshot, job: jobAtRead, cooldown };
   }
 
   function start(accountId, type, task, initial = {}) {
@@ -699,20 +767,24 @@ export function createBilibili({ dataDirectory, resolveAccountDirectory = (id) =
     return start(accountId, "sync", (signal, job) => queued(accountId, async () => {
       signal.throwIfAborted();
       const directory = directoryFor(accountId);
+      const previous = await readSnapshot(accountId);
+      const cooldown = activeCooldown(previous?.syncState?.cooldown);
+      if (cooldown) throw new BilibiliError("bilibili_rate_limited", cooldown.message, 429);
+      const checkpoint = previous?.syncState?.checkpoint ?? {};
+      const items = previous?.items ?? [];
+      const byId = new Map(items.map(item => [item.bvid, item]));
       let context = null;
       let savePartial = null;
       try {
         job.state = "syncing";
         job.message = "正在检查 B 站登录状态…";
         context = await openSession(directory);
-        const account = { ...(await currentAccount(context, signal, requestTiming)), accountId: safeId(accountId || "default") };
-        if (expectedMid && account.mid !== String(expectedMid)) {
+        const account = { ...(await currentAccount(context, signal, syncTiming)), accountId: safeId(accountId || "default") };
+        if ([expectedMid, previous?.account?.mid].some(mid => mid && account.mid !== String(mid))) {
           throw new BilibiliError("bilibili_account_mismatch", "当前 B 站登录账号已变化，本次没有覆盖原资料。", 409);
         }
-        const previous = await readSnapshot(accountId);
         const before = completeOf(previous);
-        const items = previous?.items ?? [];
-        const folders = requested.includes("favorites") ? await readFolders(context, account, signal, requestTiming) : previous?.folders ?? [];
+        const folders = requested.includes("favorites") ? await readFolders(context, account, signal, syncTiming) : previous?.folders ?? [];
         const favorites = [];
         const history = [];
         const finished = {};
@@ -720,19 +792,21 @@ export function createBilibili({ dataDirectory, resolveAccountDirectory = (id) =
         let missing = 0;
         const report = () => { job.message = `正在读取${finished.favorites || !requested.includes("favorites") ? `观看历史，已读 ${history.length}` : `收藏夹，已读 ${favorites.length}`} 条`; };
         await mkdir(path.dirname(snapshotFile(directory)), { recursive: true, mode: 0o700 });
-        const save = async (replace, fetchedAt) => {
+        const save = async (replace, fetchedAt, pause = null) => {
           const snapshot = mergeSnapshot(previous, account, folders, favorites, history, {
             replace, keepFolders, fetchedAt, complete: Object.fromEntries(requested.map(key => [key, finished[key] === true])),
           });
+          if (!pause) for (const key of requested) delete checkpoint[key];
+          if (pause || Object.keys(checkpoint).length) snapshot.syncState = { cooldown: pause, checkpoint };
           await writeJson(snapshotFile(directory), snapshot);
           return snapshot;
         };
-        savePartial = async () => {
-          if (!history.length && !favorites.length) return;
-          // 还没读到的那类保持原样，读了一半的下次要从头翻到底
+        savePartial = async pause => {
+          if (!pause && !history.length && !favorites.length) return;
+          // 只合并已读记录，不提前删除旧记录，也不更新上次成功时间。
           for (const key of requested) if (before[key] && !(key === "history" ? history.length : favorites.length)) finished[key] = true;
-          const snapshot = await save([], previous?.fetchedAt ?? null);
-          job.summary = "已停止，读到的已存好。";
+          const snapshot = await save([], previous?.fetchedAt ?? null, pause);
+          if (!pause) job.summary = "已停止，读到的已存好。";
           await notify(onSnapshot, { accountId: safeId(accountId), account, snapshot, directory, reason: "sync" });
         };
         if (requested.includes("favorites")) {
@@ -743,10 +817,10 @@ export function createBilibili({ dataDirectory, resolveAccountDirectory = (id) =
               knownByFolder.get(id).add(item.bvid);
             }
           }
-          for (const [index, folder] of folders.entries()) {
-            if (index) await abortableDelay(requestDelayMs, signal);
+          checkpoint.favorites ??= {};
+          for (const folder of folders) {
             const read = await readFolderItems(context, account, folder, signal, {
-              result: favorites, onProgress: report, ...requestTiming, known: knownByFolder.get(folder.id),
+              result: favorites, onProgress: report, timing: syncTiming, known: knownByFolder.get(folder.id), checkpoint: checkpoint.favorites, byId,
             });
             missing += read.missing;
             // 空页收尾又对不上数量，分不清是真失效还是 B 站临时没给，旧记录先不删
@@ -755,9 +829,8 @@ export function createBilibili({ dataDirectory, resolveAccountDirectory = (id) =
           finished.favorites = true;
         }
         if (requested.includes("history")) {
-          if (requested.includes("favorites")) await abortableDelay(requestDelayMs, signal);
           await readHistory(context, account, signal, {
-            result: history, onProgress: report, ...requestTiming,
+            result: history, onProgress: report, timing: syncTiming, checkpoint, byId,
             known: new Map(full || !before.history ? [] : items.filter(item => item.sources?.includes("history")).map(item => [item.bvid, item.watchedAt])),
           });
           finished.history = true;
@@ -775,7 +848,18 @@ export function createBilibili({ dataDirectory, resolveAccountDirectory = (id) =
         await notify(onSnapshot, { accountId: safeId(accountId), account, snapshot, directory, reason: "sync" });
         return snapshot;
       } catch (error) {
-        if (signal.aborted) await savePartial?.().catch(() => undefined);
+        if (error?.code === "bilibili_rate_limited") {
+          const step = Math.min((previous?.syncState?.cooldown?.step ?? -1) + 1, COOLDOWN_MINUTES.length - 1);
+          const pause = { step, until: Date.now() + COOLDOWN_MINUTES[step] * 60_000, reason: error.message };
+          if (savePartial) await savePartial(pause);
+          else {
+            // 在核对登录状态或获取目录时已经被拦截，没有新记录。
+            await mkdir(directory, { recursive: true, mode: 0o700 });
+            const snapshot = previous ?? { schemaVersion: 1, platform: "bilibili", account: null, fetchedAt: null, items: [], folders: [] };
+            await writeJson(snapshotFile(directory), { ...snapshot, syncState: { cooldown: pause, checkpoint } });
+          }
+          error.message = activeCooldown(pause).message;
+        } else if (signal.aborted) await savePartial?.().catch(() => undefined);
         if (isAuthFailure(error)) await markLoggedOut(accountId, { directory, signal }).catch(() => undefined);
         throw error;
       } finally {
@@ -828,10 +912,13 @@ export function createBilibili({ dataDirectory, resolveAccountDirectory = (id) =
     });
   }
 
-  function runProtocol(accountId, operation, { signal, expectedMid, write }) {
+  function runProtocol(accountId, operation, { signal, expectedMid, write, history }) {
     return online(accountId, signal, async (context, requestSignal) => {
+      const snapshot = history || !expectedMid ? await readSnapshot(accountId) : null;
+      const cooldown = history && activeCooldown(snapshot?.syncState?.cooldown);
+      if (cooldown) throw new BilibiliError("bilibili_rate_limited", cooldown.message, 429);
       const session = await openBilibiliProtocol(context, { signal: requestSignal });
-      const linkedMid = expectedMid ?? (await readSnapshot(accountId))?.account?.mid;
+      const linkedMid = expectedMid ?? snapshot?.account?.mid;
       if (write && !linkedMid) throw new BilibiliError("bilibili_login_required", "请先在「账号与采集」里登录并绑定当前 B 站账号。", 409);
       verifyMid(session.mid, linkedMid);
       if (write && !deviceIds.has(accountId)) deviceIds.set(accountId, randomUUID());

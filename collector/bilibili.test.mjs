@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -112,6 +112,8 @@ describe("bilibili normalization", () => {
   });
 });
 
+const cursorPage = (list, max = 0) => ({ list, cursor: { max, view_at: max ? 1_760_000_000 - Number(max) : 0 } });
+
 function fakeContext({ fail = false, mid = 123, loggedIn = true, favoritePageOne = 40, favoritePageTwo = 6, historyRows = 20 } = {}) {
   const ok = body => ({ status: 200, body });
   const page = {
@@ -126,10 +128,9 @@ function fakeContext({ fail = false, mid = 123, loggedIn = true, favoritePageOne
           ? { has_more: favoritePageTwo > 0, medias: Array.from({ length: favoritePageOne }, (_, index) => ({ bvid: `BV1${String(index).padStart(9, "0")}`, title: `教程 ${index}` })) }
           : { has_more: false, medias: Array.from({ length: favoritePageTwo }, (_, index) => ({ bvid: `BV1${String(index + favoritePageOne).padStart(9, "0")}`, title: `教程 ${index + favoritePageOne}` })) } });
       }
-      if (target.includes("/x/v2/history")) {
-        const pageNumber = new URL(target).searchParams.get("pn");
-        return ok({ code: 0, data: pageNumber === "1" ? Array.from({ length: historyRows }, (_, index) => ({ history: { bvid: `BV2${String(index).padStart(9, "0")}` }, title: `历史 ${index}`,
-          cover: "https://i0.hdslb.com/cover.jpg", author_name: "记录作者", duration: 167, stat: { view: 200 }, view_at: 1_700_000_000 })) : [] });
+      if (target.includes("/x/web-interface/history/cursor")) {
+        return ok({ code: 0, data: cursorPage(Array.from({ length: historyRows }, (_, index) => ({ history: { bvid: `BV2${String(index).padStart(9, "0")}` }, title: `历史 ${index}`,
+          cover: "https://i0.hdslb.com/cover.jpg", author_name: "记录作者", duration: 167, stat: { view: 200 }, view_at: 1_700_000_000 }))) });
       }
       throw new Error(`unexpected ${target}`);
     },
@@ -147,6 +148,25 @@ const apiOf = context => ({
   close: async () => {},
 });
 
+async function withSyncClock(upstream, run) {
+  const directory = await mkdtemp(path.join(tmpdir(), "bilibili-cooldown-"));
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const advance = minutes => vi.setSystemTime(Date.now() + minutes * 60_000);
+  const create = () => createBilibili({
+    dataDirectory: directory, requestDelayMs: 0, retryBaseDelayMs: 0,
+    openApi: async () => apiOf({ pages: () => [{ evaluate: (_, target) => upstream(new URL(target)) }] }),
+  });
+  let service = create();
+  const sync = async (lists = ["history"], full = false) => {
+    const job = service.startSync("default", { lists, full });
+    await service.jobs.get(job.id).promise;
+    return service.status();
+  };
+  const restart = async () => { await service.close(); service = create(); return service.status(); };
+  try { await run({ advance, restart, sync }); }
+  finally { vi.useRealTimers(); await service.close(); await rm(directory, { recursive: true, force: true }); }
+}
+
 async function waitForJob(service, accountId, id) {
   for (let index = 0; index < 100; index += 1) {
     const status = await service.status(accountId);
@@ -157,6 +177,122 @@ async function waitForJob(service, accountId, id) {
 }
 
 describe("bilibili sync safety", () => {
+  const ok = data => ({ status: 200, body: { code: 0, data } });
+  const account = ok({ isLogin: true, mid: 123, uname: "测试账号" });
+  const blocked = { status: 412, body: null };
+  const video = n => ({ bvid: `BV1${String(n).padStart(9, "0")}`, view_at: 1_760_000_000 - n });
+
+  it("拦截后立即停止，重启不重试也不延长冷却；连续拦截递增，成功后重置", async () => {
+    let failure = blocked;
+    let calls = 0;
+    await withSyncClock(url => {
+      calls++;
+      return failure ?? (url.pathname.endsWith("/nav") ? account : ok(cursorPage([])));
+    }, async ({ sync, advance, restart }) => {
+      for (const [minutes, response, reason] of [
+        [30, blocked, "HTTP 412"], [120, { status: 200, body: { code: -412 } }, "业务码 -412"],
+        [360, { status: 429, body: null }, "HTTP 429"], [360, ok({ v_voucher: "private" }), "需要安全验证"],
+      ]) {
+        failure = response;
+        const before = calls;
+        const stopped = await sync();
+        expect(stopped.job).toMatchObject({ state: "failed", error: "bilibili_rate_limited" });
+        expect(stopped.job.message).toContain(reason);
+        expect(stopped.job.message).toContain("登录状态");
+        expect(stopped.cooldown.until).toBe(Date.now() + minutes * 60_000);
+        advance(minutes - 1);
+        expect((await restart()).cooldown).toEqual(stopped.cooldown);
+        expect((await sync(["favorites"], true)).cooldown).toEqual(stopped.cooldown);
+        expect(calls).toBe(before + 1);
+        advance(1);
+      }
+      failure = null;
+      expect(await sync()).toMatchObject({ cooldown: null, job: { state: "done" } });
+      failure = blocked;
+      expect((await sync()).cooldown.until).toBe(Date.now() + 30 * 60_000);
+    });
+  });
+
+  it("历史断点只合并已读页，重启核对首页后续读，完整成功后才删除旧记录", async () => {
+    let mode = "initial";
+    const requests = [];
+    await withSyncClock(({ pathname, searchParams }) => {
+      if (pathname.endsWith("/nav")) return account;
+      if (mode === "initial") return ok(cursorPage([video(9)]));
+      const max = Number(searchParams.get("max"));
+      requests.push([max, searchParams.get("view_at"), searchParams.get("ps"), searchParams.get("type")]);
+      if (!max) return ok(cursorPage([{ history: { business: "archive", oid: 42, bvid: video(1).bvid }, view_at: video(1).view_at }], 12));
+      if (max === 12) return ok(cursorPage([video(2)], 18));
+      return mode === "blocked" ? blocked : ok(cursorPage([video(3)]));
+    }, async ({ sync, advance, restart }) => {
+      const first = await sync();
+      advance(1);
+      mode = "blocked";
+      const stopped = await sync(["history"], true);
+      expect(stopped.job.message).toContain("观看历史");
+      expect(stopped.snapshot).toMatchObject({ fetchedAt: first.snapshot.fetchedAt, complete: { history: false }, account: { isLogin: true } });
+      expect(stopped.snapshot.items.map(item => item.bvid)).toEqual([9, 1, 2].map(n => video(n).bvid));
+      expect(stopped.snapshot.items[1].aid).toBe("42");
+      expect(stopped.snapshot).not.toHaveProperty("syncState");
+      expect(requests.map(row => row[0])).toEqual([0, 12, 18]);
+      await restart();
+      advance(30);
+      mode = "resume";
+      requests.length = 0;
+      const done = await sync(["history"], true);
+      expect(requests).toEqual([[0, null, "30", "archive"], [18, "1759999982", "30", "archive"]]);
+      expect(done.snapshot.items.map(item => item.bvid)).toEqual([1, 2, 3].map(n => video(n).bvid));
+      expect(done).toMatchObject({ cooldown: null, job: { state: "done" }, snapshot: { complete: { history: true } } });
+    });
+  });
+
+  it("冷却期间首页有新增时沿新游标继续，重复游标不能覆盖本地快照", async () => {
+    let mode = "blocked";
+    await withSyncClock(({ pathname, searchParams }) => {
+      if (pathname.endsWith("/nav")) return account;
+      const max = Number(searchParams.get("max"));
+      if (!max) return ok(mode === "blocked" ? cursorPage([video(2)], 12) : cursorPage([video(1)], 10));
+      if (max === 10) return ok(cursorPage([video(2)], mode === "loop" ? 10 : 12));
+      return mode === "blocked" ? blocked : ok(cursorPage([video(3)]));
+    }, async ({ sync, advance }) => {
+      const stopped = await sync();
+      advance(30);
+      mode = "loop";
+      const refused = await sync();
+      expect(refused.job.error).toBe("bilibili_pagination_incomplete");
+      expect(refused.snapshot).toEqual(stopped.snapshot);
+      mode = "resume";
+      const done = await sync();
+      expect(done.snapshot.items.map(item => item.bvid).sort()).toEqual([1, 2, 3].map(n => video(n).bvid));
+    });
+  });
+
+  it("收藏夹冷却后按已读页续采，保留同一视频的多个收藏夹归属", async () => {
+    const pages = [];
+    let fail = true;
+    await withSyncClock(({ pathname, searchParams }) => {
+      if (pathname.endsWith("/nav")) return account;
+      if (pathname.endsWith("/list-all")) return ok({ list: [{ id: 1, media_count: 1 }, { id: 2, media_count: 3 }] });
+      if (searchParams.get("media_id") === "1") return ok({ medias: [video(1)], has_more: false });
+      const page = Number(searchParams.get("pn"));
+      pages.push(page);
+      return fail && page === 3 ? blocked : ok({ medias: [video(page)], has_more: page < 3 });
+    }, async ({ sync, advance, restart }) => {
+      const stopped = await sync(["favorites"], true);
+      expect(stopped.job.message).toContain("收藏夹");
+      expect(stopped.snapshot.complete.favorites).toBe(false);
+      expect(pages).toEqual([1, 2, 3]);
+      await restart();
+      advance(30);
+      fail = false;
+      pages.length = 0;
+      const done = await sync(["favorites"], true);
+      expect(pages).toEqual([1, 3]);
+      expect(done.snapshot.items).toHaveLength(3);
+      expect(done.snapshot.items[0].folderIds).toEqual(["1", "2"]);
+    });
+  });
+
   it("全量读取拒绝缺少列表、分页或资源的成功响应，允许确认过的空列表", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "bilibili-invalid-"));
     let context = fakeContext({ favoritePageOne: 1, favoritePageTwo: 0, historyRows: 1 });
@@ -169,11 +305,12 @@ describe("bilibili sync safety", () => {
         "/x/web-interface/nav": { isLogin: true, mid: 123, uname: "测试" },
         "/x/v3/fav/folder/created/list-all": { list: [{ id: 10, media_count: 0 }] },
         "/x/v3/fav/resource/list": { medias: null, has_more: false },
-        "/x/v2/history": [],
+        "/x/web-interface/history/cursor": cursorPage([]),
       };
       context = { pages: () => [{ evaluate: async (_, url) => ({ status: 200, body: { code: 0, data: responses[new URL(url).pathname] } }) }] };
       for (const [endpoint, malformed] of [
-        ["/x/v2/history", {}], ["/x/v2/history", [{}]], ["/x/v3/fav/folder/created/list-all", {}],
+        ["/x/web-interface/history/cursor", {}], ["/x/web-interface/history/cursor", cursorPage([{}])],
+        ["/x/web-interface/history/cursor", { list: [{ bvid: "BV1000000001" }] }], ["/x/v3/fav/folder/created/list-all", {}],
         ["/x/v3/fav/resource/list", { has_more: false }], ["/x/v3/fav/resource/list", { medias: [] }],
         ["/x/v3/fav/resource/list", { medias: [{}], has_more: false }],
       ]) {
@@ -197,7 +334,7 @@ describe("bilibili sync safety", () => {
       const { pathname, searchParams } = new URL(target);
       const data = pathname.endsWith("/nav") ? { isLogin: true, mid: 123, uname: "测试账号" }
         : pathname.endsWith("/list-all") ? { list: folders }
-        : pathname.endsWith("/history") ? [] : pages[searchParams.get("media_id")][Number(searchParams.get("pn")) - 1];
+        : pathname.endsWith("/cursor") ? cursorPage([]) : pages[searchParams.get("media_id")][Number(searchParams.get("pn")) - 1];
       return { status: 200, body: { code: 0, data } };
     } }] };
     const service = createBilibili({ dataDirectory: directory, requestDelayMs: 0, openApi: async () => apiOf(context) });
@@ -258,9 +395,11 @@ describe("bilibili sync safety", () => {
         const size = Number(searchParams.get("ps"));
         return ok({ medias: favorites.slice((page - 1) * size, page * size), has_more: page * size < favorites.length });
       }
-      if (pathname.endsWith("/history")) {
-        historyPage = page;
-        return ok(history.slice((page - 1) * 20, page * 20));
+      if (pathname.endsWith("/cursor")) {
+        const start = Number(searchParams.get("max"));
+        const size = Number(searchParams.get("ps"));
+        historyPage = start / size + 1;
+        return ok(cursorPage(history.slice(start, start + size), start + size < history.length ? start + size : 0));
       }
       throw new Error(`unexpected ${target}`);
     } }] };
@@ -274,7 +413,7 @@ describe("bilibili sync safety", () => {
     };
     try {
       const snapshot = await sync(true);
-      expect([favoritePage, historyPage]).toEqual([251, 501]);
+      expect([favoritePage, historyPage]).toEqual([251, 334]);
       expect(snapshot.folders).toHaveLength(101);
       expect(snapshot.complete).toEqual({ favorites: true, history: true });
       expect(snapshot.items).toHaveLength(20_101);
@@ -299,7 +438,7 @@ describe("bilibili sync safety", () => {
     ];
     const responses = {
       "/x/web-interface/nav": { isLogin: true, mid: 123, uname: "测试账号" },
-      "/x/v2/history": history,
+      "/x/web-interface/history/cursor": cursorPage(history),
       "/x/v3/fav/folder/created/list-all": { list: [{ id: 10, title: "默认夹", media_count: 2 }] },
       "/x/v3/fav/resource/list": { has_more: false, medias: history.slice(0, 2).map(({ bvid }) => ({ bvid })) },
     };
@@ -351,7 +490,7 @@ describe("bilibili sync safety", () => {
         "/x/web-interface/nav": { isLogin: true, mid: 123, uname: "测试账号" },
         "/x/v3/fav/folder/created/list-all": { list: [{ id: 10, attr: 5, title: "默认夹", media_count: favorites.length }] },
         "/x/v3/fav/resource/list": { has_more: false, medias: favorites },
-        "/x/v2/history": history,
+        "/x/web-interface/history/cursor": cursorPage(history),
       };
       const data = responses[new URL(target).pathname];
       if (!data) throw new Error(`unexpected ${target}`);
@@ -448,7 +587,7 @@ describe("bilibili sync safety", () => {
     const context = { pages: () => [{ goto: async () => {}, evaluate: async () => {
       evaluations += 1;
       if (evaluations === 1) { startedResolve(); return await new Promise(resolve => { release = resolve; }); }
-      return { status: 200, body: { code: 0, data: [] } };
+      return { status: 200, body: { code: 0, data: cursorPage([]) } };
     } }], close: async () => {} };
     try {
       const service = createBilibili({ dataDirectory: directory, openApi: async () => apiOf(context), requestDelayMs: 0, retryBaseDelayMs: 0 });
@@ -470,7 +609,7 @@ describe("bilibili sync safety", () => {
         startedResolve();
         return await new Promise(resolve => { release = resolve; });
       }
-      return { status: 200, body: { code: 0, data: [] } };
+      return { status: 200, body: { code: 0, data: cursorPage([]) } };
     } }], close: async () => {} };
     try {
       const service = createBilibili({ dataDirectory: directory, openApi: async () => apiOf(context), requestDelayMs: 0, retryBaseDelayMs: 0 });
@@ -527,10 +666,10 @@ describe("bilibili sync safety", () => {
     let requested = [];
     const context = { pages: () => [{ goto: async () => {}, evaluate: async (_callback, target) => {
       if (target.includes("/x/web-interface/nav")) return { status: 200, body: { code: 0, data: { isLogin: true, mid: 123, uname: "测试账号" } } };
-      const page = Number(new URL(target).searchParams.get("pn"));
+      const page = Number(new URL(target).searchParams.get("max") || 1);
       requested.push(page);
       await onHistoryPage(page);
-      return { status: 200, body: { code: 0, data: rows.slice((page - 1) * 20, page * 20) } };
+      return { status: 200, body: { code: 0, data: cursorPage(rows.slice((page - 1) * 30, page * 30), page * 30 < rows.length ? page + 1 : 0) } };
     } }], close: async () => {} };
     const ids = (snapshot) => snapshot.items.filter(item => item.sources.includes("history")).map(item => item.bvid);
     try {
@@ -560,7 +699,7 @@ describe("bilibili sync safety", () => {
       expect(stopped.snapshot.complete.history).toBe(false);
       onHistoryPage = async () => {};
       const healed = await sync(false);
-      expect(requested).toEqual([1, 2, 3, 4, 5]);
+      expect(requested).toEqual([1, 2, 3]);
       expect(healed.snapshot.complete.history).toBe(true);
     } finally { await rm(directory, { recursive: true, force: true }); }
   });
@@ -633,7 +772,7 @@ describe("bilibili sync safety", () => {
     } finally { await rm(directory, { recursive: true, force: true }); }
   });
 
-  it("reads multiple folders sequentially and retries transient HTTP 412 responses", async () => {
+  it("reads multiple folders sequentially and retries transient HTTP 503 responses", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "bilibili-throttle-"));
     let inFlight = 0;
     let maxInFlight = 0;
@@ -657,7 +796,7 @@ describe("bilibili sync safety", () => {
             }
             if (target.includes("media_id=20")) {
               folderTwoAttempts += 1;
-              if (folderTwoAttempts === 1) return { status: 412, body: null };
+              if (folderTwoAttempts === 1) return { status: 503, body: null };
               return { status: 200, body: { code: 0, data: { has_more: false, medias: [{ bvid: "BV1000000002", title: "收藏B" }] } } };
             }
             throw new Error(`unexpected ${target}`);
@@ -715,11 +854,11 @@ describe("bilibili sync safety", () => {
       expect(limitedDone.job.message).toContain("HTTP 412");
 
       mode = "upstream";
-      const broken = service.startSync("default", { lists: ["history"], expectedMid: "123" });
-      const brokenDone = await waitForJob(service, "default", broken.id);
+      const broken = service.startSync("other", { lists: ["history"], expectedMid: "123" });
+      const brokenDone = await waitForJob(service, "other", broken.id);
       expect(brokenDone.job.state).toBe("failed");
       expect(brokenDone.job.error).toBe("bilibili_upstream_failed");
-      expect(brokenDone.job.message).toContain("/x/v2/history");
+      expect(brokenDone.job.message).toContain("/x/web-interface/history/cursor");
       expect(brokenDone.job.message).toContain("HTTP 503");
     } finally { await rm(directory, { recursive: true, force: true }); }
   });

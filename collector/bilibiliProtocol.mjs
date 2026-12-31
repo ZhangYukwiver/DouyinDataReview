@@ -163,7 +163,7 @@ function sign(params, nav) {
   return `${encoded}&w_rid=${digest}`;
 }
 
-function parseResponse(raw) {
+export function parseResponse(raw) {
   return JSON.parse(raw, (_key, value, context) => {
     // 私信 ID 等部分整数超过了 JavaScript 的精度。保留原始十进制字符串。
     if (typeof value === "number" && Number.isInteger(value) && !Number.isSafeInteger(value) && /^-?\d+$/u.test(context?.source ?? "")) {
@@ -173,9 +173,26 @@ function parseResponse(raw) {
   });
 }
 
+export function bilibiliRateLimit(status, body) {
+  if (status === 412 || status === 429) return `HTTP ${status}`;
+  const code = Number(body?.code);
+  if ([-352, -412, -509].includes(code)) return `业务码 ${code}`;
+  if (body?.data?.v_voucher) return "需要安全验证";
+  return null;
+}
+
+// 在线历史和后台采集共享同一个游标接口。调用方负责复用已经核验过的会话。
+export function historyRequest(input) {
+  const kind = choice(input.kind ?? "all", "历史类型", ["all", "archive", "live", "article"]);
+  const max = optionalId(input.max, "历史游标 max");
+  const view_at = optionalId(input.viewAt, "历史游标 viewAt");
+  const ps = count(input.pageSize, "每页数量", 20, 30);
+  return { route: "/x/web-interface/history/cursor", params: { ...(kind !== "all" && { type: kind }), ...(max && { max }), ...(view_at && { view_at }), ps } };
+}
+
 function responseData(status, body) {
   const code = body?.code == null ? undefined : Number(body.code);
-  if (status === 429 || status === 412 || [-352, -412, -509].includes(code)) {
+  if (bilibiliRateLimit(status, body)) {
     throw new BilibiliError("bilibili_rate_limited", "B 站限制了当前请求，请稍后再试。", 429);
   }
   if (status === 401 || code === -101) throw new BilibiliError("bilibili_login_required", "请先登录当前 B 站账号。", 409);
@@ -443,11 +460,8 @@ const operations = {
     return ({ get }) => get("/xlive/web-ucenter/user/following", { page, page_size, ignoreRecord: 1, hit_ab: true }, { host: LIVE });
   },
   "/history/read": input => {
-    const kind = choice(input.kind ?? "all", "历史类型", ["all", "archive", "live", "article"]);
-    const max = optionalId(input.max, "历史游标 max");
-    const view_at = optionalId(input.viewAt, "历史游标 viewAt");
-    const ps = count(input.pageSize, "每页数量", 20, 30);
-    return ({ get }) => get("/x/web-interface/history/cursor", { type: kind === "all" ? undefined : kind, max, view_at, ps });
+    const { route, params } = historyRequest(input);
+    return ({ get }) => get(route, params);
   },
   "/likes/recent": () => ({ get, mid }) => get("/x/space/like/video", { vmid: mid }),
   "/creator/data": creatorData,
