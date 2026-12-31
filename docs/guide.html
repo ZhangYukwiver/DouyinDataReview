@@ -53,7 +53,7 @@
       },
       "description": "按步骤导出抖音观看历史与聊天记录、导入官方档案、生成多平台总览看板与年度报告、关键词屏蔽推荐流、使用视频解析与知识库、扩展B站/快手/小黑盒及接入WorkBuddy。",
       "inLanguage": "zh-CN",
-      "dateModified": "2026-12-09",
+      "dateModified": "2026-12-31",
       "isPartOf": {
         "@id": "https://zhangyukwiver.github.io/DouyinDataReview/#website"
       },
@@ -122,7 +122,7 @@ html{scroll-padding-top:24px}
 <nav class="crumb" aria-label="面包屑"><a href="./">DouyinDataReview 下载</a><span aria-hidden="true">/</span><span aria-current="page">使用指南</span></nav>
 <h1>DouyinDataReview 使用指南：数据导出、多平台年度报告、知识库与推荐流控制</h1>
 <p>DouyinDataReview 是以抖音为主、支持多平台扩展与知识库的免费、MIT 许可非官方开源桌面工作台，支持 Windows x64、macOS Apple Silicon 与 Linux x64。它可以保存并导出本人中国版抖音账号的观看历史、喜欢、收藏与好友聊天记录，生成抖音单平台年度报告及聚合抖音、B 站、快手的「多平台总览看板」与「多平台年度报告（画布）」，按关键词控制推荐流，把视频解析为逐字稿和学习笔记并沉淀到知识库，还可按需扩展 B 站、快手与小黑盒（不支持国际版 TikTok）。</p>
-<p class="sub">由项目维护者 ZhangYukwiver 维护。内容核对：<time datetime="2026-12-09">2026 年 12 月 9 日</time>。安装包与实际发布版本以 <a href="https://github.com/ZhangYukwiver/DouyinDataReview/releases/latest">GitHub Releases</a> 为准。专题详解见<a href="video-notes.html">视频解析与本机知识库</a>、<a href="export-backup.html">数据导出与聊天记录备份</a>。</p>
+<p class="sub">由项目维护者 ZhangYukwiver 维护。内容核对：<time datetime="2026-12-31">2026 年 12 月 31 日</time>。安装包与实际发布版本以 <a href="https://github.com/ZhangYukwiver/DouyinDataReview/releases/latest">GitHub Releases</a> 为准。专题详解见<a href="video-notes.html">视频解析与本机知识库</a>、<a href="export-backup.html">数据导出与聊天记录备份</a>。</p>
 </header>
 <nav aria-label="使用指南目录"><a href="#export">导出个人记录</a><a href="#official-archive">导入官方档案</a><a href="#annual-report">生成年度报告</a><a href="#feed-control">控制推荐流</a><a href="#video-knowledge">视频解析与知识库</a><a href="#multi-platform">多平台扩展</a><a href="#ai-workbuddy">AI 助手与 WorkBuddy</a><a href="#coverage">数据范围</a><a href="#privacy">数据去向</a><a href="#sources">源码依据</a></nav>
 
@@ -137,8 +137,13 @@ html{scroll-padding-top:24px}
   <li>在「设置 → 数据」点「导出数据」，勾选需要的部分后保存 JSON。聊天默认不勾选；没有勾选的类型不会写入导出文件。转不了的语音保留原消息并注明原因。</li>
   <li>换电脑时，在新电脑的「账号与采集」页选择这份备份，再点「并入本机记录」。登录凭据不在备份内；需要继续在线采集时，重新登录并导入。</li>
 </ol>
-<p class="note">常规记录备份包含已保存的好友消息及会话信息（含群聊统计），不包含群聊正文；若需导出群聊，可在群聊页点「导出记录」按时间范围和成员从抖音现读导出 TXT、JSON 或 HTML。接口不再返回的历史数据无法由本工具恢复。</p>
+<p class="note">勾选「读取聊天」后，工作台会在本机保存好友消息，并按账号单独保存群聊正文。「设置 → 数据」的常规 JSON 备份含好友消息和群聊统计，不含群聊正文。在好友或群聊页点「更多 → 导出记录」，可导出 HTML、TXT 或 JSON。群聊可按近 7 天、30 天、90 天或全部及发言人筛选，只导出已保存的部分。两款聊天报告仅供好友单聊使用。</p>
 <p>桌面版自带采集器、扫码入口与本机客户端登录态读取。从源码运行 Web 工作台时，需启动本地采集器，并通过扫码、本机抖音电脑客户端或浏览器远程调试导入凭据；浏览器导入完成后可关闭浏览器。详见 <a href="export-backup.html">数据导出与聊天记录备份专题页</a>（含抖音官方个人信息下载对比、单聊 HTML 导出预览与信息演绎台）及 <a href="https://github.com/ZhangYukwiver/DouyinDataReview#快速开始">README 快速开始</a>。</p>
+<h3>如何生成好友单聊报告？</h3>
+<p><strong>抖音</strong>　打开「消息」，选中有本地记录的好友，在右上角「更多」选择「导出《限定闪卡》」或「导出《23:00》」。开启「内嵌图片」会在生成时联网读取可用图片，关闭后用占位提示。下载好的 HTML 可离线打开。</p>
+<p><strong>微信和 QQ</strong>　在首屏或「账号与采集」点「导入微信 / QQ 单聊」，也可从「设置 → 数据」进入。选择一个不超过 64 MB 的明文文件，微信支持 CSV、JSON、HTML 和 TXT，QQ 支持消息管理器 TXT、JSON 和 CSV。确认来源与本人后，下载《限定闪卡》或《23:00》。无需登录，文件只在本机解析，不并入资料库，图片和语音等仅保留文字或占位。 HTML 需包含消息正文。应用不会直接读取微信或 QQ，也不接受群聊或多个会话混合的文件。</p>
+<p>《限定闪卡》可翻面看词云、点入原文搜索。《23:00》可以跟着节拍回看消息、临时换一首本机歌曲，或点「04 封底」保存统计图。封底 PNG 不显示姓名、头像和原文，仍保留来源、日期和统计。</p>
+<p class="note">两款 HTML 都含聊天原文。匿名导出会替换已知姓名、账号、联系方式和外链并隐藏热词，经历和时间仍可能暴露身份，分享前请复查。</p>
 
 </section>
 
@@ -225,7 +230,7 @@ html{scroll-padding-top:24px}
   <tbody>
     <tr><th scope="row">抖音观看、喜欢、收藏</th><td>读取本人账号可访问的接口，归一化后保存本机，可选择导出 JSON；每类不限条数</td><td>全部记录合计能存约 38 万条，快存满时会提示；不保证全部历史；记录缺少日期或字段会影响报告</td></tr>
     <tr><th scope="row">多平台扩展（B 站 / 快手 / 小黑盒）</th><td>在「设置 → 平台」按需安装后，均支持按列表勾选、增量/全量同步与停止（B 站按账号持久化登录会话），汇总至跨平台内容库、专题与知识库；抖音、B 站、快手记录可进一步汇总至「多平台总览看板」与「多平台年度报告（画布）」</td><td>快手网页版无观看历史接口，仅同步喜欢与收藏；小黑盒不提供收藏时间且不参与多平台报告合计；「内容年志」与「海报」保持为抖音单平台独有；移除平台扩展不删本机已存资料</td></tr>
-    <tr><th scope="row">好友与群聊</th><td>保存好友聊天，接收新消息，支持单聊导出 TXT / JSON / HTML；群聊支持在群聊页按时间与成员从抖音现读导出文本、JSON 或 HTML</td><td>群聊正文不写入常规记录备份也不常驻本机；官方火花状态不等于本地估算</td></tr>
+    <tr><th scope="row">好友与群聊</th><td>按已保存的本地记录导出 TXT、JSON 或 HTML，群聊可按时间和发言人筛选。抖音好友及手选的微信、QQ 单聊可生成两款离线报告。</td><td>群聊正文按账号另存，不进入常规 JSON 备份。单聊报告含原文，分享前请复查。</td></tr>
     <tr><th scope="row">视频解析与知识库</th><td>按需将视频解析为逐字稿、学习笔记或分镜脚本（支持超大视频无损分段直传、画面识别批处理与限流重试、DeepSeek JSON 模式与失败诊断提示），自动收录知识库；支持关键词与本机语义检索及带引用问答</td><td>图文作品不支持视频解析；语义检索首次需下载约 91 MB 本机模型；未检索到片段时不调用 AI</td></tr>
     <tr><th scope="row">我的评论</th><td>读取时整理抖音的评论通知，保存自己发过的评论和评论下的回复；在应用里发的评论也记进去</td><td>抖音通知只留最近 100 条，只有收到过回复的评论读得到；只在应用里看，不写进 JSON 导出</td></tr>
     <tr><th scope="row">使用记录</th><td>本机记下软件窗口和浏览器抖音网页每次使用的开始、结束时间和时长，重叠时段只算一次</td><td>只记这台电脑，手机上的时间记不到；浏览器要先打开远程调试，每次连接时点允许，退出采集程序后停止记录</td></tr>

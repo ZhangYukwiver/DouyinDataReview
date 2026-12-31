@@ -37,7 +37,7 @@
       "name": "更新日志与版本发布记录 · DouyinDataReview",
       "description": "DouyinDataReview 各版本更新日志与改动说明，涵盖多平台扩展、知识库、推荐流控制、私信、视频解析与年度报告等演进记录。",
       "inLanguage": "zh-CN",
-      "dateModified": "2026-12-29",
+      "dateModified": "2026-12-31",
       "isPartOf": {
         "@id": "https://zhangyukwiver.github.io/DouyinDataReview/#website"
       },
@@ -97,6 +97,18 @@ footer{margin-top:48px;font-size:14px;color:var(--sub)}
 <p class="sub" id="state">下方已包含发版时静态预渲染的最近版本记录；浏览器也会尝试从 <a href="https://github.com/ZhangYukwiver/DouyinDataReview/releases">GitHub 发布页</a> 同步更新的发布记录。</p>
 <div id="list">
 <!-- geo:changelog:start -->
+<section aria-labelledby="v1.59.0">
+<h2 id="v1.59.0">v1.59.0 把抖音、微信和 QQ 单聊做成离线报告</h2>
+<p class="sub">2026-12-31 发布 · <a href="https://github.com/ZhangYukwiver/DouyinDataReview/releases/tag/v1.59.0">发布页与安装包</a></p>
+<ul>
+  <li>《限定闪卡》可以翻面看词云、点开原文搜索。《23:00》把聊天做成黑胶唱片，可以跟着节拍回看消息、换成本机音乐，播完或点「04 封底」就能保存统计图。</li>
+  <li>抖音用户打开「消息」，选中已有本地记录的好友，在「更多」里选择要导出的报告。勾选「内嵌图片」时会联网读取可用图片。普通单聊和群聊仍可从「导出记录」保存 HTML、TXT、JSON 或媒体。</li>
+  <li>在首屏或「账号与采集」点「导入微信 / QQ 单聊」，选择已导出的单个明文文件，确认来源和本人即可生成报告。微信支持 CSV、JSON、带消息正文的 HTML 和 TXT，QQ 支持消息管理器 TXT、JSON 和 CSV。仅支持一对一聊天，每个文件最大 64 MB。</li>
+  <li>微信和 QQ 文件无需登录，只在本机解析，不上传、不并入资料库，也不会直接读取聊天软件。图片、语音等只保留文字或占位。两款报告都是可离线打开的 HTML，含聊天原文。可选匿名导出，分享前仍请检查正文和时间信息。</li>
+  <li>抖音视频支持按账号备份原片并离线播放。还可把视频音轨与关键帧导出成素材包，按需带到云端工作台。</li>
+  <li>遇到问题时，可以先查看脱敏摘要，再决定是否发送给开发者。在「设置 → 关于 → 最近的问题」可找回反馈编号。B 站同步遇到访问限制时会暂停并保留进度，冷却期结束后自动续读。</li>
+</ul>
+</section>
 <section aria-labelledby="v1.58.2">
 <h2 id="v1.58.2">v1.58.2 修复 B 站收藏夹同步失败</h2>
 <p class="sub">2026-12-29 发布 · <a href="https://github.com/ZhangYukwiver/DouyinDataReview/releases/tag/v1.58.2">发布页与安装包</a></p>
@@ -249,15 +261,6 @@ footer{margin-top:48px;font-size:14px;color:var(--sub)}
   <li>侧栏按功能重组为「发现 / 我的 / 洞察」，抖音、小红书、B 站在每页顶上切换；三个平台的账号统一放进「账号管理」页；「设置 → AI」新增「悬浮按钮」开关，关掉后仍可按 ⌘J（Windows 为 Ctrl+J）打开面板。</li>
   <li>「设置 → 关于」新增「复制诊断信息」，反馈问题时一键复制版本、系统和采集器状态，不含账号昵称和登录信息。</li>
   <li>读取抖音观看历史、点赞、收藏碰上限流时会自动等一阵再接着读；添加账号或换号扫码时，不再先弹出已有账号的「确认导入」。</li>
-</ul>
-</section>
-<section aria-labelledby="v1.49.0">
-<h2 id="v1.49.0">v1.49.0 群聊记录能导出，可选范围和成员</h2>
-<p class="sub">2026-11-14 发布 · <a href="https://github.com/ZhangYukwiver/DouyinDataReview/releases/tag/v1.49.0">发布页与安装包</a></p>
-<ul>
-  <li>群聊页新增「导出记录」：选近 7 天、近 30 天、近 90 天或全部，从抖音现读后按发言人勾选（全选 / 只选我），导出文本或 JSON；群消息照旧不存到本机。</li>
-  <li>群聊里往上翻更早的消息时，不会再中途误报「没有更早的消息了」，超过 1000 条也能接着翻。</li>
-  <li>探索里搜索时，抖音翻到后面开始塞和搜索词无关的推荐，会停止加载并提示；刷视频的「想看的词条」也不再混进这类无关视频。</li>
 </ul>
 </section>
 <!-- geo:changelog:end -->
