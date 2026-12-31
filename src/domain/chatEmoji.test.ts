@@ -9,5 +9,6 @@ describe("splitChatEmoji", () => {
     expect(parts.filter((part) => "emoji" in part)).toHaveLength(2);
     expect(parts[1]).toMatchObject({ emoji: "[宕机]", url: expect.stringMatching(/^https:\/\//u) });
     expect(splitChatEmoji("纯文字")).toEqual([{ text: "纯文字" }]);
+    expect(splitChatEmoji("constructor")).toEqual([{ text: "constructor" }]);
   });
 });

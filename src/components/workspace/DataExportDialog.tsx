@@ -7,7 +7,8 @@ import { extendLiveHistory, loadGroupMessages, type GroupConnection, type LiveHi
 import { CHAT_EXPORT_TYPES, selectChatMessages, type ChatExportContent, type ChatExportType } from "../../services/chatExportContent";
 import type { ChatExportProgress } from "../../services/chatMediaExport";
 import type { VoiceTarget } from "../../services/chatVoice";
-import { buildConversationExport, groupSenders, saveConversationExport, type ConversationExportFormat } from "../../services/conversationExport";
+import { buildChatReport, buildConversationExport, groupSenders, reportTitles, saveChatReport, saveConversationExport,
+  type ChatReportInput, type ChatReportStyle, type ConversationExportFormat, type ReportMediaProgress } from "../../services/conversationExport";
 import type { CollectorSnapshot } from "../../services/localCollector";
 import { transcribeDataVoices, type DataExportSelection } from "../../services/exportData";
 import { ease, useCountUp } from "./motion";
@@ -210,6 +211,43 @@ function ConversationExportOptions({ conversation, messages, selfId, onClose, sp
       </Pressable>)}
     </View>
   </>;
+}
+
+export function ChatReportDialog({ input, style, onClose }: { input: ChatReportInput; style: ChatReportStyle; onClose: () => void }) {
+  const [embedMedia, setEmbed] = useState(true), [anonymize, setAnon] = useState(false);
+  const [progress, setProgress] = useState<ReportMediaProgress | null>(null);
+  const [result, setResult] = useState("");
+  const active = useRef(true);
+  useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
+  async function download() {
+    setResult("");
+    try {
+      const payload = await buildChatReport(input, { anonymize, embedMedia, onProgress: p => { if (active.current) setProgress(p); } });
+      if (!active.current) return;
+      const file = saveChatReport(payload, style);
+      setResult(`已生成 ${file.filename} · HTML 共 ${file.bytes.toLocaleString()} 字节 · 内嵌 ${payload.media.embedded} 项，缺失 ${payload.media.missing} 项。`);
+    } catch (error) { if (active.current) setResult(error instanceof Error ? error.message : "报告生成失败。"); }
+    finally { if (active.current) setProgress(null); }
+  }
+  return <Modal transparent visible animationType="fade" onRequestClose={onClose}>
+    <View style={styles.backdrop}><View accessibilityViewIsModal style={styles.dialog}>
+      <Text accessibilityRole="header" style={styles.title}>导出《{reportTitles[style]}》</Text>
+      <Text style={styles.detail}>文件含已保存的好友聊天原文，可离线打开。</Text>
+      <Pressable accessibilityRole="checkbox" accessibilityLabel="内嵌图片" aria-checked={embedMedia} accessibilityState={{ checked: embedMedia }}
+        disabled={!!progress} onPress={() => setEmbed(!embedMedia)} style={[styles.option, embedMedia && styles.selected]}>
+        <Text style={styles.text}>{embedMedia ? "✓ " : "○ "}内嵌图片</Text><Text style={[styles.detail, { flex: 1 }]}>生成时会联网读取图片、头像、表情和封面，无法读取时保留占位。</Text>
+      </Pressable>
+      <Pressable accessibilityRole="checkbox" accessibilityLabel="匿名导出" aria-checked={anonymize} accessibilityState={{ checked: anonymize }}
+        disabled={!!progress} onPress={() => setAnon(!anonymize)} style={[styles.option, anonymize && styles.selected]}>
+        <Text style={styles.text}>{anonymize ? "✓ " : "○ "}匿名导出</Text><Text style={[styles.detail, { flex: 1 }]}>替换已知身份、联系方式和外链，省略私人图片与热词。原文中的经历仍可能被认出。</Text>
+      </Pressable>
+      {progress || result ? <Text accessibilityLiveRegion="polite" style={styles.detail}>{progress ? `处理图片 ${progress.completed} / ${progress.total} 项` : result}</Text> : null}
+      <View style={styles.actions}><Pressable accessibilityRole="button" onPress={onClose} style={styles.button}><Text style={styles.text}>关闭</Text></Pressable>
+        <Pressable accessibilityRole="button" disabled={!!progress} onPress={download} style={[styles.button, styles.selected]}>
+          <Text style={styles.text}>下载 HTML</Text>
+        </Pressable></View>
+    </View></View>
+  </Modal>;
 }
 
 export function FriendExportDialog(props: ConversationExportProps) {

@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 
 import type { ChatMessageType } from "../../domain/chatRecords";
 import type { StudioConversation, StudioMessage, StudioMessageInput, StudioShare } from "../../services/chatStudio";
 import type { useChatStudio } from "./useChatStudio";
+import { compressImage } from "../../services/compressImage";
+export { compressImage };
 
 /** 信息演绎台里画面和编辑面板共用的东西：类型清单、图片压缩、头像，以及编辑器的图标和小控件。 */
 
@@ -51,16 +53,6 @@ export function switchKindPatch(message: StudioMessage, next: Kind): Partial<Stu
   return patch;
 }
 
-/** 上传前在浏览器里缩小，免得 data URL 撑爆本地存储。 */
-export async function compressImage(file: Blob, max: number): Promise<string> {
-  const bitmap = await createImageBitmap(file);
-  const scale = Math.min(1, max / Math.max(bitmap.width, bitmap.height));
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.round(bitmap.width * scale);
-  canvas.height = Math.round(bitmap.height * scale);
-  canvas.getContext("2d")!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-  return canvas.toDataURL("image/webp", 0.82);
-}
 /** 粘贴板或拖进来的东西里的图片文件。 */
 export const imagesFrom = (data: DataTransfer | null) => [...data?.files ?? []].filter(file => file.type.startsWith("image/"));
 /** 中文输入法正在组词时按的 Enter 是「上屏」，不是发送。 */

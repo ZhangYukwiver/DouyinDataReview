@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 import path from "node:path";
 import { feedbackEndpoint } from "./feedbackEndpoint.mjs";
 import { readDouyinEmojiUrls, selectStudioEmojiUrls, STUDIO_EMOJI_PATH } from "../collector/douyinEmoji.mjs";
+import { isReportImageUrl, readReportImage, REPORT_IMAGE_PATH } from "../collector/chatReportImage.mjs";
 
 const CONTENT_TYPES = new Map([
   [".css", "text/css; charset=utf-8"],
@@ -79,6 +80,22 @@ export async function startStaticServer({ rootDirectory, host = "127.0.0.1", por
       return;
     }
 
+    if (pathname === REPORT_IMAGE_PATH) {
+      const address = server.address();
+      const authority = `${host}:${address.port}`;
+      const url = request.headers["x-chat-report-image"];
+      if (headOnly || !["localhost", "127.0.0.1"].includes(host) || request.headers.host !== authority ||
+          (request.headers.origin && request.headers.origin !== `http://${authority}`) ||
+          typeof url !== "string" || !isReportImageUrl(url)) {
+        send(response, 403, {}, Buffer.alloc(0), headOnly);
+        return;
+      }
+      try {
+        const image = await readReportImage(url);
+        send(response, 200, { "Cache-Control": "no-store", "Content-Type": image.type }, Buffer.from(await image.arrayBuffer()), false);
+      } catch { send(response, 502, { "Cache-Control": "no-store" }, Buffer.alloc(0), false); }
+      return;
+    }
     if (pathname === STUDIO_EMOJI_PATH) {
       try {
         if (!studioEmojiRequest || Date.now() >= studioEmojiRefreshAt) {

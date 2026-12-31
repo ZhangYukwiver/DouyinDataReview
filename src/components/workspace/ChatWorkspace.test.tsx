@@ -23,7 +23,15 @@ vi.mock("lucide-react-native", () => {
 });
 
 import type { ChatMessage } from "../../domain/chatRecords";
-import { buildChatConversationRows, chatMessageLayout, formatChatTimeTip, isOwnMessage, MessageContent, voiceBubbleWidth } from "./ChatWorkspace";
+import { buildChatConversationRows, chatMessageLayout, chatReportMenuItems, formatChatTimeTip, isOwnMessage, MessageContent, voiceBubbleWidth } from "./ChatWorkspace";
+
+it("offers exactly the two friend reports and selects the requested style", () => {
+  const select = vi.fn();
+  const entries = chatReportMenuItems(select);
+  expect(entries.map(entry => entry.label)).toEqual(["导出《限定闪卡》", "导出《23:00》"]);
+  entries.forEach(entry => entry.onSelect());
+  expect(select.mock.calls).toEqual([["holo"], ["vinyl"]]);
+});
 
 describe("isOwnMessage", () => {
   it("uses the logged-in UID even when a friend sends more messages", () => {

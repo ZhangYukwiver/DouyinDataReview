@@ -163,7 +163,7 @@ export function scrubMemorial(memorial: ChatMemorial): ChatMemorial {
 // 全局按「谁在所有会话里说得最多」认出的 selfId 偶尔会错（只有一个会话、对方话更多时会把对方当成我），
 // 也可能是 null。采集器知道真正的账号，每个会话数了「我发了几条」（偶尔比本机多一两条，像撤回的）：
 // selfId 的条数和它差不多一样接近就用 selfId，否则哪个发送者最接近它就是我；两个一样接近就认不出。
-function resolveSelf(messages: readonly ChatMessage[], selfId: string | null, own: number): string | null {
+export function resolveSelf(messages: readonly ChatMessage[], selfId: string | null, own: number): string | null {
   if (own <= 0) return selfId;
   const counts = new Map<string, number>();
   for (const message of messages) {
@@ -186,7 +186,7 @@ function sparkOf(spark: Spark | null): ChatMemorial["spark"] {
   return { days: spark.days, text: spark.official ?? String(spark.days), official, state: spark.state, brokeOn: spark.brokeOn, today: spark.today };
 }
 
-function topWords(messages: readonly ChatMessage[]): ChatMemorial["topWords"] {
+export function topWords(messages: readonly Pick<ChatMessage, "type" | "text">[], limit = 5): ChatMemorial["topWords"] {
   const Segmenter = (Intl as { Segmenter?: typeof Intl.Segmenter }).Segmenter;
   if (!Segmenter) return [];
   const segmenter = new Segmenter("zh-CN", { granularity: "word" });
@@ -201,7 +201,7 @@ function topWords(messages: readonly ChatMessage[]): ChatMemorial["topWords"] {
     }
   }
   // 只出现一次的不算「高频」
-  return top(counts, 5).filter(([, count]) => count >= 2).map(([word, count]) => ({ word, count }));
+  return top(counts, limit).filter(([, count]) => count >= 2).map(([word, count]) => ({ word, count }));
 }
 
 function top(counts: Map<string, number>, limit: number): Array<[string, number]> {

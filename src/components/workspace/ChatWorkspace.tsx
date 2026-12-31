@@ -70,8 +70,8 @@ import { SparkCardPreview } from "./SparkCardPreview";
 import { useContextMenu, type MenuEntry } from "./ContextMenu";
 import { contextMenuProps, type MenuPoint } from "./recordMenu";
 import { studioHandoff, type StudioHandoff } from "../../services/chatStudioBridge";
-import { FriendExportDialog, GroupExportDialog } from "./DataExportDialog";
-import { saveChatVideo } from "../../services/conversationExport";
+import { ChatReportDialog, FriendExportDialog, GroupExportDialog } from "./DataExportDialog";
+import { reportTitles, saveChatVideo, type ChatReportStyle } from "../../services/conversationExport";
 import type { CommentRecipient } from "./CommentChatAvatar";
 
 export { isOwnMessage };
@@ -338,6 +338,8 @@ export function ChatWorkspace({
 
   const selected = rows.find((row) => row.id === selectedId) ?? null;
   const selectedForDetail = query.trim() && filteredRows.length === 0 ? null : selected;
+  const reportMatches = conversations.filter(conversation => conversation.id === selectedForDetail?.id);
+  const reportConversation = reportMatches.length === 1 && reportMatches[0]?.kind === "friend" ? reportMatches[0] : null;
   const showDetail = !mobile || mobileDetail || board !== null;
   const totalMessages = countChatMessages(messages, conversations);
 
@@ -514,6 +516,7 @@ export function ChatWorkspace({
             onOpenRecord={onOpenRecord}
             privacy={privacy}
             row={selectedForDetail}
+            reportConversation={reportConversation}
             selfId={selfId}
             sendBlock={sendBlock}
             spark={sparks.find((spark) => spark.id === selectedForDetail?.id) ?? null}
@@ -744,6 +747,12 @@ function ChatListEmpty({ busy, hasQuery, onOpenSettings, privacy }: { busy: bool
   );
 }
 
+export function chatReportMenuItems(onSelect: (style: ChatReportStyle) => void) {
+  return (Object.keys(reportTitles) as ChatReportStyle[]).map(style => ({
+    id: style, label: `导出《${reportTitles[style]}》`, onSelect: () => onSelect(style),
+  }));
+}
+
 function ChatDetailPane({
   groupConnection,
   liveReady,
@@ -755,6 +764,7 @@ function ChatDetailPane({
   onSend,
   privacy,
   row,
+  reportConversation,
   selfId,
   sendBlock,
   spark,
@@ -773,6 +783,7 @@ function ChatDetailPane({
   onSend: (conversationId: string, text: string) => Promise<ChatSendOutcome>;
   privacy: boolean;
   row: ChatConversationRow | null;
+  reportConversation: ChatConversationSummary | null;
   selfId: string | null;
   sendBlock: string | null;
   /** 这个会话的火花（抖音给的或本机估算的），纪念卡用 */
@@ -784,6 +795,7 @@ function ChatDetailPane({
   const messageListRef = useRef<FlatList<ChatMessage>>(null);
   const [cardOpen, setCardOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [reportStyle, setReportStyle] = useState<ChatReportStyle | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
   const stickToBottomRef = useRef(true);
   const group = row?.kind === "group" ? groupConnection : null;
@@ -854,6 +866,7 @@ function ChatDetailPane({
   const menuItems: MenuEntry[] = Platform.OS !== "web" || privacy ? [] : [
     ...(group || (row.kind === "friend" && row.messages.length > 0)
       ? [{ id: "export", label: "导出记录", onSelect: () => setExportOpen(true) }] : []),
+    ...(reportConversation && row.kind === "friend" && row.messages.length ? chatReportMenuItems(setReportStyle) : []),
     ...(onOpenStudio && studioMessages.length > 0 ? [{ id: "studio-sep", separator: true as const }, { id: "studio", label: "送去演绎台", onSelect: openStudio }] : []),
   ];
   const removal = deleteItem(row);
@@ -956,6 +969,8 @@ function ChatDetailPane({
         </View>
       )}
 
+      {reportStyle && reportConversation && !privacy ? <ChatReportDialog style={reportStyle} onClose={() => setReportStyle(null)}
+        input={{ conversation: reportConversation, messages: row.messages, selfId, selfAvatarUrl, spark }} /> : null}
       {exportOpen && !privacy && group ? <GroupExportDialog connection={group} conversation={conversation}
         onClose={() => setExportOpen(false)} selfId={selfId} /> : null}
       {exportOpen && !privacy && row.kind === "friend" ? <FriendExportDialog conversation={conversation}

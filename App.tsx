@@ -124,6 +124,7 @@ import type { KuaishouSnapshot } from "./src/services/kuaishou";
 import { buildReportModel } from "./src/components/workspace/ReportWorkspace";
 import { ExploreWorkspace, FeedWorkspace } from "./src/components/workspace/ExploreWorkspace";
 import { DataExportDialog } from "./src/components/workspace/DataExportDialog";
+import { LocalChatReportProvider } from "./src/components/workspace/LocalChatReport";
 import { READ_TYPE_NAMES } from "./src/components/workspace/ReadTypePicker";
 import { SingleDownloadDialog, type DownloadOptions } from "./src/components/workspace/DownloadOptionsPicker";
 import { zipVideoFiles } from "./src/services/batchVideoDownload";
@@ -2639,7 +2640,8 @@ function AppContent() {
           storyStyle={storyStyle}
           onOpenPreferences={openPreferences}
           consumer={{
-            identity,
+            // 首次直接导入后可以打开消息。用途只在这份档案打开期间临时沿用默认选择。
+            identity: identity ?? (archiveMode ? ["viewer"] : null),
             searchConnection: !archiveMode && !switchingAccount && canReadCollector(collectorStatus, "videos") ? workspaceConnection : null,
             onChangeIdentity: (next) => { setIdentity(next); saveIdentity(next); },
             feedShown,
@@ -2808,7 +2810,7 @@ export default function App() {
   return (
     <SafeAreaProvider>
       <PlaybackContext.Provider value={playback}>
-        <AppContent />
+        <LocalChatReportProvider><AppContent /></LocalChatReportProvider>
         <FeedbackHost />
       </PlaybackContext.Provider>
     </SafeAreaProvider>

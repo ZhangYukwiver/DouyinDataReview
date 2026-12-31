@@ -4,6 +4,12 @@ import { saveChatFiles, withMediaFiles, type ChatMediaOptions, type MediaFiles }
 import { buildDataExport } from "./exportData";
 import type { CollectorSnapshot } from "./localCollector";
 import { groupSenderName, type ChatConversationSummary, type ChatMessage } from "../domain/chatRecords";
+import type { ChatReportPayload } from "./chatReport";
+import { renderChatReport, reportTitles, type ChatReportStyle } from "./chatReportHtml";
+
+export { buildChatReport, type ChatReportInput, type ChatReportOptions, type ChatReportPayload, type ChatReportStats } from "./chatReport";
+export { renderChatReport, reportTitles, type ChatReportStyle };
+export type { ReportMediaProgress } from "./chatReportMedia";
 
 export { conversationHtml, studioConversationHtml };
 export type ConversationExportFormat = "json" | "txt" | "html";
@@ -62,9 +68,12 @@ export function conversationText(data: ReturnType<typeof buildConversationExport
   return lines.join("\r\n");
 }
 
+function safeName(name: string | null, fallback: string) {
+  return (name || fallback).replace(/[<>:"/\\|?*\u0000-\u001f]/gu, "_").replace(/[. ]+$/u, "").slice(0, 60) || fallback;
+}
+
 export function conversationExportName(name: string | null, extension: ConversationExportFormat, fallback = "好友聊天"): string {
-  const safe = (name || fallback).replace(/[<>:"/\\|?*\u0000-\u001f]/gu, "_").replace(/[. ]+$/u, "").slice(0, 60) || fallback;
-  return `抖音聊天_${safe}_${localDay(new Date())}.${extension}`;
+  return `抖音聊天_${safeName(name, fallback)}_${localDay(new Date())}.${extension}`;
 }
 
 function conversationBlob(
@@ -95,6 +104,16 @@ function saveFile(blob: Blob, download: string) {
     link.click();
     link.remove();
   } finally { setTimeout(() => URL.revokeObjectURL(url), 60_000); }
+}
+
+export function saveChatReport(payload: ChatReportPayload, style: ChatReportStyle): { filename: string; bytes: number } {
+  const blob = new Blob([renderChatReport(payload, style)], { type: "text/html;charset=utf-8" });
+  const name = style === "holo" ? safeName(payload.meta.peer.name, "好友") : safeName(payload.meta.name, "好友聊天");
+  const { source, anonymized } = payload.meta;
+  const label = source ? `${source}_${anonymized ? "匿名" : name}` : name;
+  const filename = `${reportTitles[style].replace(":", "点")}_${label}_${localDay(new Date(payload.meta.exportedAt))}.html`;
+  saveFile(blob, filename);
+  return { filename, bytes: blob.size };
 }
 
 export function saveConversationExport(
