@@ -2,17 +2,26 @@ import { isVideoAddress } from "./chatShare.mjs";
 
 export const REPORT_IMAGE_PATH = "/api/chat-report/image";
 
-/** Only image CDNs. Never forward application headers, accept redirect targets or open local files. */
-export function isReportImageUrl(value) {
-  try {
-    const url = new URL(value);
-    return url.protocol === "https:" && !url.username && !url.password && !url.port &&
-      /(?:^|\.)(?:douyinpic\.com|douyinvod\.com|byteimg\.com|ibytedtos\.com|douyinstatic\.com)$/iu.test(url.hostname) && !isVideoAddress(url);
-  } catch { return false; }
+// 只接受图片 CDN 的完整 HTTPS 来源。路径和签名参数分别赋值，不能改变目标主机。
+function reportImageAddress(value) {
+  if (typeof value !== "string" || !URL.canParse(value)) return null;
+  const source = new URL(value);
+  if (source.protocol !== "https:" || source.username || source.password || source.port || isVideoAddress(source)) return null;
+  const origin = source.origin;
+  if (!/^https:\/\/(?:[a-z0-9][a-z0-9-]{0,62}\.)*(?:douyinpic|douyinvod|byteimg|ibytedtos|douyinstatic)\.com$/u.test(origin)) return null;
+  const target = new URL(origin);
+  target.pathname = source.pathname;
+  target.search = source.search;
+  return target.href;
 }
 
-export async function readReportImage(url) {
-  if (!isReportImageUrl(url)) throw new Error("图片来源无效");
+export function isReportImageUrl(value) {
+  return reportImageAddress(value) !== null;
+}
+
+export async function readReportImage(value) {
+  const url = reportImageAddress(value);
+  if (!url) throw new Error("图片来源无效");
   const response = await fetch(url, { credentials: "omit", redirect: "error", referrerPolicy: "no-referrer",
     headers: { Accept: "image/avif,image/webp,image/*" }, signal: AbortSignal.timeout(8000) });
   const limit = 16 * 1024 * 1024;

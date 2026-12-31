@@ -34,7 +34,9 @@ describe("desktop static server", () => {
     const request = (source, headers = {}) => localFetch(endpoint, { headers: { "X-Chat-Report-Image": source, ...headers } });
     try {
       for (const source of ["file:///fixture.png", "http://127.0.0.1/image", "https://other.example/img", url.replace("fixture.webp", "video.mp4"),
-        "https://fixture@p3.douyinpic.com/img", "https://p3.douyinpic.com:9000/img"]) {
+        "https://fixture@p3.douyinpic.com/img", "https://p3.douyinpic.com:9000/img",
+        "http://p3.douyinpic.com/fixture.png", "https://p3.douyinpic.com.example.org/image",
+        "https://notdouyinpic.com/image", "https://example.org/?image=p3.douyinpic.com"]) {
         expect((await request(source)).status).toBe(403);
       }
       expect((await request(url, { Origin: "https://other.example" })).status).toBe(403);
@@ -44,6 +46,11 @@ describe("desktop static server", () => {
       expect(response.headers.get("content-type")).toBe("image/webp");
       expect([...new Uint8Array(await response.arrayBuffer())]).toEqual([17, 32]);
       expect(read).toHaveBeenCalledExactlyOnceWith(url, expect.objectContaining({ credentials: "omit", redirect: "error", referrerPolicy: "no-referrer" }));
+      for (const host of ["p3-pc-sign.douyinpic.com", "p26-im-emoticon-sign.byteimg.com", "p.ibytedtos.com", "sf6-cdn-tos.douyinstatic.com", "p3.douyinvod.com"]) {
+        const signed = "https://" + host + "/photo%2Fcard.webp?x-sign=abc%2Bdef&x-expires=123";
+        expect((await request(signed + "#preview")).status).toBe(200);
+        expect(read).toHaveBeenLastCalledWith(signed, expect.objectContaining({ credentials: "omit", redirect: "error", referrerPolicy: "no-referrer" }));
+      }
       read.mockResolvedValueOnce(new Response(new Uint8Array([137,80,78,71,13,10,26,10,0,0,0,13]), { headers: { "Content-Type": "application/octet-stream" } }));
       expect((await request(url)).headers.get("content-type")).toBe("image/png");
       read.mockResolvedValueOnce(new Response("non-image bytes", { headers: { "Content-Type": "application/octet-stream" } }));
