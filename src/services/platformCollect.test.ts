@@ -28,6 +28,19 @@ function fakeCollector(jobs: Job[], started: Job = { state: "starting", message:
 }
 
 describe("collectPlatform", () => {
+  it("B 站在冷却期重开时只读本地状态，未再次启动；任务中途暂停也带回截止时间", async () => {
+    const cooldown = { until: Date.now() + 30 * 60_000, message: "B 站采集已暂停" };
+    const run = () => collectPlatform(connection, "bilibili", "default", { lists: ["history"], full: false }, () => {}, 0);
+    const fetch = vi.fn(async () => json({ cooldown, job: null }));
+    vi.stubGlobal("fetch", fetch);
+    await expect(run()).rejects.toMatchObject({ code: "bilibili_rate_limited", cooldown });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(await readPlatformRecords(connection, "bilibili", "default")).toMatchObject({ cooldown });
+    fetch.mockResolvedValueOnce(json({ job: { id: "1", state: "syncing" } }))
+      .mockResolvedValueOnce(json({ job: { id: "1", state: "failed", error: "bilibili_rate_limited" }, cooldown }));
+    await expect(run()).rejects.toMatchObject({ code: "bilibili_rate_limited", cooldown });
+  });
+
   it("小黑盒核验前等待，核验后跟踪原登录任务，包括已经完成和读取失败", async () => {
     const login = { type: "login", state: "login", message: "正在核对登录" };
     const sync = { ...login, state: "syncing", verified: true, message: "读取中" };
@@ -130,8 +143,11 @@ describe("自动补读", () => {
     expect(shouldAutoCollect({ ...base, lastSyncedAt: "2026-11-30T11:50:00Z" })).toBe(false);
     expect(shouldAutoCollect({ ...base, lastSyncedAt: "2026-11-30T11:00:00Z" })).toBe(true);
     expect(shouldAutoCollect({ ...base, lastSyncedAt: "2026-11-01T00:00:00Z", lastTriedAt: base.now - AUTO_COLLECT_GAP_MS.kuaishou + 1 })).toBe(false);
-    // 直接请求接口的平台隔得短
-    expect(shouldAutoCollect({ ...base, platform: "bilibili", lastSyncedAt: "2026-11-30T11:50:00Z" })).toBe(true);
+    expect(shouldAutoCollect({ ...base, platform: "heybox", lastSyncedAt: "2026-11-30T11:50:00Z" })).toBe(true);
+    expect(shouldAutoCollect({ ...base, platform: "bilibili", lastSyncedAt: "2026-11-30T11:30:01Z" })).toBe(false);
+    expect(shouldAutoCollect({ ...base, platform: "bilibili", lastSyncedAt: "2026-11-30T11:30:00Z" })).toBe(true);
+    expect(shouldAutoCollect({ ...base, platform: "bilibili", cooldownUntil: base.now + 1 })).toBe(false);
+    expect(shouldAutoCollect({ ...base, platform: "bilibili", cooldownUntil: base.now })).toBe(true);
     for (const change of [{ auto: false }, { loggedIn: false }, { busy: true }]) expect(shouldAutoCollect({ ...base, ...change })).toBe(false);
   });
 
