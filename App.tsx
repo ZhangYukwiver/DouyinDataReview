@@ -141,7 +141,7 @@ import { KnowledgeWorkspace } from "./src/components/workspace/KnowledgeWorkspac
 import { workspacePacks, useWorkspacePack } from "./src/platforms/workspacePacks";
 import { PlatformFeedWorkspace } from "./src/components/workspace/PlatformFeedWorkspace";
 import { createDouyinFeed } from "./src/services/douyinFeed";
-import { collectKey, collectPlatform, COLLECT_LISTS, COLLECT_PLATFORMS, loadCollectPrefs, saveCollectPrefs, shouldAutoCollect, type CollectControl, type CollectPlatform, type CollectState } from "./src/services/platformCollect";
+import { collectKey, collectPlatform, CollectCooldownError, COLLECT_LISTS, COLLECT_PLATFORMS, loadCollectPrefs, saveCollectPrefs, shouldAutoCollect, type CollectControl, type CollectPlatform, type CollectState } from "./src/services/platformCollect";
 import { CatalogWorkspace } from "./src/components/workspace/CatalogWorkspace";
 import { activeAccount, PlatformSwitcher, accountPath, type SetupPlatforms } from "./src/components/workspace/PlatformAccountList";
 import { LoginGate, useWorkspaceRead } from "./src/components/workspace/ContentWorkspaceControls";
@@ -365,7 +365,7 @@ function AppContent() {
   const [collectPrefs, setCollectPrefs] = useState(() => loadCollectPrefs());
   const collectInFlightRef = useRef(new Map<string, CollectControl>());
   const collectTriedRef = useRef(new Map<string, number>());
-  const autoCollectRef = useRef<() => void>(() => undefined);
+  const autoCollectRef = useRef<(only?: CollectPlatform) => void>(() => undefined);
   const [platformSelection, setPlatformSelection] = useState<{ platform: "bilibili" | "kuaishou"; connection: typeof workspaceConnection; previousId: string | null; group: AccountGroup }>();
   const [biliAuthorTarget, setBiliAuthorTarget] = useState<string | null>(null);
   const [ksAuthorTarget, setKsAuthorTarget] = useState<string | null>(null);
@@ -2347,6 +2347,12 @@ function AppContent() {
       const note = await collectPlatform(workspaceConnection, platform, accountId, { lists: collectPrefs[platform].lists, full, jobId, control }, progress);
       setCollecting((current) => ({ ...current, [key]: { busy: false, full, note } }));
     } catch (error) {
+      if (error instanceof CollectCooldownError) {
+        // 冷却期间只查了本机状态，不能把下次补读再推迟半小时。
+        collectTriedRef.current.delete(key);
+        setCollecting(current => ({ ...current, [key]: { busy: false, full, note: null, cooldown: error.cooldown } }));
+        return;
+      }
       const feedback = rememberFailure({ operation: "sync", platform, mode: full ? "full" : "incremental", cause: error });
       setCollecting((current) => ({ ...current, [key]: { busy: false, full, failed: true, feedback, note: error instanceof Error ? error.message : "采集失败，请重试。" } }));
     } finally {
@@ -2373,20 +2379,27 @@ function AppContent() {
   };
 
   // 自动补读：和抖音同样的时机（连上采集器、回到前台、托盘定时），各平台看各自的开关
-  autoCollectRef.current = () => {
+  autoCollectRef.current = (only) => {
     if (!workspaceConnection || !directory || switchingAccount || platformSwitching) return;
     for (const platform of COLLECT_PLATFORMS) {
+      if (only && platform !== only) continue;
       if (!setupPlatforms.available.includes(platform)) continue;
       // 正在这个平台的页面上看东西就不自己开读取，同一个账号的操作要排队
       if (!pageHidden() && (space === platform || (space === null && dashboardView === "allFeed" && activeView !== "sources"))) continue;
       const account = activeAccount(directory, platform);
       const key = collectKey(platform, account?.id);
       if (shouldAutoCollect({ platform, auto: collectPrefs[platform].auto, loggedIn: Boolean(account?.loggedIn), busy: collectInFlightRef.current.has(key),
-        lastSyncedAt: account?.lastSyncedAt ?? null, lastTriedAt: collectTriedRef.current.get(key) ?? null })) void collect(platform);
+        cooldownUntil: collecting[key]?.cooldown?.until, lastSyncedAt: account?.lastSyncedAt ?? null, lastTriedAt: collectTriedRef.current.get(key) ?? null })) void collect(platform);
     }
   };
   const autoCollectKey = COLLECT_PLATFORMS.map((platform) => collectPrefs[platform].auto).join();
   useEffect(() => { autoCollectRef.current(); }, [autoCollectKey, directory, workspaceConnection]);
+  const biliCooldownUntil = collecting[collectKey("bilibili", directory?.bilibili?.activeId)]?.cooldown?.until;
+  useEffect(() => {
+    if (!biliCooldownUntil || !collectPrefs.bilibili.auto) return;
+    const timer = setTimeout(() => autoCollectRef.current("bilibili"), Math.max(0, biliCooldownUntil - Date.now()));
+    return () => clearTimeout(timer);
+  }, [biliCooldownUntil, collectPrefs.bilibili.auto]);
 
   useEffect(refreshDirectory, [collectorAccounts, space, activeView === "sources"]);
   const chooseAccount = async (p: WorkspacePlatform, id: string) => {

@@ -1,5 +1,5 @@
 import type { PersonalRecordType } from "../domain/personalRecords";
-import type { BilibiliListKey } from "./bilibili";
+import type { BilibiliCooldown, BilibiliListKey } from "./bilibili";
 import type { LoginPlatform } from "./contentWorkspace";
 import type { ExploreConnection } from "./explorer";
 import type { KuaishouRecordList } from "./kuaishou";
@@ -29,6 +29,7 @@ export interface CollectState {
   note: string | null;
   failed?: boolean;
   feedback?: FeedbackEntry;
+  cooldown?: BilibiliCooldown;
 }
 /** 一个账号一份采集状态：换号以后不会把上一个号的进度算到它头上。小黑盒同时只有一个号 */
 export const collectKey = (platform: CollectPlatform, accountId: string | null | undefined) =>
@@ -55,14 +56,14 @@ export function saveCollectPrefs(prefs: Record<CollectPlatform, CollectPrefs>, s
   try { storage?.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch { /* 存不了就只在这次打开时有效 */ }
 }
 
-/** 自动补读至少隔多久：B 站和小黑盒直接请求接口，快手的收藏要在后台开一次浏览器，隔久一点 */
-export const AUTO_COLLECT_GAP_MS: Record<CollectPlatform, number> = { bilibili: 5 * 60_000, heybox: 5 * 60_000, kuaishou: 30 * 60_000 };
+/** 自动补读的最短间隔。B 站另有采集器按账号保存的冷却时间。 */
+export const AUTO_COLLECT_GAP_MS: Record<CollectPlatform, number> = { bilibili: 30 * 60_000, heybox: 5 * 60_000, kuaishou: 30 * 60_000 };
 
 /** 这会儿要不要自动补读：开着、登录着、没在采、离上一次（采完或试过）够久 */
-export function shouldAutoCollect({ platform, auto, loggedIn, busy, lastSyncedAt, lastTriedAt, now = Date.now() }: {
-  platform: CollectPlatform; auto: boolean; loggedIn: boolean; busy: boolean; lastSyncedAt: string | null; lastTriedAt: number | null; now?: number;
+export function shouldAutoCollect({ platform, auto, loggedIn, busy, lastSyncedAt, lastTriedAt, cooldownUntil, now = Date.now() }: {
+  platform: CollectPlatform; auto: boolean; loggedIn: boolean; busy: boolean; lastSyncedAt: string | null; lastTriedAt: number | null; cooldownUntil?: number; now?: number;
 }): boolean {
-  if (!auto || !loggedIn || busy) return false;
+  if (!auto || !loggedIn || busy || (cooldownUntil && now < cooldownUntil)) return false;
   const last = Math.max(lastTriedAt ?? 0, lastSyncedAt ? Date.parse(lastSyncedAt) || 0 : 0);
   return now - last >= AUTO_COLLECT_GAP_MS[platform];
 }
@@ -70,6 +71,10 @@ export function shouldAutoCollect({ platform, auto, loggedIn, busy, lastSyncedAt
 // ---------- 采集 ----------
 
 type Job = { id: string; type?: "login" | "sync"; state: string; error?: string | null; message: string; full?: boolean; verified?: boolean } | null;
+export class CollectCooldownError extends Error {
+  readonly code = "bilibili_rate_limited";
+  constructor(readonly cooldown: BilibiliCooldown) { super(cooldown.message); }
+}
 const running = (job: Job) => job != null && ["starting", "login", "syncing"].includes(job.state);
 const finished = (job: Job) => job != null && ["done", "failed", "cancelled"].includes(job.state);
 export interface CollectControl { stopRequested: boolean; onStopFailed?: (message: string) => void }
@@ -83,7 +88,11 @@ export async function collectPlatform(connection: ExploreConnection, platform: C
   let start: () => Promise<{ job?: Job }>;
   if (platform === "bilibili") {
     const { api } = await workspacePacks.bilibili();
-    read = () => api.getBilibiliStatus(connection, accountId);
+    read = async () => {
+      const status = await api.getBilibiliStatus(connection, accountId);
+      if (status.cooldown && !running(status.job)) throw new CollectCooldownError(status.cooldown);
+      return status;
+    };
     start = () => api.startBilibiliSync(connection, accountId, lists as BilibiliListKey[], full);
   } else if (platform === "kuaishou") {
     const { api } = await workspacePacks.kuaishou();
@@ -146,18 +155,19 @@ export type PlatformRecord = { id: string; title: string; author: string | null;
 export type PlatformRecords = Record<PersonalRecordType, PlatformRecord[]>;
 
 /** 本机已存的这个账号的记录，只取画图和计数要用的几项 */
-export async function readPlatformRecords(connection: ExploreConnection, platform: CollectPlatform, accountId: string, signal?: AbortSignal): Promise<{ records: PlatformRecords; updatedAt: string | null }> {
+export async function readPlatformRecords(connection: ExploreConnection, platform: CollectPlatform, accountId: string, signal?: AbortSignal): Promise<{ records: PlatformRecords; updatedAt: string | null; cooldown?: BilibiliCooldown | null }> {
   const records: PlatformRecords = { watch_history: [], liked_videos: [], favorite_videos: [] };
   let updatedAt: string | null = null;
   if (platform === "bilibili") {
     const { api } = await workspacePacks.bilibili();
-    const { snapshot } = await api.getBilibiliStatus(connection, accountId, signal);
+    const { snapshot, cooldown } = await api.getBilibiliStatus(connection, accountId, signal);
     updatedAt = snapshot?.fetchedAt ?? null;
     for (const item of snapshot?.items ?? []) {
       const base = { id: item.bvid, title: item.title, author: item.author ?? null };
       if (item.sources.includes("history")) records.watch_history.push({ ...base, occurredAt: item.watchedAt ?? null });
       if (item.sources.includes("favorite")) records.favorite_videos.push({ ...base, occurredAt: item.favoritedAt ?? null });
     }
+    return { records, updatedAt, cooldown };
   } else if (platform === "kuaishou") {
     const { api } = await workspacePacks.kuaishou();
     const { snapshot } = await api.getKuaishouStatus(connection, accountId, signal);

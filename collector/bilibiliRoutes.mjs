@@ -286,7 +286,7 @@ export function createBilibiliRoutes({ dataDirectory, accountRegistry = null, co
         if (accountChanging) return routeError(409, "bilibili_busy", "账号管理操作尚未结束，请稍后重试。");
         const write = route === "/interact";
         if (write && !(body?.accountId ?? body?.account)) return routeError(400, "invalid_request", "互动操作须指定 B 站账号。");
-        return { status: 200, body: await service.runProtocol(accountId, operation, { signal, expectedMid: registryAccount?.uid, write }) };
+        return { status: 200, body: await service.runProtocol(accountId, operation, { signal, expectedMid: registryAccount?.uid, write, history: route === "/history/read" }) };
       }
       await retryPendingContent();
       const snapshotStatus = ["/login", "/sync", "/detail"].includes(route) ? await service.status(accountId) : null;
@@ -300,7 +300,10 @@ export function createBilibiliRoutes({ dataDirectory, accountRegistry = null, co
         }
         return { status: 202, body: { job: service.startLogin(accountId, { expectedMid, interactive }) } };
       }
-      if (method === "POST" && route === "/sync") return { status: 202, body: { job: service.startSync(accountId, { lists: body?.lists, expectedMid, full: body?.full !== false }) } };
+      if (method === "POST" && route === "/sync") {
+        if (snapshotStatus.cooldown) return routeError(429, "bilibili_rate_limited", snapshotStatus.cooldown.message);
+        return { status: 202, body: { job: service.startSync(accountId, { lists: body?.lists, expectedMid, full: body?.full !== false }) } };
+      }
       if (method === "POST" && route === "/cancel") return { status: 200, body: { ok: service.cancel(body?.jobId, accountId) } };
       if (method === "POST" && route === "/logout") return { status: 200, body: await service.logout(accountId) };
       if (method === "GET" && route === "/folders") {

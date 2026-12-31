@@ -5,12 +5,13 @@ import type { ExploreConnection } from "../../services/explorer";
 import { accountChoiceLabel, accountLabel, platformLabels, withPlatform, workspacePlatforms, workspaceRequest, type LoginPlatform, type WorkspacePlatform, type PlatformAccount, type PlatformDirectory } from "../../services/contentWorkspace";
 import { workspacePacks } from "../../platforms/workspacePacks";
 import { findTwinAccount, formatAccountAddedDay, type CollectorStatus } from "../../services/localCollector";
-import { COLLECT_LISTS, collectKey, readPlatformRecords, type CollectPlatform, type CollectPrefs, type CollectState, type PlatformRecords } from "../../services/platformCollect";
+import { COLLECT_LISTS, collectKey, readPlatformRecords, type CollectPlatform, type CollectPrefs, type CollectState } from "../../services/platformCollect";
 import { useContextMenu, type MenuEntry } from "./ContextMenu";
 import { contentStyles as style, SearchField } from "./ContentWorkspaceControls";
 import { ErrorLine, kit, Loading, SmallButton, Tabs } from "./CreatorKit";
 import { ease } from "./motion";
 import { douyinAccountLoginState, formatDate, platformReadActions, type ReadCommand } from "./setupModel";
+import { useCollectCooldown } from "./useCollectCooldown";
 import { workspaceColors as color, workspaceFonts as font } from "./workspaceTheme";
 
 const base = "/v1/platform-accounts";
@@ -108,7 +109,7 @@ const collectStateOf = (platforms: SetupPlatforms, platform: CollectPlatform): C
 function usePlatformRecords({ connection, directory }: SetupPlatforms, platform: CollectPlatform | null, busy: boolean) {
   const accountId = platform ? directory?.[platform]?.activeId ?? null : null;
   const key = connection && directory && platform ? [connection.baseUrl, platform, accountId].join("|") : null;
-  const [result, setResult] = useState<{ key: string; records: PlatformRecords; updatedAt: string | null; error?: string } | null>(null);
+  const [result, setResult] = useState<Awaited<ReturnType<typeof readPlatformRecords>> & { key: string; error?: string } | null>(null);
   useEffect(() => {
     if (!key) return undefined;
     const controller = new AbortController();
@@ -127,6 +128,7 @@ export function usePlatformCollect(platforms: SetupPlatforms) {
   const state = platform ? collectStateOf(platforms, platform) : undefined;
   const busy = Boolean(state?.busy);
   const stored = usePlatformRecords(platforms, platform, busy);
+  const cooldown = useCollectCooldown(state?.cooldown ?? stored?.cooldown);
   if (!platform) return null;
   const label = platformLabels[platform];
   const account = activeAccount(platforms.directory, platform);
@@ -144,16 +146,16 @@ export function usePlatformCollect(platforms: SetupPlatforms) {
       if (next.length) platforms.onChangePrefs(platform, { lists: next });
     },
     counts: options.map(option => ({ label: option.label, value: stored?.records[option.record].length ?? 0 })),
-    actions: platformReadActions({ busy, full: Boolean(state?.full), stopping: Boolean(state?.stopping), disabled: platforms.disabled || !platforms.connection }),
+    actions: platformReadActions({ busy, full: Boolean(state?.full), stopping: Boolean(state?.stopping), disabled: platforms.disabled || !platforms.connection || Boolean(loggedIn && cooldown && !busy) }),
     run: (command: ReadCommand) => {
       if (command === "stop-sync") platforms.onStopCollect(platform);
       else if (!loggedIn) platforms.onLogin(platform);
       else platforms.onCollect(platform, command === "start-full");
     },
-    auto: { on: auto && loggedIn, disabled: !loggedIn, state: !loggedIn ? "未登录" : auto ? "已开启" : "已暂停", toggle: () => platforms.onChangePrefs(platform, { auto: !auto }) },
+    auto: { on: auto && loggedIn, disabled: !loggedIn, state: !loggedIn ? "未登录" : !auto ? "已暂停" : cooldown ? "冷却中" : "已开启", toggle: () => platforms.onChangePrefs(platform, { auto: !auto }) },
     failed: Boolean(state?.failed) && !busy,
     feedback: state?.feedback,
-    hint: state?.note || stored?.error || (!loggedIn ? `${account?.lastSyncedAt ? "登录失效或已退出，重新登录后" : "登录后"}才能采集${names}，记录只存在这台电脑上。`
+    hint: (loggedIn && !busy && cooldown?.message) || state?.note || stored?.error || (!loggedIn ? `${account?.lastSyncedAt ? "登录失效或已退出，重新登录后" : "登录后"}才能采集${names}，记录只存在这台电脑上。`
       : `${account!.lastSyncedAt ? `${formatDate(account!.lastSyncedAt)} 采集过` : "还没采集过"}。${platform === "kuaishou" ? "快手网页版没有观看历史，只能采集喜欢和收藏。" : `采集到的${names}会进内容库和专题。`}`),
   };
 }

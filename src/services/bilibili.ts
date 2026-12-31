@@ -74,7 +74,8 @@ export interface BilibiliJob {
   finishedAt: string | null;
 }
 
-export interface BilibiliStatus { account: BilibiliAccount | null; snapshot: BilibiliSnapshot | null; job: BilibiliJob | null }
+export interface BilibiliCooldown { until: number; message: string }
+export interface BilibiliStatus { account: BilibiliAccount | null; snapshot: BilibiliSnapshot | null; job: BilibiliJob | null; cooldown?: BilibiliCooldown | null }
 
 const activeStates = new Set<BilibiliJob["state"]>(["starting", "login", "syncing"]);
 export const bilibiliJobActive = (job: BilibiliJob | null | undefined) => Boolean(job && activeStates.has(job.state));

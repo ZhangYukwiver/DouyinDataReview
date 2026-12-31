@@ -15,6 +15,7 @@ import { ws } from "./motion";
 import { GalleryWithDetail, LibraryMediaGallery, type GalleryItem } from "./LibraryMediaGallery";
 import { LibraryLayoutSwitch, type LibraryLayout } from "./LibraryMediaTile";
 import { GallerySearch, GalleryTabs, LoginGate } from "./ContentWorkspaceControls";
+import { useCollectCooldown } from "./useCollectCooldown";
 
 type Props = { connection: ExploreConnection | null; accountId?: string; onOpenSettings: () => void; enabled?: boolean;
   onAccountChanged?: () => void; /** 登录、换号、退出都在「账号与采集」 */ onAccounts: (login: boolean) => void; onOpenAuthor?: (mid: string) => void };
@@ -32,6 +33,7 @@ export function BilibiliWorkspace({ connection: given, accountId = "default", on
   const token = given?.token;
   const connection = useMemo(() => baseUrl && token ? { baseUrl, token } : null, [baseUrl, token]);
   const [status, setStatus] = useState<BilibiliStatus | null>(null);
+  const cooldown = useCollectCooldown(status?.cooldown);
   const [tab, setTab] = useState<Tab>("history");
   const [historyView, setHistoryView] = useState<"local" | "online">("online");
   const [onlineRevision, setOnlineRevision] = useState(0);
@@ -52,7 +54,11 @@ export function BilibiliWorkspace({ connection: given, accountId = "default", on
     if (!connection) return Promise.resolve();
     const controller = new AbortController();
     return getBilibiliStatus(connection, accountId, controller.signal).then(value => {
-      if (expectedGeneration === viewGeneration.current) { setStatus(value); setError(""); }
+      if (expectedGeneration === viewGeneration.current) {
+        setStatus(value);
+        if (value.cooldown) setHistoryView("local");
+        setError("");
+      }
       return value;
     }, cause => {
       if (expectedGeneration === viewGeneration.current && !controller.signal.aborted) setError(message(cause, "读取 B 站状态失败。"));
@@ -122,11 +128,12 @@ export function BilibiliWorkspace({ connection: given, accountId = "default", on
   </View>;
 
   const cachedHistory = tab === "history" && historyView === "online" && Boolean(status && !account && tabItems.length);
-  const online = tab === "likes" ? "likes" : tab === "live" ? liveView : tab === "history" && historyView === "online" && !cachedHistory ? "history" : null;
+  const online = tab === "likes" ? "likes" : tab === "live" ? liveView : tab === "history" && historyView === "online" && !cachedHistory && !cooldown ? "history" : null;
 
   const header = <>
     <GalleryTabs options={tabs} value={tab} onChange={value => { setTab(value); setQuery(""); }} />
-    {tab === "history" ? <Tabs value={historyView} options={[{ value: "online", label: "在线历史" }, { value: "local", label: "本地记录" }]} onChange={setHistoryView} /> : null}
+    {tab === "history" && (cooldown ? <Text style={kit.muted}>采集暂停期间显示本地记录。</Text>
+      : <Tabs value={historyView} options={[{ value: "online", label: "在线历史" }, { value: "local", label: "本地记录" }]} onChange={setHistoryView} />)}
     {cachedHistory && <Text style={kit.muted}>当前未登录 B 站，显示已同步的观看历史。</Text>}
     {tab === "live" ? <Tabs value={liveView} options={[{ value: "following", label: "关注开播" }, { value: "liveHistory", label: "直播历史" }]} onChange={setLiveView} /> : null}
     {folders.length > 0 && tab === "favorites" ? <Tabs value={folderId} options={[{ value: "all", label: `全部收藏（${tabItems.length}）` }, ...folders.map((folder: BilibiliFolder) => ({ value: folder.id, label: `${folder.title}（${folder.mediaCount}）` }))]} onChange={setFolderId} /> : null}
@@ -147,7 +154,7 @@ export function BilibiliWorkspace({ connection: given, accountId = "default", on
       {account ? (
         <>
           <Text style={kit.muted}>已登录 · {status?.snapshot?.fetchedAt ? `上次同步 ${when(status.snapshot.fetchedAt)}` : "尚未同步"}</Text>
-          <SmallButton label={syncActive ? "正在同步…" : "同步收藏和历史"} disabled={busy || active} onPress={() => run(() => startBilibiliSync(connection, accountId))} />
+          <SmallButton label={syncActive ? "正在同步…" : "同步收藏和历史"} disabled={busy || active || Boolean(cooldown)} onPress={() => run(() => startBilibiliSync(connection, accountId))} />
           <SmallButton label="管理账号" onPress={() => onAccounts(false)} />
         </>
       ) : (
@@ -168,7 +175,8 @@ export function BilibiliWorkspace({ connection: given, accountId = "default", on
     </>}
     {status?.job?.type === "sync" && (active || status.job.state === "done") ? <Text style={kit.muted} accessibilityLiveRegion="polite">{status.job.message}</Text> : null}
     {error ? <ErrorLine text={error} onRetry={() => void reload().catch(() => undefined)} />
-      : failedSync ? <ErrorLine feedback={{ operation: "sync", platform: "bilibili", code: failedSync.error, mode: failedSync.full ? "full" : "incremental" }} text={`同步失败：${failedSync.message}`} onRetry={() => {
+      : cooldown ? <Text style={kit.muted} accessibilityLiveRegion="polite">{cooldown.message}</Text>
+      : failedSync ? <ErrorLine feedback={{ operation: "sync", platform: "bilibili", code: failedSync.error, mode: failedSync.full ? "full" : "incremental" }} text={failedSync.error === "bilibili_rate_limited" && status?.cooldown !== undefined ? "上次同步被 B 站限制，现在可以继续读取。" : `同步失败：${failedSync.message}`} onRetry={() => {
         if (!account) onAccounts(true);
         else if (!busy) run(() => startBilibiliSync(connection, accountId, failedSync.lists, failedSync.full));
       }} /> : null}
