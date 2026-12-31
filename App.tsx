@@ -2640,7 +2640,8 @@ function AppContent() {
           storyStyle={storyStyle}
           onOpenPreferences={openPreferences}
           consumer={{
-            identity,
+            // 首次直接导入后可以打开消息。用途只在这份档案打开期间临时沿用默认选择。
+            identity: identity ?? (archiveMode ? ["viewer"] : null),
             searchConnection: !archiveMode && !switchingAccount && canReadCollector(collectorStatus, "videos") ? workspaceConnection : null,
             onChangeIdentity: (next) => { setIdentity(next); saveIdentity(next); },
             feedShown,
