@@ -46,8 +46,8 @@ body.inst *,body.inst *::before,body.inst *::after{transition:none!important;ani
 .brand i{width:20px;height:20px;flex:none;border-radius:50%;background:radial-gradient(circle,#0b0b0c 0 2px,var(--org) 2.5px 5px,#0b0b0c 5.5px 6.2px,var(--org) 6.8px)}
 .brand b{font:26px/1 HNCB;letter-spacing:0;color:#fff;flex:none;padding-top:2px}
 .brand span{font:13px LTD,var(--cjk);letter-spacing:.08em;text-transform:none;color:rgba(237,233,224,.7);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.steps{display:flex;gap:6px;margin:0 auto}
-.steps button{display:flex;align-items:baseline;gap:8px;padding:7px 15px 6px;border:1px solid rgba(255,255,255,.13);border-radius:999px;font:13px LTD,var(--cjk);letter-spacing:.12em;color:rgba(255,255,255,.55);transition:.3s}
+.steps{display:flex;flex:none;gap:6px;margin:0 auto;white-space:nowrap}
+.steps button{display:flex;align-items:baseline;gap:8px;padding:7px 15px 6px;border:1px solid rgba(255,255,255,.13);border-radius:999px;font:13px LTD,var(--cjk);letter-spacing:.12em;color:rgba(255,255,255,.55);transition:background-color .3s,border-color .3s,color .3s}
 .steps button:hover{color:#fff;border-color:rgba(255,255,255,.35)}
 .steps em{font:16px/1 DINC;font-style:normal;letter-spacing:0}
 .steps small{font:10px ANC;letter-spacing:.2em}
@@ -260,12 +260,13 @@ body.playing .pl-ss i{background:var(--org);box-shadow:0 0 10px var(--org)}
 .v1 em i{width:7px;height:7px;background:var(--yel);border-radius:50%;box-shadow:0 0 8px var(--yel);animation:blink 1.2s steps(2) infinite}
 @keyframes blink{50%{opacity:.15}}
 .v2{position:relative;height:140px}
-.v2 s,.v2 b{position:absolute;left:0;top:14px;font:142px/1 DINC;letter-spacing:.01em;text-decoration:none;font-weight:normal;white-space:nowrap}
+.v2 s,.v2 b{position:absolute;left:0;top:14px;font:142px/1 DINC,sans-serif;letter-spacing:.01em;text-decoration:none;font-weight:normal;white-space:nowrap}
+.v2>*,.rd>b,.rd>s{width:max-content;transform-origin:left center;transform:scaleX(var(--digit-scale,1))}
 .v2 s{color:rgba(255,77,0,.08);text-shadow:none}
 .v3{min-width:0}
-.v3 div{position:relative;display:flex;align-items:baseline;gap:10px}
-.v3 div s{position:absolute;left:0;top:0;font:64px/1 DINC;color:rgba(255,77,0,.08);text-decoration:none;text-shadow:none}
-.v3 div b{position:relative;font:64px/1 DINC;letter-spacing:.01em;font-weight:normal}
+.v3 div{position:relative;display:flex;flex-wrap:wrap;align-items:baseline;gap:0 10px}
+.v3 div s{position:absolute;left:0;top:0;font:64px/1 DINC,sans-serif;color:rgba(255,77,0,.08);text-decoration:none;text-shadow:none}
+.v3 div b{position:relative;font:64px/1 DINC,sans-serif;letter-spacing:.01em;font-weight:normal;white-space:nowrap}
 .v3 div span{font:13px LTD,var(--cjk);color:#FF8B55;white-space:nowrap}
 .v3 p{font:12.5px/1.75 LTD,var(--cjk);white-space:nowrap;color:#d66a3a;letter-spacing:.02em;overflow:hidden;text-overflow:ellipsis}
 .v3 p b{font:16px DINC;color:#FF7A3C;letter-spacing:.04em;font-weight:normal}
@@ -287,6 +288,7 @@ body.playing .pl-ss i{background:var(--org);box-shadow:0 0 10px var(--org)}
 .brk{position:absolute;left:46px;right:18px;top:192px;height:12px;font:9.5px ANC;letter-spacing:.2em;color:var(--org)}
 .brk i{position:absolute;top:0;height:7px;border:1px solid rgba(255,77,0,.7);border-top:0}
 .brk span{position:absolute;top:2px;background:#16171a;padding:0 6px;white-space:nowrap}
+.vus{display:contents}
 .p-vu{left:648px;top:470px;width:250px;height:156px}
 .p-vu.r{left:910px}
 .face{position:absolute;left:12px;top:12px;right:12px;height:104px;border-radius:5px;overflow:hidden;background:radial-gradient(ellipse at 50% 110%,#FFF3D6,#EAD9AE 60%,#C9B27E);box-shadow:inset 0 0 0 1px rgba(0,0,0,.7),inset 0 4px 12px rgba(0,0,0,.35)}
@@ -534,12 +536,43 @@ body.playing .pl-ss i{background:var(--org);box-shadow:0 0 10px var(--org)}
 .row .ph2{display:inline-block;margin-top:6px;font:11px LTD,var(--cjk);color:rgba(11,11,12,.55);border:1px dashed rgba(11,11,12,.4);border-radius:4px;padding:10px 14px}
 .empty{padding:60px 0;text-align:center;font:14px/1.8 LTD,var(--cjk);color:rgba(11,11,12,.6)}
 
+/* ================= SCENE 4 · BACK COVER ================= */
+/* 封底直接按视口适配，预览和下载使用同一张图。 */
+body[data-scene="4"] #stage{inset:0;transform:none;width:100%!important;height:100%!important}
+body[data-scene="4"] .brand{height:100%}
+body[data-scene="4"] :is(#tp,#hPair,#grain,#vign,#lib,#shade,.scene:not(#s4)),body.clean :is(#hud,.cover-actions){display:none}
+#s4{display:none;background:#0b0b0d}
+#s4.on{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;padding:70px 14px 20px;transition:none}
+#coverView{min-height:0;width:100%;flex:1;display:flex;align-items:center;justify-content:center;cursor:zoom-in}
+#poster{display:block;max-width:100%;max-height:100%;box-shadow:0 10px 36px #0009;-webkit-touch-callout:default}
+.cover-actions{display:flex;gap:12px;align-items:center;justify-content:center}
+.cover-actions>*{display:flex;align-items:center;gap:8px;justify-content:center;height:44px;padding:0 22px;border-radius:99px;border:1px solid #ffffff50;font:15px LTD,var(--cjk);color:var(--paper);text-decoration:none}
+.cover-actions>*:hover{border-color:var(--paper)}
+#saveCover{background:var(--org);border-color:transparent;font-weight:700;color:var(--ink)}
+#saveCover:hover{background:#ff7337}
+body.clean #s4{padding:0;background:#000}
+body.clean #coverView{cursor:zoom-out;outline:none}
+@media(max-width:1120px){body[data-scene="4"] :is(.brand,.spec){display:none}}
+@media(max-width:699px){
+ body[data-scene="4"] #hud{justify-content:center}
+ body[data-scene="4"] .steps{justify-content:space-around;width:100%}
+ #s4.on{padding:58px 10px max(14px,env(safe-area-inset-bottom));gap:14px}
+ .cover-actions>*{font-size:14px;padding:0 16px}
+}
 /* ================= MOBILE ================= */
 body.m #hud{height:46px;padding:0 12px;gap:8px;background:rgba(10,10,12,.82);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px)}
 body.m .brand{width:auto;flex:1}
 body.m .brand span,body.m .spec,body.m .steps small{display:none}
 body.m .steps{margin:0;gap:4px}
-body.m .steps button{padding:6px 9px 5px;font-size:12px;gap:5px}
+body.m .steps button{padding:6px 7px 5px;font-size:12px;gap:4px}
+@media(max-width:319px){
+ body[data-scene="4"] #hud{padding-inline:6px}
+ body[data-scene="4"] .steps button{flex:1;justify-content:center;gap:2px;padding-inline:0;letter-spacing:0}
+ body[data-scene="4"] .steps em{font:700 11px/1 Arial,sans-serif}
+ .cover-actions{gap:6px}
+ .cover-actions>*{padding-inline:8px;font-size:13px;white-space:nowrap}
+}
+body.m .brand i{display:none}
 body.m #hud{background:#0b0b0d;backdrop-filter:none;-webkit-backdrop-filter:none}
 body.m #tp{left:10px;right:10px;bottom:10px;gap:10px;background:#141417;backdrop-filter:none;-webkit-backdrop-filter:none}
 body.m #tp::before{content:'';position:absolute;left:-10px;right:-10px;top:-22px;bottom:-10px;z-index:-1;pointer-events:none;background:linear-gradient(180deg,transparent,#08080a 22px)}
@@ -582,7 +615,7 @@ body.m .v1 em{margin:0 0 0 auto}
 body.m .v2{height:96px}
 body.m .v2 s,body.m .v2 b{font-size:80px;top:12px}
 body.m .v3 div b,body.m .v3 div s{font-size:40px}
-body.m .v3 div{flex-wrap:wrap;gap:0 6px}
+body.m .v3 div{column-gap:6px}
 body.m .v3 div span{font-size:11px}
 body.m .v3 p{font-size:10.5px;line-height:1.6;letter-spacing:0}
 body.m .v3 p b{font-size:13px}
@@ -599,7 +632,7 @@ body.m .bar:nth-child(odd) span{visibility:hidden}
 body.m .bar.peak span{visibility:visible}
 body.m .brk{left:36px;right:12px;font-size:8px;letter-spacing:.1em}
 body.m .vus{display:grid;grid-template-columns:1fr 1fr;gap:10px;width:366px}
-body.m .vus .pn{width:auto;height:136px}
+body.m .vus .pn{position:relative;inset:auto;width:auto;height:136px}
 body.m .face{height:76px;left:10px;right:10px;top:10px}
 body.m .vr{left:10px;right:10px;gap:6px;flex-wrap:wrap;bottom:6px}
 body.m .vr em{font-size:17px}
@@ -677,7 +710,7 @@ export function vinylBody(source?: LocalChatSource) {
  <div id="stage">
   <header id="hud">
    <div class="brand"><i></i><b id="hAlbum"></b><span id="hPair"></span></div>
-   <nav class="steps" aria-label="场景"><button data-go="1"><em>01</em>封套<small>SLEEVE</small></button><button data-go="2"><em>02</em>唱机<small>DECK</small></button><button data-go="3"><em>03</em>歌词纸<small>LYRICS</small></button></nav>
+   <nav class="steps" aria-label="场景"><button data-go="1"><em>01</em>封套<small>SLEEVE</small></button><button data-go="2"><em>02</em>唱机<small>DECK</small></button><button data-go="3"><em>03</em>歌词纸<small>LYRICS</small></button><button data-go="4"><em>04</em>封底<small>BACK</small></button></nav>
    <div class="spec">LP · 33⅓ RPM · STEREO · <span id="hCat"></span> · <b>1 OF 1</b></div>
   </header>
   <section class="scene intro" id="s1" aria-label="封套">
@@ -744,7 +777,7 @@ export function vinylBody(source?: LocalChatSource) {
     <div class="ph"><span class="lbl">24H Spectrum Analyzer · <u>每小时消息量</u></span><span class="pk" id="specPk"></span></div>
     <div class="yax" id="yax"></div><div class="bars" id="bars"></div><div class="brk" id="brk"></div>
    </div>
-   <div class="vus" style="display:contents">
+   <div class="vus">
     <div class="pn p-vu" id="vuL"><div class="face"><svg viewBox="0 0 226 104"></svg></div><div class="vr"></div></div>
     <div class="pn p-vu r" id="vuR"><div class="face"><svg viewBox="0 0 226 104"></svg></div><div class="vr"></div></div>
    </div>
@@ -768,6 +801,13 @@ export function vinylBody(source?: LocalChatSource) {
    <div class="clock"><b id="clk">--:--</b><span id="clkd"></span></div>
    <div class="wave"><canvas id="wave" aria-label="当天的消息密度，点击跳到对应时刻"></canvas><div class="wl"><span id="w0"></span><b id="wt"></b><span id="w1"></span></div></div>
   </section>
+  <section class="scene" id="s4" aria-label="封底">
+   <button id="coverView" aria-label="查看纯图" aria-describedby="poster"><img id="poster" alt="双人黑胶封底"></button>
+   <div class="cover-actions">
+    <button id="previewCover">纯图预览</button>
+    <a id="saveCover" download="双人黑胶-封底.png"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>保存封底 PNG</a>
+   </div>
+  </section>
   <footer id="tp">
    <button id="play" aria-label="播放 / 暂停"><i></i></button>
    <div class="tinfo"><b id="tpT"></b><span id="tpS" data-full></span></div>
@@ -777,7 +817,7 @@ export function vinylBody(source?: LocalChatSource) {
    <button class="tb" id="mute" data-key="${source ? "local.vinyl.mute" : "dy2.vinyl.mute"}" aria-label="静音" aria-pressed="false" title="静音 (M)"><i></i></button>
    <button class="tb tx${source ? " local" : ""}" id="pickb" title="临时换一首本机的歌，只在这次打开时有效">♪ 换曲</button><input id="pick" type="file" accept="audio/*" hidden>
    <button id="openlib" aria-label="全部原声与搜索"><i></i>全部原声<em id="libN"></em></button>
-   <div class="tnav"><button data-step="-1" aria-label="上一场景">←</button><span id="tpN">01 / 03</span><button data-step="1" aria-label="下一场景">→</button></div>
+   <div class="tnav"><button data-step="-1" aria-label="上一场景">←</button><span id="tpN">01 / 04</span><button data-step="1" aria-label="下一场景">→</button></div>
   </footer>
   <div id="shade"></div>
   <aside id="lib" aria-label="全部原声">
@@ -1027,6 +1067,15 @@ function buildDeck(){
   $("#cA").append(h("li",{class:"side",text:"SIDE A · 高光片段"}));$("#cB").append(h("li",{class:"side",text:"SIDE B · 纪录"}));
   var a=h("ol"),b=h("ol");fillList(a,sideA,true,"消息还不够，挑不出高光片段。可以直接去歌词纸从头听。");fillList(b,sideB,true,"还没有可以刻上去的纪录。");
   $("#cA").append.apply($("#cA"),Array.from(a.children));$("#cB").append.apply($("#cB"),Array.from(b.children));
+}
+// 没有 DIN 窄体时，用实际字宽给相邻读数让位。整组数字与暗底一起缩放，不影响逐字滚动。
+function fitDeckDigits(){
+  $$(".v2,.rd").forEach(function(cell){
+    var value=cell.querySelector("b"),other=cell.querySelector("small");
+    var end=other?other.offsetLeft-6:cell.clientWidth-value.offsetLeft;
+    var width=Math.max(value.offsetWidth,cell.querySelector("s").offsetWidth);
+    if(width)cell.style.setProperty("--digit-scale",Math.min(1,(end-value.offsetLeft-1)/width));
+  });
 }
 /** 唱机亮起来的时候，读数屏上的数字逐位滚进来。 */
 function deckIn(){if(calm()||RM.matches)return;$$("#vHour,#vPeak,#specPk b,.vr em,.vr span,.rd b,.strip em,.pad em").forEach(function(el,k){flap(el,el._t==null?el.textContent:el._t,.5,260+k%10*34)})}
@@ -1326,7 +1375,8 @@ function tickLyrics(dt){
       var nx=st.cur+1,nb=pos>st.hold+4?BT.nextGrid(au.bt,1):st.lb+st.hold,rest=core.groupOf(nx)===core.groupOf(st.cur)?BT.restBeats(core.gap(nx)):2;
       if(au.ac&&au.ac.state==="running"){au.log.push({i:nx,beat:nb,due:BT.beatTime(au.t0,au.bpm,nb),at:au.ac.currentTime});if(au.log.length>400)au.log.shift()}
       setCur(nx,false,nb+rest);pos=au.bt-st.lb;
-    }else setPlay(false);
+    }else if(lib.open||document.querySelector(".lightbox"))setPlay(false);
+    else return go(4);
   }
   var m=M[st.cur],n=nodes.get(st.cur);
   // 扫光跟着拍子匀速前进；刚换过来的句子带着原来的亮度，差值在三四百毫秒里衰减掉，不会一帧跳回零。
@@ -1395,19 +1445,107 @@ function buildLib(){
   $("#openlib").onclick=openLib;$("#libx").onclick=closeLib;$("#shade").onclick=closeLib;
 }
 
+/* ---------- scene 4 · 封底：只从统计里取日期、时间和计数，不画聊天原文、昵称或头像。 ---------- */
+function buildCover(){
+  var poster=$("#poster");
+  if(poster.hasAttribute("src"))return;
+  var count=S.total-S.system,day=S.busiestDay,period=meta.startDate&&meta.endDate?
+    (meta.startDate===meta.endDate?meta.startDate:meta.startDate+"  —  "+meta.endDate).replace(/-/g,"."):"日期未记录";
+  var caption=PK==null?(count?"这些消息没有留下时间":"这张唱片还是空白的"):TOTAL===1?"这条消息所在的时段":"我们最常在这个时间聊天";
+  var stats=[["聊天消息 · 条",num(count)],["聊天天数 · 天",TOTAL?num(meta.activeDays):"—"],["最长连续 · 天",S.longestRun?num(S.longestRun.days):"—"]];
+  var rows=[["最热闹的一天",day?mmdd(day.date)+"  /  "+num(day.count)+" 条":"—"],
+    ["最晚一条消息",core.time(S.latest)||"—"],["分享作品",num(S.shares.count)+" 次"]];
+  var closing=count?"唱片有两面，我们还有明天。":"下一句，等你来写。";
+  var cv=h("canvas",{width:1620,height:2160}),x=cv.getContext("2d");
+  x.scale(1.5,1.5);
+  var paper="#ECE6D8",blue="#0029D6",orange="#FF4D00",ink="#0B0B0C",yellow="#E4FF1A";
+  var heavy="HNCB,Impact,Arial,sans-serif",narrow="DINC,Impact,Arial,sans-serif",zh="LTH,'PingFang SC','Microsoft YaHei',sans-serif";
+  function rect(l,t,w,h,c){x.fillStyle=c;x.fillRect(l,t,w,h)}
+  function disc(cx,cy,r,c){x.beginPath();x.arc(cx,cy,r,0,2*Math.PI);x.fillStyle=c;x.fill()}
+  // 以字面实际边界对齐。长数字只压缩宽度，避免不同系统的本机字体切掉字头或单位。
+  function print(text,l,t,w,height,font,color,align,tracking){
+    if(text==="—")return rect(l+(w-height)*(align==="right"?1:.5),t+.44*height,height,.12*height,color);
+    x.save();x.font="900 200px "+font;
+    if(tracking)x.letterSpacing=tracking+"px";
+    var m=x.measureText(text),tw=m.actualBoundingBoxLeft+m.actualBoundingBoxRight,th=m.actualBoundingBoxAscent+m.actualBoundingBoxDescent;
+    var width=align?Math.min(w,height*tw/th):w;
+    x.translate(l+(w-width)*(align==="right"?1:align==="center"?.5:0),t);
+    x.scale(width/tw,height/th);x.fillStyle=color;x.fillText(text,m.actualBoundingBoxLeft,m.actualBoundingBoxAscent);x.restore();
+  }
+  rect(0,0,1080,1440,paper);
+  disc(60,33,24,ink);disc(60,33,10,paper);disc(60,33,2,ink);
+  print("双人黑胶",97,14,148,36,zh,ink);
+  print("SIDE B",618,18,90,27,narrow,ink);print("33⅓ RPM   •   STEREO",766,18,284,27,narrow,ink);
+  rect(22,63,1036,4,ink);
+  x.save();x.beginPath();x.rect(0,67,1080,568);x.clip();
+  var recordX=1018,recordRadius=352;
+  disc(recordX,379,recordRadius,orange);
+  for(var r=recordRadius-12;r>115;r-=10){x.beginPath();x.arc(recordX,379,r,0,2*Math.PI);x.lineWidth=1.5;x.strokeStyle="#871c00";x.stroke()}
+  disc(recordX,379,110,ink);disc(recordX,379,15,paper);
+  x.translate(956,555);x.rotate(-.21);
+  x.beginPath();x.roundRect(-108,-36,216,72,12);x.fillStyle=yellow;x.fill();
+  print("1 OF 1",-74,-20,148,40,heavy,ink);x.restore();
+  // 标题和说明共用唱片左侧的安全宽度，字面到唱片边缘至少留 36px。
+  var titleWidth=recordX-recordRadius-36-30;
+  print(PK==null?"SIDE B":album,30,101,titleWidth,370,heavy,blue);
+  print(caption,30,503,titleWidth,49,zh,ink,"left",6);
+  print(period,31,574,500,28,narrow,ink,meta.startDate!==meta.endDate?null:"left",18);
+  rect(0,635,1080,243,blue);
+  stats.forEach(function(item,i){
+    if(i)rect(360*i-2,661,4,193,paper);
+    print(item[1],360*i+36,670,288,120,heavy,paper,"center");
+    print(item[0],360*i+40,814,280,33,zh,paper,"center",6);
+  });
+  rows.forEach(function(item,i){
+    var y=919+i*93;
+    print("A"+(i+1),35,y,60,43,narrow,orange);
+    print(item[0],138,y,336,46,zh,ink,"left");
+    print(item[1],506,y,544,46,heavy+","+zh,ink,"right");
+    rect(24,y+70,1032,2,ink);
+  });
+  print(closing,30,1226,944,77,zh,ink,"left",6);
+  x.save();x.translate(1035,1242);
+  for(var a=0;a<3;a++){rect(-4,-20,8,40,orange);x.rotate(Math.PI/3)}x.restore();
+  rect(23,1348,1034,3,ink);
+  print(catalog,34,1383,226,23,narrow,ink,null,38);
+  print("ONE OF ONE",423,1383,234,23,narrow,ink,null,38);
+  var rand=rng(23);
+  for(var p=806;p<1052;){var bar=2+Math.floor(rand()*7);rect(p,1368,bar,52,ink);p+=bar+2+Math.floor(rand()*5)}
+  // 同一块纸纹平铺，保存的图片不依赖页面上的动态噪点层。
+  var tile=h("canvas",{width:180,height:180}),tx=tile.getContext("2d");
+  for(var k=0;k<7500;k++){tx.fillStyle=rand()<.5?"#0000000b":"#ffffff0f";tx.fillRect(rand()*180,rand()*180,1.5,1.5)}
+  x.fillStyle=x.createPattern(tile,"repeat");x.fillRect(0,0,1080,1440);
+  poster.alt=[PK==null?"SIDE B":album,caption,period].concat(stats.concat(rows).map(function(item){return item.join(" ")}),closing).join("，");
+  $("#saveCover").href=poster.src=cv.toDataURL("image/png");
+}
+
 /* ---------- transport / scenes ---------- */
-var armA=0,ang=0,w=0,last=performance.now(),acc=0;
+var armA=0,ang=0,w=0,last=performance.now(),acc=0,playTimer;
+const reportTitle=document.title;
+function previewCover(on){
+  document.body.classList.toggle("clean",on);
+  $("#coverView").setAttribute("aria-label",on?"退出纯图预览":"查看纯图");
+}
 function setPlay(p){st.playing=p;document.body.classList.toggle("playing",p);if(au.ac){if(p)au.ac.resume();else au.ac.suspend()}$("#arm").style.setProperty("--a",(p?armA:0)+"deg")}
 function go(n,inst){
-  n=Math.max(1,Math.min(3,n));st.scene=n;document.body.dataset.scene=n;
+  clearTimeout(playTimer);
+  var fromCover=st.scene===4;
+  if(fromCover)previewCover(false);
+  n=Math.max(1,Math.min(4,n));st.scene=n;document.body.dataset.scene=n;
+  document.title=n===4?album+" · 双人黑胶封底":reportTitle;
   $$(".scene").forEach(function(s){s.classList.toggle("on",s.id==="s"+n)});
-  $$(".steps button").forEach(function(a){a.classList.toggle("on",+a.dataset.go===n)});
+  $$(".steps button").forEach(function(a){var on=+a.dataset.go===n;a.classList.toggle("on",on);a.setAttribute("aria-current",on?"step":"false")});
+  if(n===4){setPlay(false);closeLib();buildCover();return}
+  if(fromCover)fit();
+  // 从封底回看时保留播放位置，避免最后一句立刻又翻回封底。
+  if(n===3&&fromCover&&st.cur>=0){st.lb=BT.nextGrid(au.bt,1);return}
   if(n===3&&st.cur<0&&M.length)setCur(sideA[0]?sideA[0].index:0,true);
   if(n===2)deckIn();
-  if(n===1)setPlay(false);else if(inst)setPlay(true);else{setPlay(false);setTimeout(function(){if(st.scene===n&&!lib.open)setPlay(true)},n===2?700:250)}
+  if(n===1)setPlay(false);else if(inst)setPlay(true);else{setPlay(false);playTimer=setTimeout(function(){if(st.scene===n&&!lib.open)setPlay(true)},n===2?700:250)}
 }
 function tp(){
-  var n=st.scene,mob=document.body.classList.contains("m"),bpm=Math.round(au.bpm)+" BPM",note=performance.now()<au.noteT?au.note:"",T=$("#tpT"),S2=$("#tpS"),C=$("#tpC");flap($("#tpN"),"0"+n+" / 03");
+  var n=st.scene,mob=document.body.classList.contains("m"),bpm=Math.round(au.bpm)+" BPM",note=performance.now()<au.noteT?au.note:"",T=$("#tpT"),S2=$("#tpS"),C=$("#tpC");flap($("#tpN"),"0"+n+" / 04");
+  if(n===4)return;
   if(n===1){flap(T,"SIDE A · 未拆封");flap(S2,note||"SEALED · NEEDLE UP");flap(C,"--:--");return}
   if(st.cur<0){flap(T,album+" · "+pair);flap(S2,note||(st.playing?(mob?"33⅓ RPM · "+bpm:"NOW SPINNING · 33⅓ RPM · "+bpm):"PAUSED · NEEDLE UP"));flap(C,"--:--");return}
   var at=num(st.cur+1)+" / "+num(M.length);
@@ -1442,6 +1580,8 @@ function fit(){
   if(!m){SC=Math.min(innerWidth/1440,innerHeight/900);stage.style.width="1440px";stage.style.height="900px";stage.style.setProperty("--s",SC);stage.style.setProperty("--sh","900px");K={cy:330}}
   else{var s=SC=innerWidth/390,sh=innerHeight/s;stage.style.width="390px";stage.style.height=sh+"px";stage.style.setProperty("--s",s);stage.style.setProperty("--sh",sh+"px");K={cy:(sh-304)*.42}}
   document.body.classList.toggle("short",m&&innerHeight/(innerWidth/390)<780);
+  if(st.scene===4)return;
+  fitDeckDigits();
   fitText($("#ttlA"),44,22);fitText($("#ttlB"),44,22);
   if(st.cur>=0){quiet=true;setCur(st.cur,true,st.lb);quiet=false}
 }
@@ -1451,6 +1591,8 @@ window.__report={core:core,go:function(n){document.body.classList.add("inst");$(
   audio:function(){var a=au.ac;return{state:a?a.state:"none",now:a?a.currentTime:null,bpm:au.bpm,t0:au.t0,bt:au.bt,lb:st.lb,hold:st.hold,mode:au.mode,muted:au.muted,custom:!!au.custom,log:au.log.slice(),frames:au.frames.slice(),
     level:au.fft?Array.prototype.reduce.call(au.fft,function(x,y){return x+y},0)/au.fft.length:0}}};
 document.addEventListener("click",function(e){
+  if(e.target.closest("#s4"))return;
+  if(e.target.closest('[data-go="4"]'))return go(4);
   audioOn();
   if(e.target.closest("#mute"))return setMute(!au.muted);
   if(e.target.closest("#pickb")){if(au.custom)stopCustom();else $("#pick").click();return}
@@ -1463,6 +1605,11 @@ document.addEventListener("keydown",function(e){
   if(document.querySelector(".lightbox"))return;
   if(lib.open){if(e.key==="Escape")closeLib();return}
   if(e.target.closest&&e.target.closest("input,select"))return;
+  if(st.scene===4){
+    if(e.key==="Escape")previewCover(false);
+    if(e.key==="ArrowLeft")go(3);
+    return;
+  }
   audioOn();
   if(e.code==="Space"){e.preventDefault();toggle()}
   else if(e.key==="m"||e.key==="M")setMute(!au.muted)
@@ -1474,6 +1621,7 @@ document.addEventListener("keydown",function(e){
 });
 function init(){
   buildSleeve();buildDeck();buildLyrics();buildLib();
+  $("#coverView").onclick=$("#previewCover").onclick=function(){previewCover(!document.body.classList.contains("clean"))};
   drawRecord($("#rec1 canvas"),300);drawRecord($("#rec2 canvas"),180);drawRecord($("#rec3 canvas"),430);
   flap($("#bpm"),Math.round(au.bpm));setMute(au.muted);
   $("#pick").addEventListener("change",function(e){loadCustom(e.target.files[0]);e.target.value=""});
