@@ -1,7 +1,7 @@
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { startStaticServer } from "./staticServer.mjs";
 import { startStaticServer as startSourceStaticServer } from "../staticServer.mjs";
@@ -24,6 +24,35 @@ async function fixture() {
 }
 
 describe("desktop static server", () => {
+  it("serves report image bytes only to the local workbench from recognized image CDNs", async () => {
+    const runtime = await startStaticServer({ rootDirectory: await fixture() });
+    runtimes.push(runtime);
+    const localFetch = globalThis.fetch;
+    const read = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(new Uint8Array([17, 32]), { headers: { "Content-Type": "image/webp" } }));
+    const endpoint = runtime.url + "/api/chat-report/image";
+    const url = "https://p3.douyinpic.com/fixture.webp";
+    const request = (source, headers = {}) => localFetch(endpoint, { headers: { "X-Chat-Report-Image": source, ...headers } });
+    try {
+      for (const source of ["file:///fixture.png", "http://127.0.0.1/image", "https://other.example/img", url.replace("fixture.webp", "video.mp4"),
+        "https://fixture@p3.douyinpic.com/img", "https://p3.douyinpic.com:9000/img"]) {
+        expect((await request(source)).status).toBe(403);
+      }
+      expect((await request(url, { Origin: "https://other.example" })).status).toBe(403);
+      expect((await localFetch(endpoint)).status).toBe(403);
+      expect(read).not.toHaveBeenCalled();
+      const response = await request(url);
+      expect(response.headers.get("content-type")).toBe("image/webp");
+      expect([...new Uint8Array(await response.arrayBuffer())]).toEqual([17, 32]);
+      expect(read).toHaveBeenCalledExactlyOnceWith(url, expect.objectContaining({ credentials: "omit", redirect: "error", referrerPolicy: "no-referrer" }));
+      read.mockResolvedValueOnce(new Response(new Uint8Array([137,80,78,71,13,10,26,10,0,0,0,13]), { headers: { "Content-Type": "application/octet-stream" } }));
+      expect((await request(url)).headers.get("content-type")).toBe("image/png");
+      read.mockResolvedValueOnce(new Response("non-image bytes", { headers: { "Content-Type": "application/octet-stream" } }));
+      expect((await request(url)).status).toBe(502);
+      read.mockResolvedValueOnce(new Response("invalid", { headers: { "Content-Type": "text/html" } }));
+      expect((await request(url)).status).toBe(502);
+    } finally { read.mockRestore(); }
+  });
+
   it.each(["https://reports.example.org/v1/feedback", "https://*.example.org/v1/feedback", "https://example.org/a; script-src *"])("restricts additional app access to one validated feedback URL (%s)", async endpoint => {
     const rootDirectory = await fixture();
     await writeFile(path.join(rootDirectory, "feedback.json"), JSON.stringify({ endpoint }));

@@ -124,6 +124,7 @@ import type { KuaishouSnapshot } from "./src/services/kuaishou";
 import { buildReportModel } from "./src/components/workspace/ReportWorkspace";
 import { ExploreWorkspace, FeedWorkspace } from "./src/components/workspace/ExploreWorkspace";
 import { DataExportDialog } from "./src/components/workspace/DataExportDialog";
+import { LocalChatReportProvider } from "./src/components/workspace/LocalChatReport";
 import { READ_TYPE_NAMES } from "./src/components/workspace/ReadTypePicker";
 import { SingleDownloadDialog, type DownloadOptions } from "./src/components/workspace/DownloadOptionsPicker";
 import { zipVideoFiles } from "./src/services/batchVideoDownload";
@@ -2808,7 +2809,7 @@ export default function App() {
   return (
     <SafeAreaProvider>
       <PlaybackContext.Provider value={playback}>
-        <AppContent />
+        <LocalChatReportProvider><AppContent /></LocalChatReportProvider>
         <FeedbackHost />
       </PlaybackContext.Provider>
     </SafeAreaProvider>

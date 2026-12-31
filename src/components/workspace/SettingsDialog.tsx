@@ -9,6 +9,7 @@ import { APP_PALETTES, APP_STYLES, loadAppStyleFonts, loadFeedWords, saveFeedWor
 import { readFeedPreferences } from "../../services/feedPreferences";
 import { usageAutoSettings, type UsageAutoSettings } from "../../services/usageSessions";
 import { UsageSessionsPanel } from "./UsageSessionsPanel";
+import { LocalChatReport } from "./LocalChatReport";
 import { DEFAULT_ASSISTANT_CONFIG, getMcpClient, isLocalAiRuntime, loadAssistantConfig, loadVideoModelConfig, mcpCommands, saveAssistantConfig, saveVideoModelConfig, type AssistantConfig, type McpClient, type VideoModelConfig } from "../../services/assistant";
 import { AiRuntimeField } from "./AiRuntimeField";
 import {
@@ -523,6 +524,10 @@ function Data({ appStyle, canClear, connected, onClearCache, onExportData }: Set
           <Button appStyle={appStyle} disabled={!connected} icon={Download} label="导出数据" onPress={onExportData} testID="settings-export" />
         </View>
       ) : null}
+      {web && <View style={styles.row}>
+        <RowCopy title="微信 / QQ 聊天报告" detail="选择本地单聊文件，生成《限定闪卡》或《23:00》。无需登录，不并入本机记录。" />
+        <LocalChatReport>{open => <Button appStyle={appStyle} icon={FolderOpen} label="导入单聊" onPress={open} />}</LocalChatReport>
+      </View>}
       <View style={styles.row}>
         <RowCopy detail="只清掉这台电脑上存的观看、喜欢和收藏记录，抖音账号和登录都不受影响，下次读取会重新拿回来。" title="清除本地记录" />
         <Button appStyle={appStyle} disabled={!canClear} icon={Trash2} kind="danger" label="清除本地记录" onPress={onClearCache} testID="settings-clear" />

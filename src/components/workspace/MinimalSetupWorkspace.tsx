@@ -45,6 +45,7 @@ import type { CollectorStatus } from "../../services/localCollector";
 import { AUTO_COLLECT_GAP_MS, type PlatformRecords } from "../../services/platformCollect";
 import { platformLabels } from "../../services/contentWorkspace";
 import type { SetupWorkspaceProps } from "./SourceWorkspace";
+import { LocalChatReport } from "./LocalChatReport";
 import { DOUYIN_READ_TYPES, ReadTypePicker } from "./ReadTypePicker";
 import { FirstScreenLogin, type LoginStartProps } from "./BrowserConnectionPanel";
 import { activeAccount, PlatformAccountList, usePlatformCollect } from "./PlatformAccountList";
@@ -151,10 +152,11 @@ export function MinimalSetupWorkspace({
   const height = embedded && rootSize ? rootSize.h : windowSize.height;
   // 档位：矮窗口收紧上下间距，窄窗口收窄左栏、按钮排两行，又高又宽时字和留白放大
   const short = height < 700;
+  const stacked = web && width < 720;
   const narrow = width < 1100;
   const tight = narrow || height < 660;
   const roomy = height >= 880 && width >= 1300;
-  const leftW = narrow ? 312 : width >= 1600 ? 380 : 344;
+  const leftW = stacked ? "100%" : narrow ? 312 : width >= 1600 ? 380 : 344;
   const gutter = narrow ? 20 : roomy ? 40 : 32;
   const gap = narrow ? 16 : roomy ? 24 : 20;
 
@@ -220,12 +222,12 @@ export function MinimalSetupWorkspace({
 
       {/* 整页锁在一屏里：两栏按剩下的高度伸缩，图表和提示按量到的空间决定画多少；ScrollView 只是兜底 */}
       <ScrollView contentContainerStyle={[styles.scrollContent, { paddingHorizontal: gutter }, short && styles.scrollShort, roomy && styles.scrollRoomy]} showsVerticalScrollIndicator={false} style={styles.scroll}>
-        <View style={styles.page}>
+        <View style={[styles.page, stacked && styles.stack]}>
           {/* 左右两列各自排：左列账号吃掉剩下的高度，换平台时不跟着右边的采集控制一起跳；右列记录吃掉剩下的高度 */}
-          <View style={[styles.grid, { gap }]}>
+          <View style={[styles.grid, { gap }, stacked && styles.stack]}>
             <View style={[styles.column, { width: leftW, gap }]}>
               {/* 各平台的账号；还没连上采集器时是连接用的地址和配对码（桌面版只有重连） */}
-              <View style={[styles.panel, styles.grow, pad]}>
+              <View style={[styles.panel, stacked ? styles.stackSource : styles.grow, pad]}>
                 {connected ? (
                   // 账号列表不撑高卡片（高度由右边和窗口定）：多了在里面滚，下面总给报错留一行
                   <View style={styles.accountFill}>
@@ -268,14 +270,15 @@ export function MinimalSetupWorkspace({
                 <Text numberOfLines={archive ? 6 : 2} style={styles.meta}>{archive?.detail ?? "JSON 或 ZIP，只在本次打开时读取"}</Text>
                 <View style={styles.archiveActions}>
                   <Button busy={pickingArchive} compact={narrow} disabled={pickingArchive} icon={FileArchive} label={archive ? "重新选择" : "选择文件"} onPress={() => void onPickArchive()} size="small" />
+                  {web && <LocalChatReport>{open => <Button compact={narrow} icon={MessageSquareText} label="导入微信 / QQ 单聊" onPress={open} size="small" />}</LocalChatReport>}
                   {archive?.mergeable && !pickingArchive ? <Button compact={narrow} disabled={busy} icon={Database} label="并入本机记录" onPress={onMergeArchive} size="small" /> : null}
                   {archive && !pickingArchive ? <Button compact={narrow} icon={X} label="移除" onPress={onRemoveArchive} size="small" /> : null}
                 </View>
               </View>
             </View>
-            <View style={[styles.column, styles.right, { gap }]}>
+            <View style={[styles.column, !stacked && styles.right, { gap }]}>
               {/* 读到了什么 */}
-              <View style={[styles.panel, styles.grow, pad]}>
+              <View style={[styles.panel, stacked ? styles.stackRecords : styles.grow, pad]}>
                 <View style={styles.recordHead}>
                   <Text numberOfLines={1} style={styles.panelTitle}>{platformLabels[platforms.selected]}记录</Text>
                   <Text numberOfLines={1} style={[styles.meta, styles.flex]}>{!collect || digest.total ? recordSummary(collect ? digest.total : total, digest.first) : collect.options.map((option) => option.label).join("、")}</Text>
@@ -915,6 +918,10 @@ const styles = StyleSheet.create({
 
   // 两栏
   grid: { flex: 1, minHeight: 0, flexDirection: "row" },
+  // 小屏给档案入口完整的一行，右栏接在下方，避免采集提示挤成竖排。
+  stack: { flex: 0, flexDirection: "column" },
+  stackSource: { minHeight: 320 },
+  stackRecords: { minHeight: 228 },
   column: { minHeight: 0 },
   panel: { minHeight: 0, padding: 20, borderWidth: 1, borderColor: color.border, borderRadius: 16, backgroundColor: color.surface },
   panelTight: { padding: 16 },

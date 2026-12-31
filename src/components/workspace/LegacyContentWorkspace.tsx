@@ -721,7 +721,8 @@ export function ContentWorkspace({
   );
 
   if (shellConsumer && consumer) {
-    if (!consumer.identity) {
+    // 从首次使用页点「直接导入」时，即使还没选用途，也要能看到本地文件入口。
+    if (!consumer.identity && activeView !== "sources") {
       return (
         <View testID="content-workspace" style={styles.consumerRoot}>
           <IdentityPicker connected={chatConnected && !loginMissing} initial={null} onImport={onOpenSettings}
@@ -737,7 +738,7 @@ export function ContentWorkspace({
         accountTitle={accountTitle}
         avatar={account?.avatar ?? null}
         counts={counts}
-        creatorTab={consumer.identity.includes("creator")}
+        creatorTab={consumer.identity?.includes("creator") ?? false}
         extras={reportView && reportUpdateNotice ? (
           <Pressable accessibilityRole="button" accessibilityLabel="报告有更新，关闭提示" onPress={() => setReportUpdateNotice(false)} style={[styles.reportUpdateNotice, webPointer]}>
             <RefreshCw color={color.green} size={15} />

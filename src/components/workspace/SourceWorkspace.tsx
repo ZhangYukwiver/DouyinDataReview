@@ -59,6 +59,7 @@ import type { PlatformRecords } from "../../services/platformCollect";
 import type { AppStyle } from "../../services/appStyle";
 import type { SettingsSection } from "./SettingsDialog";
 import { MinimalSetupWorkspace } from "./MinimalSetupWorkspace";
+import { LocalChatReport } from "./LocalChatReport";
 import { DOUYIN_READ_TYPES, ReadTypePicker } from "./ReadTypePicker";
 import { FirstScreenLogin, type BrowserConnectionPanelProps, type DesktopLogin, type LoginStartAction, type LoginStartProps } from "./BrowserConnectionPanel";
 import { activeAccount, PlatformAccountList, usePlatformCollect, type SetupPlatforms } from "./PlatformAccountList";
@@ -308,6 +309,7 @@ function SketchSetupWorkspace({
   const height = embedded && rootSize ? rootSize.h : windowSize.height;
   // 一屏放下：矮窗口收紧间距，窄窗口按钮收小；最窄最矮时几段动态说明只留几行；又高又宽时字和图放大
   const short = height < 780;
+  const stacked = web && width < 720;
   const narrow = width < 1100;
   const tight = narrow || height < 660;
   const roomy = height >= 880 && width >= 1300;
@@ -327,7 +329,7 @@ function SketchSetupWorkspace({
   const updatedAt = collect ? collect.stored?.updatedAt ?? null : snapshotUpdatedAt;
   const notes = tipNotes({ fromArchive, connected, loginNeeded: loginNeeded || desktopLoginNeeded(desktopLogin, connected, status), syncing, ready, autoSyncEnabled: autoSyncEnabled && setup.videosAllowed, desktop: Boolean(desktopLogin) })
     .filter((tip) => !collect || tip.key !== "tip").map((tip) => ({ ...tip, ...NOTE_LOOK[tip.key] }));
-  const cardPad = narrow ? styles.cardNarrow : short ? styles.cardShort : roomy ? styles.cardRoomy : null;
+  const cardPad = stacked ? [styles.cardNarrow, styles.stackedCard] : narrow ? styles.cardNarrow : short ? styles.cardShort : roomy ? styles.cardRoomy : null;
 
   const [accountsOpen, setAccountsOpen] = useState(false);
   useEffect(() => { if (!connected) setAccountsOpen(false); }, [connected]);
@@ -351,13 +353,13 @@ function SketchSetupWorkspace({
 
       {/* 流向条 + 三张卡（连接 / 内容记录 / 档案与维护），整页锁在一屏里；ScrollView 只是兜底 */}
       <ScrollView contentContainerStyle={[styles.scrollContent, short && styles.scrollContentShort, narrow && styles.scrollContentNarrow]} showsVerticalScrollIndicator={false} style={styles.scroll}>
-        <View style={[styles.page, short && styles.pageShort]}>
+        <View style={[styles.page, short && styles.pageShort, stacked && styles.stack]}>
           <SketchBox seed="flow-strip" fill={C.card} stroke={C.pencil} passes={2} amp={1.8} style={[styles.statusBar, narrow && styles.statusBarNarrow]}>
-            {collect
+            {!stacked && (collect
               ? <FlowDiagram archive={false} compact={narrow} source={collect.label} {...(!collect.loggedIn ? { step: 0, done: [false, connected, false], note: "要登录" }
                 : digest.total && !collect.busy ? { step: 2, done: [true, true, true], note: "采到了" } : { step: 1, done: [true, false, false], note: collect.busy ? "采集中" : "去采集" })} />
-              : <FlowDiagram archive={fromArchive} compact={narrow} done={flow.done} note={flow.note} step={flow.step} />}
-            <VRule height={34} seed="flow-divider" />
+              : <FlowDiagram archive={fromArchive} compact={narrow} done={flow.done} note={flow.note} step={flow.step} />)}
+            {!stacked && <VRule height={34} seed="flow-divider" />}
             <View style={[styles.statusCopy, narrow && styles.statusCopyNarrow]}>
               {/* 窄窗口里流向图已经圈出了状态，标题让位给说明 */}
               {narrow ? null : <Hand numberOfLines={1} style={styles.statusTitle}>{fromArchive ? "正在用导入的文件" : connected ? "采集器已就绪" : "等待连接数据源"}</Hand>}
@@ -365,7 +367,7 @@ function SketchSetupWorkspace({
             </View>
           </SketchBox>
 
-          <View style={[styles.cards, narrow && styles.cardsNarrow]}>
+          <View style={[styles.cards, narrow && styles.cardsNarrow, stacked && styles.stack]}>
             {/* 01 连接 */}
             <SketchBox seed="card-connect" fill={C.card} style={[styles.card, cardPad]}>
               <Tape seed="tape-1" />
@@ -408,7 +410,7 @@ function SketchSetupWorkspace({
             </SketchBox>
 
             {/* 02 内容记录 */}
-            <SketchBox seed="card-records" fill={C.card} style={[styles.card, styles.cardWide, cardPad]}>
+            <SketchBox seed="card-records" fill={C.card} style={[styles.card, styles.cardWide, cardPad, stacked && { minHeight: 420 }]}>
               <Tape seed="tape-2" />
               <CardHead index="02" done={collect ? digest.total > 0 : ready} title={`${platformLabels[platforms.selected]}记录`} detail={recordDetail} aside={updatedAt ? `更新于 ${formatDate(updatedAt)}` : undefined} size={narrow ? "small" : roomy ? "large" : "medium"} />
               <View style={styles.counts}>
@@ -446,12 +448,13 @@ function SketchSetupWorkspace({
             </SketchBox>
 
             {/* 档案与维护 */}
-            <SketchBox seed="card-archive" fill={C.card} style={[styles.card, cardPad]}>
+            <SketchBox seed="card-archive" fill={C.card} style={[styles.card, cardPad, stacked && ({ order: -1 } as object)]}>
               <Tape seed="tape-3" />
               <View testID="archive-card">
                 <CardHead icon={archive?.loaded ? undefined : FileArchive} done={Boolean(archive?.loaded)} title={archive?.name ?? "导入个人档案"} plainTitle={Boolean(archive)} detail={archive?.detail ?? "JSON 或 ZIP，只在本次打开时读取"} detailLines={appUpdate ? (tight ? 3 : 4) : tight ? 6 : 8} size={narrow ? "small" : roomy ? "large" : "medium"} />
                 <View style={styles.smallRow}>
                   <SketchButton seed="archive-pick" compact={narrow} disabled={pickingArchive} busy={pickingArchive} icon={FileArchive} kind="small" label={archive ? "重新选择" : "选择文件"} onPress={() => void onPickArchive()} />
+                  {web && <LocalChatReport>{open => <SketchButton seed="chat-pick" compact={narrow} icon={MessageSquareText} kind="small" label="导入微信 / QQ 单聊" onPress={open} />}</LocalChatReport>}
                   {archive?.mergeable && !pickingArchive ? <SketchButton seed="archive-merge" compact={narrow} disabled={busy} icon={Database} kind="small" label="并入本机记录" onPress={onMergeArchive} /> : null}
                   {archive && !pickingArchive ? <SketchButton seed="archive-remove" compact={narrow} icon={X} kind="small" label="移除" onPress={onRemoveArchive} /> : null}
                 </View>
@@ -1187,6 +1190,8 @@ const styles = StyleSheet.create({
   track: { height: 10, alignSelf: "stretch" },
   // 三张卡同一套骨架：胶带 + 卡头 + 固定内容 + 一块按剩余高度伸缩的数据区 + 底部操作
   cards: { flex: 1, minHeight: 0, flexDirection: "row", gap: 14 }, cardsNarrow: { gap: 10 },
+  stack: { flex: 0, flexDirection: "column" },
+  stackedCard: { flex: 0, minHeight: 280 },
   card: { flex: 1, minWidth: 0, paddingHorizontal: 20, paddingTop: 20, paddingBottom: 18 }, cardWide: { flex: 1.24 },
   cardShort: { paddingHorizontal: 18, paddingTop: 16, paddingBottom: 14 }, cardNarrow: { paddingHorizontal: 12, paddingTop: 14, paddingBottom: 12 }, cardRoomy: { paddingHorizontal: 24, paddingTop: 24, paddingBottom: 22 },
   tape: { position: "absolute", top: -9, width: 64, height: 18, marginLeft: -32, backgroundColor: C.tape, pointerEvents: "none" },

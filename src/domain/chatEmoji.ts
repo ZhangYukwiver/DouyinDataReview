@@ -25,7 +25,7 @@ export function splitChatEmoji(text: string): ChatTextPart[] {
   const parts: ChatTextPart[] = [];
   for (const piece of text.split(/(\[[^[\]]{1,8}\])/u)) {
     if (!piece) continue;
-    const url = EMOJI_URLS[piece];
+    const url = Object.hasOwn(EMOJI_URLS, piece) ? EMOJI_URLS[piece] : undefined;
     parts.push(url ? { emoji: piece, url } : { text: piece });
   }
   return parts;

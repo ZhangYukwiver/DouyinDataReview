@@ -23,6 +23,7 @@ import { useCreator } from "./CreatorKit";
 import { HotTopicsCard } from "./HotTopicsCard";
 import type { WorkspaceViewKey } from "./LegacyContentWorkspace";
 import { fallbackColor, formatCompactNumber, formatDuration, formatShortDate } from "./LibraryMediaTile";
+import { LocalChatReport } from "./LocalChatReport";
 import { fx } from "./motion";
 import type { ReportModel } from "./ReportWorkspace";
 import type { SettingsSection } from "./SettingsDialog";
@@ -149,11 +150,16 @@ export function IdentityPicker({ initial, connected, onDone, onImport }: { initi
         <Text style={st.pickerGoText}>{connected ? "开始用" : "下一步：扫码登录抖音"}</Text>
         <ArrowRight color={ON} size={16} strokeWidth={2} />
       </Pressable>
-      {connected ? null : (
-        <Pressable accessibilityRole="link" onPress={onImport} style={pointer}>
-          <Text style={st.pickerLink}>已经有导出的档案？<Text style={st.underline}>直接导入</Text></Text>
-        </Pressable>
-      )}
+      <View style={st.pickerImports}>
+        {connected ? null : (
+          <Pressable accessibilityRole="link" onPress={onImport} style={pointer}>
+            <Text style={st.pickerLink}>已经有导出的档案？<Text style={st.underline}>直接导入</Text></Text>
+          </Pressable>
+        )}
+        {web && <LocalChatReport>{open => <Pressable accessibilityRole="button" onPress={open} style={pointer}>
+          <Text style={[st.pickerLink, st.underline]}>导入微信 / QQ 单聊</Text>
+        </Pressable>}</LocalChatReport>}
+      </View>
     </ScrollView>
   );
 }
@@ -926,6 +932,7 @@ const st = StyleSheet.create({
   pickerCheckOn: { borderColor: color.accentAction, backgroundColor: color.accentAction },
   pickerGo: { height: 48, flexDirection: "row", alignItems: "center", gap: 8, marginTop: 40, paddingHorizontal: 32, borderRadius: 24, backgroundColor: color.accentAction },
   pickerGoText: { color: ON, fontSize: 15, fontWeight: "500" },
+  pickerImports: { flexDirection: "row", justifyContent: "center", flexWrap: "wrap", columnGap: 20 },
   pickerLink: { color: color.textMuted, fontSize: 13, marginTop: 16 },
   underline: { textDecorationLine: "underline" },
   // 我
