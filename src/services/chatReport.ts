@@ -179,10 +179,11 @@ export async function buildChatReport(input: ChatReportInput, options: ChatRepor
   const { activeDays, ...summary } = summarizeChatReport(messages, input.spark?.id === conversation.id ? input.spark : null, anonymize);
   const dated = summary.dateIndex.filter(group => group.date !== null);
   const startDate = dated[0]?.date ?? null, endDate = dated.at(-1)?.date ?? null;
+  const offset = now.getTimezoneOffset();
   const meta = { ...(input.local && { source: input.local.source }),
     conversationId: anonymize ? "conversation-1" : clean(conversation.id)!, name: anonymize ? "双人聊天" : clean(conversation.name),
     self, peer, startDate, endDate, spanDays: startDate && endDate ? 1 + (Date.parse(endDate) - Date.parse(startDate)) / 86_400_000 : null,
-    activeDays, exportedAt: now.toISOString(), timezoneOffsetMinutes: -now.getTimezoneOffset(), anonymized: anonymize, embedMedia };
+    activeDays, exportedAt: now.toISOString(), timezoneOffsetMinutes: offset === 0 ? 0 : -offset, anonymized: anonymize, embedMedia };
   // All input-dependent data and source URLs are captured before the first progress callback or await.
   return { meta, ...summary, messages, emojiAssets, ...await media.embed(onProgress) };
 }

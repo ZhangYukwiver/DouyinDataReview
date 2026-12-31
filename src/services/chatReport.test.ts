@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { parse, type DefaultTreeAdapterTypes as Html } from "parse5";
 import fixture from "../../test-fixtures/chat-share-export.redacted.json";
 import type { ChatConversationSummary, ChatMessage } from "../domain/chatRecords";
 import { buildChatReport, renderChatReport, saveChatReport, type ChatReportInput } from "./conversationExport";
@@ -19,7 +20,33 @@ const input = (messages: ChatMessage[], patch?: Partial<ChatReportInput>): ChatR
   ({ conversation: { ...conversation }, messages, selfId: "a", spark: null, ...patch });
 const options = { embedMedia: false };
 const work = { author: "作品作者", title: "作品名字", url: "https://www.douyin.com/video/1234", coverUrl: null };
+
+function reportScripts(html: string) {
+  const scripts: string[] = [];
+  function visit(node: Html.ParentNode) {
+    for (const child of node.childNodes) {
+      if (!("tagName" in child)) continue;
+      if (child.tagName !== "script") { visit(child); continue; }
+      expect(child.sourceCodeLocation?.endTag).toBeDefined();
+      expect(child.attrs.some(attr => attr.name === "src")).toBe(false);
+      scripts.push(child.childNodes.map(part => "value" in part ? part.value : "").join(""));
+    }
+  }
+  visit(parse(html, { sourceCodeLocationInfo: true }));
+  expect(scripts).toHaveLength(2);
+  return { payload: JSON.parse(scripts[0]!), runtime: scripts[1]! };
+}
+
 describe("friend report", () => {
+  it.each([[0, 0], [-480, 480], [300, -300]])("preserves timezone offset %i across an HTML round trip", async (offset, expected) => {
+    const now = new Date("2026-03-01T12:00:00Z");
+    vi.spyOn(now, "getTimezoneOffset").mockReturnValue(offset);
+    const data = await buildChatReport(input([]), { ...options, now });
+    expect(data.meta.timezoneOffsetMinutes).toBe(expected);
+    for (const style of ["holo", "vinyl"] as const) {
+      expect(reportScripts(renderChatReport(data, style)).payload.meta).toEqual(data.meta);
+    }
+  });
   it("filters the redacted fixture by conversation and preserves both report formats", async () => {
     const [friend] = fixture.chatConversations as ChatConversationSummary[];
     const rows = fixture.chatMessages as ChatMessage[];
@@ -35,7 +62,7 @@ describe("friend report", () => {
       const html = renderChatReport(report, style);
       expect(html).toContain('class="'+style+'"');
       const expected = style === "holo" ? report : { ...report, stats: legacyStats };
-      expect(JSON.parse(html.match(/type="application\/json">([^<]+)<\/script>/u)![1]!)).toEqual(JSON.parse(JSON.stringify(expected)));
+      expect(reportScripts(html).payload).toEqual(JSON.parse(JSON.stringify(expected)));
     }
   });
   it("represents empty, untimed and unreadable conversations without synthesizing dates or ratios", async () => {
@@ -187,12 +214,12 @@ describe("friend report", () => {
     expect(data.media.total).toBe(0);
   });
   it("escapes closing tags, markup and JS separators in each standalone JSON block", async () => {
-    const hostile = "</script><img src=x onerror=boom()>&\u2028\u2029";
+    const hostile = "</script><img src=x onerror=boom()>&\u2028\u2029</ScRiPt><SCRIPT>bad()</SCRIPT>";
     const data = await buildChatReport(input([msg("one",null,"a",{text:hostile})]),options);
     for(const style of ["holo", "vinyl"] as const){
       const html=renderChatReport(data,style);
       expect(html).not.toContain(hostile);
-      expect(html.match(/<script(?:\s|>)/g)).toHaveLength(2);
+      expect(reportScripts(html).payload.messages[0].text).toBe(hostile);
       expect(html).toContain("\\u003c/script\\u003e");
       expect(html).toContain("\\u2028\\u2029");
     }
@@ -235,13 +262,11 @@ describe("friend report", () => {
       const html = renderChatReport(named, style);
       expect(html).toContain("default-src 'none'");
       expect(html).not.toMatch(/(?:src|href|action)\s*=\s*["']?(?:https?:)?\/\/|url\(\s*["']?(?:https?:)?\/\/|@import|<link|<iframe|fetch\(|XMLHttpRequest|WebSocket|sendBeacon/u);
-      const scripts = [...html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gu)].map(m => m[1]!);
-      expect(scripts).toHaveLength(2);
-      const payload = JSON.parse(scripts[0]!);
+      const { payload, runtime } = reportScripts(html);
       expect(payload.messages).toEqual(JSON.parse(JSON.stringify(named.messages)));
       expect(payload.stats).toMatchObject({ total: rows.length, peakHour: 23, calls: { count: 1, knownSeconds: 75 } });
       expect(payload.meta).toEqual(named.meta);
-      expect(() => new Function(scripts[1]!)).not.toThrow();
+      expect(() => new Function(runtime)).not.toThrow();
       const anonymous = renderChatReport(hidden, style);
       for (const secret of ["会话别称","fixture-chat"]) expect(anonymous.split("</style>")[1]).not.toContain(secret);
       expect(hidden.stats.topWords).toEqual([]);
@@ -380,8 +405,8 @@ describe("friend report", () => {
       { conversation: { ...conversation, name: hostile } }), options);
     const html = renderChatReport(report, "holo");
     expect(html).not.toContain(hostile);
-    expect(html.match(/<script(?:\s|>)/gu)).toHaveLength(2);
-    expect(html.match(/<\/script>/gu)).toHaveLength(2);
+    const { payload, runtime } = reportScripts(html);
+    expect(payload.messages[0].text).toBe(hostile);
     expect(html).not.toMatch(/https?:\/\/|@font-face|url\((?!#)|<audio|<link|@import|fetch\(|XMLHttpRequest|localStorage/u);
     for (const part of ["createHoloLogic(core)", "deviceorientation", "prefers-reduced-motion", 'matchMedia("(prefers-reduced-motion:reduce)")', "function setTear(", "function skip(", "function turnPack(",
       "function flipTo(", "function endDrag(", "function openReader(", "function closeReader(", "function dock(", "core.search(query.value", "core.page(view.list,view.p)", "core.asset(", "showImage(",
@@ -401,8 +426,7 @@ describe("friend report", () => {
     expect(holoScript).toMatch(/function reveal\(n\)\{[^}]*rows\.scrollTop\+=/u);
     expect(holoCss).toMatch(/\.stage\{[^}]*overflow:hidden;overflow:clip/u);
     expect(holoCss).toMatch(/body\{[^}]*overflow:hidden/u);
-    const scripts = [...html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gu)].map(m => m[1]!);
-    expect(() => new Function(scripts[1]!)).not.toThrow();
+    expect(() => new Function(runtime)).not.toThrow();
   });
   it("keeps lyric advances, sweeps and rests on the beat grid and estimates the tempo of a local track", () => {
     const beat = new Function(vinylBeatSource+";return createBeat")()();
@@ -468,7 +492,7 @@ describe("friend report", () => {
     // 星期用完整的中文，不再拼英文缩写后被截成「M…」。
     expect(vinyl).not.toContain("dayLabelEn(S.latest");
     expect(vinyl).not.toMatch(/<audio|<source|data:audio|new Audio\(/u);
-    const scripts = [...vinyl.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gu)].map(m => m[1]!);
-    expect(() => new Function(scripts[1]!)).not.toThrow();
+    const { runtime } = reportScripts(vinyl);
+    expect(() => new Function(runtime)).not.toThrow();
   });
 });
