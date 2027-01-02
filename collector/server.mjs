@@ -300,7 +300,8 @@ export async function startCollectorServer({
   feedExtensionVersion = null,
   // 视频下载位置；桌面版给的是设置里选的那个
   videoDownloadDirectory = () => path.join(homedir(), "Downloads", "抖音视频"),
-  saveExtensionDownload = files => saveVideoCopies(videoDownloadDirectory(), files),
+  saveDesktopDownload,
+  saveExtensionDownload = saveDesktopDownload ?? ((files, signal) => saveVideoCopies(videoDownloadDirectory(), files, new Set(), signal)),
   saveMediaBundle,
   origins = [],
   dataDirectory = path.join(projectDirectory, ".local-data"),
@@ -1820,13 +1821,17 @@ export async function startCollectorServer({
             return;
           }
           if (rejectWhileSwitching(response)) return;
-          const job = collector.startVideoDownload(`https://www.douyin.com/video/${body.videoId}`, { saveCopy: saveExtensionDownload, quality, mode });
+          const job = collector.startVideoDownload(`https://www.douyin.com/video/${body.videoId}`, { fromExtension: true, saveCopy: saveExtensionDownload, quality, mode });
           sendJson(response, 202, { job: { id: job.id, status: job.status } });
           return;
         }
         if (body?.playback !== true && body?.keepExplore !== true) await explorer.close();
         if (rejectWhileSwitching(response) || rejectStaleAccount(response, url)) return;
-        const job = collector.startVideoDownload(body?.url, { playback: body?.playback === true, quality, mode });
+        const playback = body?.playback === true;
+        // 仅桌面壳提供保存函数，路径始终由本机设置决定。网页、批量打包和播放仍按原路径取文件。
+        const saveCopy = !playback && body?.saveOnDesktop === true && isLoopbackAddress(request.socket.remoteAddress ?? "")
+          ? saveDesktopDownload : undefined;
+        const job = collector.startVideoDownload(body?.url, { playback, quality, mode, saveCopy });
         sendJson(response, 202, { job });
       } catch (error) {
         const code = ["invalid_url", "collector_busy"].includes(error?.code) ? error.code : "download_start_failed";

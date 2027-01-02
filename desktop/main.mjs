@@ -301,7 +301,7 @@ async function startDesktopRuntime() {
     feedExtensionVersion: () => extensionVersion(feedExtensionDirectory()),
     onPlatformPacksChanged: packs => refreshExtension(packs.asset),
     videoDownloadDirectory,
-    saveExtensionDownload: files => saveVideoCopies(videoDownloadDirectory(), files, savingVideos),
+    saveDesktopDownload: (files, signal) => saveVideoCopies(videoDownloadDirectory(), files, savingVideos, signal),
     saveMediaBundle: (file, name, signal) => saveClientBundle(videoDownloadDirectory(), file, name, signal, savingVideos),
     randomPortFallback: true,
     dataDirectory: path.join(app.getPath("userData"), "collector"),

@@ -50,6 +50,19 @@ describe("video playback loading", () => {
   };
   const jobResponse = (status: string, extra = {}) => new Response(JSON.stringify({ job: { ...job, status, ...extra } }));
 
+  it("单条直存请求带账号，只有采集器确认完成后才认作已保存", async () => {
+    const fetch = vi.fn().mockResolvedValueOnce(jobResponse("queued", { savedOnDesktop: true }))
+      .mockResolvedValueOnce(jobResponse("complete", { savedOnDesktop: true, fileName: "测试.mp4" }))
+      .mockResolvedValueOnce(jobResponse("complete"));
+    vi.stubGlobal("fetch", fetch);
+    const pending = await startCollectorVideoDownload(baseUrl, "test", job.sourceUrl, undefined, false, false, "combined", "auto", "default", true);
+    expect(fetch.mock.calls[0]![0]).toBe(baseUrl + "/v1/downloads?account=default");
+    expect(JSON.parse(fetch.mock.calls[0]![1].body)).toEqual({ url: job.sourceUrl, saveOnDesktop: true });
+    expect(pending.savedOnDesktop).toBeUndefined();
+    expect((await getCollectorVideoDownload(baseUrl, "test", job.id)).savedOnDesktop).toBe(true);
+    expect((await getCollectorVideoDownload(baseUrl, "test", job.id)).savedOnDesktop).toBeUndefined();
+  });
+
   it("plays a short link by its saved video ID without resolving the redirect", async () => {
     const fetchMock = vi.fn().mockResolvedValueOnce(jobResponse("complete", { streamKey: "key" }));
     vi.stubGlobal("fetch", fetchMock);

@@ -9,6 +9,7 @@ import { DouyinCollector } from "./douyinCollector.mjs";
 import { MODEL_SIGNATURE } from "./knowledgeBase.mjs";
 import { ExplorerBridge } from "./explorerBridge.mjs";
 import { startCollectorServer } from "./server.mjs";
+import { saveVideoCopies } from "../desktop/videoDownloads.mjs";
 import { installedPlatformPacks } from "./fixtures/installedPlatformPacks.mjs";
 
 const temporaryDirectories = [];
@@ -948,6 +949,58 @@ describe("推荐流过滤扩展接口", () => {
     expect((await app("/v1/feed-filter")).body.extension).toEqual({ lastSeenAt: null, removing: false });
     expect((await app("/v1/feed-filter/events", { method: "DELETE" })).status).toBe(200);
     expect((await app("/v1/feed-filter/events")).body.events).toEqual([]);
+  });
+
+  it("桌面单条下载使用原片限额并直接存盘，网页和播放任务不会写入用户目录", async () => {
+    const dataDirectory = await mkdtemp(path.join(tmpdir(), "desktop-save-"));
+    temporaryDirectories.push(dataDirectory);
+    const destination = path.join(dataDirectory, "saved");
+    const save = vi.fn((files, signal) => saveVideoCopies(destination, files, new Set(), signal));
+    const runtime = await startCollectorServer({ port: 0, dataDirectory, saveDesktopDownload: save });
+    runtimes.push(runtime);
+    const request = globalThis.fetch;
+    const pair = (headers = {}) => request(runtime.baseUrl + "/v1/pair", {
+      method: "POST", headers, body: JSON.stringify({ code: runtime.getPairingCode() }),
+    }).then(r => r.json());
+    const { token } = await pair();
+    const extension = await pair({ Origin: EXTENSION });
+    const id = "7000000000000000001";
+    const url = `https://www.douyin.com/video/${id}`;
+    const large = "https://p3.douyinvod.com/high.mp4", small = "https://p3.douyinvod.com/low.mp4";
+    const api = vi.spyOn(DouyinCollector.prototype, "ensureDirectApi").mockResolvedValue({ directApi: true,
+      request: async () => ({ aweme_detail: { aweme_id: id, desc: "测试", video: { bit_rate: [
+        { gear_name: "normal_1080_0", play_addr: { url_list: [large], data_size: 513 * 1024 ** 2 } },
+        { gear_name: "normal_720_0", play_addr: { url_list: [small], data_size: 400 * 1024 ** 2 } },
+      ] } } }),
+    });
+    const media = vi.spyOn(globalThis, "fetch").mockImplementation(async source => new Response("0000ftypisom" + source));
+    const read = (path, key = token) => request(runtime.baseUrl + "/v1/downloads/" + path, { headers: { Authorization: "Bearer " + key } });
+    async function download(options) {
+      const { job } = await request(runtime.baseUrl + "/v1/downloads?account=default", {
+        headers: { Authorization: "Bearer " + token }, method: "POST", body: JSON.stringify({ url, ...options }),
+      }).then(r => r.json());
+      let result;
+      await vi.waitFor(async () => {
+        result = (await (await read(job.id)).json()).job;
+        expect(result.status).toBe("complete");
+      });
+      return result;
+    }
+    try {
+      const desktop = await download({ saveOnDesktop: true });
+      expect(desktop.savedOnDesktop).toBe(true);
+      expect(desktop).not.toHaveProperty("filePath");
+      expect((await read(desktop.id, extension.token)).status).toBe(404);
+      expect((await read(desktop.id + "/file")).status).toBe(404);
+      expect(await readFile(path.join(destination, desktop.fileName), "utf8")).toBe("0000ftypisom" + large);
+      const web = await download({ maxBytes: 4 * 1024 ** 3 });
+      expect(web.savedOnDesktop).toBeUndefined();
+      expect(await (await read(web.id + "/file")).text()).toBe("0000ftypisom" + small);
+      expect((await download({ playback: true, saveOnDesktop: true })).savedOnDesktop).toBeUndefined();
+      expect(save).toHaveBeenCalledTimes(1);
+      expect(await readdir(destination)).toEqual([desktop.fileName]);
+      expect(await readdir(path.join(dataDirectory, "downloads"))).toEqual([web.fileName]);
+    } finally { api.mockRestore(); media.mockRestore(); }
   });
 
   it("悬浮窗只能以作品号开始下载、读取扩展下载的状态", async () => {

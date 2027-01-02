@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -495,6 +495,51 @@ describe("fetchMediaStream", () => {
 });
 
 describe("downloadMediaFile", () => {
+  it.each([true, false])("超过上限时停止写入并清理临时文件（有大小声明 %s）", async declared => {
+    const outputDirectory = await mkdtemp(path.join(tmpdir(), "download-size-"));
+    temporaryDirectories.push(outputDirectory);
+    const headers = declared ? { "Content-Length": String(2 * 1024 ** 3 + 1) } : {};
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("0000ftypisomvideo", { headers })));
+    const options = { media: { url: "https://p3.douyinvod.com/video.mp4" }, outputDirectory, fileName: "测试.mp4" };
+    await expect(downloadMediaFile({ ...options, maxBytes: declared ? 2 * 1024 ** 3 : 12 }))
+      .rejects.toMatchObject({ code: "media_too_large", message: expect.stringContaining(declared ? "2 GB" : "上限") });
+    expect(await readdir(outputDirectory)).toEqual([]);
+  });
+
+  it("图文按实际流量累计限制，超限不留下半个 ZIP", async () => {
+    const outputDirectory = await mkdtemp(path.join(tmpdir(), "album-size-"));
+    temporaryDirectories.push(outputDirectory);
+    const context = { directApi: true, request: async () => ({ aweme_detail: {
+      aweme_id: "12345678", images: [1, 2].map(n => ({ url_list: [`https://p3.douyinpic.com/${n}.jpg`] })),
+    } }) };
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("1234")));
+    await expect(downloadDouyinVideo({ context, sourceUrl: "https://www.douyin.com/video/12345678", outputDirectory, maxBytes: 7 }))
+      .rejects.toMatchObject({ code: "media_too_large", message: expect.stringContaining("图文") });
+    expect(await readdir(outputDirectory)).toEqual([]);
+  });
+
+  it.each(["video", "split"])("%s 模式也会在首选原片超限时换用更小的可用档位", async mode => {
+    const outputDirectory = await mkdtemp(path.join(tmpdir(), "track-fallback-"));
+    temporaryDirectories.push(outputDirectory);
+    const mp4 = await readFile(new URL("./fixtures/video-analysis/cut-and-tone.mp4", import.meta.url));
+    const high = "https://p3.douyinvod.com/high.mp4", low = "https://p3.douyinvod.com/low.mp4";
+    const context = { directApi: true, request: async () => ({ aweme_detail: {
+      aweme_id: "12345678", video: { bit_rate: [
+        { gear_name: "normal_1080_0", play_addr: { url_list: [high] } },
+        { gear_name: "normal_720_0", play_addr: { url_list: [low] } },
+      ] },
+    } }) };
+    const fetch = vi.fn(async url => url === high
+      ? new Response("big", { headers: { "Content-Length": String(mp4.length + 1) } }) : new Response(mp4));
+    vi.stubGlobal("fetch", fetch);
+    const result = await downloadDouyinVideo({ context, sourceUrl: "https://www.douyin.com/video/12345678",
+      outputDirectory, maxBytes: mp4.length, quality: "1080p", mode });
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([high, low]);
+    expect(result.files).toHaveLength(mode === "split" ? 2 : 1);
+    expect(result.files.every(f => f.fileName.includes("720p") && f.bytes > 0)).toBe(true);
+    expect(await readdir(outputDirectory)).toHaveLength(1);
+  });
+
   it("streams a video to a private file and atomically renames it", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "douyin-video-download-"));
     temporaryDirectories.push(directory);

@@ -207,6 +207,7 @@ function delay(milliseconds: number): Promise<void> {
 }
 
 async function prepareVideoDownload(baseUrl: string, token: string, job: VideoDownloadJob, deadline?: number) {
+  if (job.savedOnDesktop) return [];
   const files = await fetchCollectorVideoFiles(baseUrl, token, job, deadline);
   if (files.length === 1 || isDesktopApp()) return files;
   const fileName = (job.fileName ?? "抖音视频").replace(/-画面\.mp4$/u, "") + "-音画分离.zip";
@@ -1595,13 +1596,15 @@ function AppContent() {
           inspection: { status: "inspecting" },
           data: null,
         };
-        setSelectedArchive(archive);
+        // 重新选择期间继续展示上次成功导入的档案，只有新文件可用才切换。
+        const inspect = (next: SelectedArchive) => setSelectedArchive(current => current?.data ? current : next);
+        inspect(archive);
         try {
           const data = await importPersonalArchive(asset, trace);
           if (importRequest.current !== requestId) return;
           // 一条都没认出来就别顶掉正在用的数据
           if (countPersonalRecords(data.records) === 0 && !data.chatMessages?.length) {
-            setSelectedArchive({ ...archive, inspection: { status: "failed" } });
+            inspect({ ...archive, inspection: { status: "failed" } });
             showAlert("没有读到记录", "文件里没有认出观看、喜欢、收藏或聊天记录。请选抖音官方下载的个人信息文件，或者这个应用导出的数据文件。",
               { operation: "import", trace, code: data.format === "zip" && !data.parsedFileCount ? "zip_empty" : "empty_archive" });
             return;
@@ -1612,13 +1615,13 @@ function AppContent() {
           if (data.fromCollector !== undefined) unlockAchievement("restore");
         } catch (error) {
           if (importRequest.current !== requestId) return;
-          setSelectedArchive({ ...archive, inspection: { status: "failed" } });
+          inspect({ ...archive, inspection: { status: "failed" } });
           showAlert("无法读取备用文件", describePersonalArchiveError(error), { operation: "import", trace, cause: error,
             code: trace.stage === "read_file" ? "read_failed" : undefined });
         }
       }
     } catch {
-      showAlert("无法选择文件", "请检查文件访问权限后重试。", { operation: "import", trace, symptom: "access" });
+      showAlert("无法选择文件", "请检查文件访问权限后重试。", { operation: "import", trace, code: "read_failed", symptom: "access" });
     } finally {
       if (importRequest.current === requestId) setPickingArchive(false);
     }
@@ -1910,15 +1913,19 @@ function AppContent() {
       tracks: options?.mode ?? "combined", quality: options?.quality ?? "auto" });
     let latest: VideoDownloadJob | undefined;
     try {
-      let job = await startCollectorVideoDownload(baseUrl, token, sourceUrl, undefined, false, keepExplore, options?.mode, options?.quality);
+      const desktop = isDesktopApp();
+      let job = await startCollectorVideoDownload(baseUrl, token, sourceUrl, undefined, false, keepExplore, options?.mode, options?.quality,
+        collectorStatus?.account?.id, desktop);
       if (downloadRequestRef.current !== requestId) return;
       rememberDownloadJob(record.id, job);
       latest = job;
       if (job.status === "queued") trace.mark("queue");
 
-      const deadline = Date.now() + DOWNLOAD_JOB_TIMEOUT_MS;
+      // 桌面直存允许 30 分钟下载原片，另留时间给本地保存。
+      const deadline = Date.now() + (desktop ? 32 * 60_000 : DOWNLOAD_JOB_TIMEOUT_MS);
       while (job.status === "queued" || job.status === "running") {
         if (Date.now() >= deadline) {
+          void cancelCollectorVideoDownload(baseUrl, token, job.id).catch(() => undefined);
           throw new LocalCollectorError("timeout", "视频下载超时，请稍后重试。");
         }
         await delay(DOWNLOAD_JOB_POLL_INTERVAL_MS);
@@ -1970,7 +1977,8 @@ function AppContent() {
         };
       });
       // 失败原因留在下载浮层里（不弹 alert 挡操作），点 × 才收起
-      const reason = downloadErrorText(error instanceof LocalCollectorError ? error.code : null, error instanceof Error ? error.message : null);
+      const code = error instanceof LocalCollectorError ? error.code : null;
+      const reason = downloadErrorText(code, error instanceof Error ? error.message : null);
       if (latest && (latest.status === "queued" || latest.status === "running")) {
         downloadTrace(trace, latest).mark("status");
       }

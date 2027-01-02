@@ -1,12 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createWriteStream } from "node:fs";
-import { mkdir, mkdtemp, open, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { pageNeedsVerification, prepareReadOnlyPage } from "./readOnlyPage.mjs";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
-import { zipSync } from "fflate";
+import { Zip, ZipPassThrough } from "fflate";
 import { saveVideoCopy } from "../desktop/videoDownloads.mjs";
 import { makeVideoDetailEvidence, makeVideoMediaEvidence } from "./videoEvidence.mjs";
 import { probeVideo } from "./videoAnalysisMedia.mjs";
@@ -61,6 +61,13 @@ function isHostInList(hostname, suffixes) {
 
 function invalidSource(message = "请输入有效的抖音视频链接。") {
   return new VideoDownloadError("invalid_url", message, { retryable: false });
+}
+
+function mediaTooLarge(maxBytes, kind = "视频") {
+  const limit = maxBytes >= 1024 ** 3 ? `${maxBytes / 1024 ** 3} GB` : `${Math.ceil(maxBytes / 1024 ** 2)} MB`;
+  const hint = maxBytes === MAX_MEDIA_BYTES ? "可在桌面端单独下载。" :
+    kind === "视频" ? "请尝试较低清晰度或仅下载音频。" : "未保存不完整的文件。";
+  return new VideoDownloadError("media_too_large", `${kind}超过 ${limit} 上限。${hint}`, { retryable: false });
 }
 
 /**
@@ -800,7 +807,7 @@ export async function downloadMediaFile({
   if (!backup && !audio) {
     try {
       const existing = await stat(finalPath);
-      if (existing.size > 0 && await hasVideoSignature(finalPath)) {
+      if (existing.size > 0 && existing.size <= maxBytes && await hasVideoSignature(finalPath)) {
         return { filePath: finalPath, fileName: safeName, bytes: existing.size, skipped: true };
       }
     } catch (error) {
@@ -879,7 +886,7 @@ export async function downloadMediaFile({
     if (declaredLength > maxBytes) {
       evidenceOutcome = "media_too_large";
       await response.body.cancel().catch(() => undefined);
-      throw new VideoDownloadError("media_too_large", "视频文件超过本地安全大小限制。", { retryable: false });
+      throw mediaTooLarge(maxBytes, audio ? "音频" : "视频");
     }
 
     const hash = createHash("sha256");
@@ -887,7 +894,7 @@ export async function downloadMediaFile({
       transform(chunk, encoding, callback) {
         bytes += chunk.length;
         if (bytes > maxBytes) {
-          callback(new VideoDownloadError("media_too_large", "视频文件超过本地安全大小限制。", { retryable: false }));
+          callback(mediaTooLarge(maxBytes, audio ? "音频" : "视频"));
           return;
         }
         hash.update(chunk);
@@ -900,6 +907,9 @@ export async function downloadMediaFile({
       limiter,
       createWriteStream(temporaryPath, { flags: "wx", mode: 0o600 }),
     );
+    if (declaredLength && bytes !== declaredLength && !response.headers.get("content-encoding")) {
+      throw new VideoDownloadError("media_incomplete_response", "文件大小与媒体服务声明不符，请重新下载。");
+    }
     if (audio) {
       // CDN 的独立 AAC 也会标 video/mp4，以实际轨道和时长为准。
       const info = await probeVideo(temporaryPath, controller.signal).catch(() => null);
@@ -947,9 +957,17 @@ export async function downloadMediaFile({
 
 /** 图文打成一个 zip：01.jpg、02.jpg…，实况照片的短视频用同一个序号的 .mp4。图片本来就压缩过，zip 只存不压。 */
 async function downloadImageAlbum({ images, outputDirectory, fileName, referer, signal, onProgress, maxBytes = MAX_MEDIA_BYTES }) {
-  const files = {};
+  await mkdir(outputDirectory, { recursive: true, mode: 0o700 });
+  const filePath = path.join(outputDirectory, fileName);
+  const temporaryPath = path.join(outputDirectory, `${randomUUID()}.part`);
   let bytes = 0;
-  try {
+  // 图文可能包含多段实况视频，按磁盘写入进度逐块拉取，不把整份作品和 ZIP 同时放进内存。
+  async function* archive() {
+    const chunks = [];
+    const zip = new Zip((error, chunk) => {
+      if (error) throw error;
+      chunks.push(chunk);
+    });
     for (const [index, image] of images.entries()) {
       const name = String(index + 1).padStart(2, "0");
       const still = /\.(webp|png|gif|heic)$/iu.exec(new URL(image.url).pathname)?.[1].toLowerCase() ?? "jpg";
@@ -958,25 +976,35 @@ async function downloadImageAlbum({ images, outputDirectory, fileName, referer, 
         const response = await fetchMediaStream({ url, referer, signal, hosts });
         if (bytes + numberOrZero(response.headers.get("content-length")) > maxBytes) {
           await response.body?.cancel().catch(() => undefined);
-          throw new VideoDownloadError("media_too_large", "图文文件超过本地安全大小限制。", { retryable: false });
+          throw mediaTooLarge(maxBytes, "图文");
         }
-        const data = new Uint8Array(await response.arrayBuffer());
-        bytes += data.length;
-        if (bytes > maxBytes) throw new VideoDownloadError("media_too_large", "图文文件超过本地安全大小限制。", { retryable: false });
-        files[`${name}.${extension}`] = [data, { level: 0 }];
-        onProgress?.(bytes);
+        const entry = new ZipPassThrough(`${name}.${extension}`);
+        zip.add(entry);
+        for await (const chunk of response.body) {
+          bytes += chunk.length;
+          if (bytes > maxBytes) throw mediaTooLarge(maxBytes, "图文");
+          entry.push(chunk);
+          yield* chunks.splice(0);
+          onProgress?.(bytes);
+        }
+        entry.push(new Uint8Array(), true);
+        yield* chunks.splice(0);
       }
     }
+    zip.end();
+    yield* chunks;
+  }
+  try {
+    await pipeline(archive(), createWriteStream(temporaryPath, { flags: "wx", mode: 0o600 }), { signal });
+    signal?.throwIfAborted();
+    await rename(temporaryPath, filePath);
+    return { filePath, fileName, bytes: (await stat(filePath)).size, skipped: false };
   } catch (error) {
+    await rm(temporaryPath, { force: true }).catch(() => undefined);
     if (error instanceof VideoDownloadError) throw error;
     signal?.throwIfAborted();
     throw new VideoDownloadError("media_download_failed", "图文图片下载失败，请稍后重试。");
   }
-  await mkdir(outputDirectory, { recursive: true, mode: 0o700 });
-  const filePath = path.join(outputDirectory, fileName);
-  const zip = zipSync(files);
-  await writeFile(filePath, zip, { mode: 0o600 });
-  return { filePath, fileName, bytes: zip.length, skipped: false };
 }
 
 async function downloadAudioTrack(options, candidates) {
@@ -990,7 +1018,8 @@ async function downloadAudioTrack(options, candidates) {
       return { ...file, media, fileName: path.parse(options.fileName).name + "-音频" + media.extension };
     } catch (error) {
       if (!(error instanceof VideoDownloadError) || error.code === "download_aborted") throw error;
-      lastError = error;
+      // 只有音轨元数据比响应小，并不代表超过本机上限。
+      lastError = error.code === "media_too_large" && media.totalBytes && media.totalBytes < options.maxBytes ? missingAudio() : error;
     }
   }
   throw lastError ?? missingAudio();
@@ -1076,11 +1105,8 @@ export async function downloadDouyinVideo({
   const referer = parsed.canonicalUrl || "https://www.douyin.com/";
   const options = { context, outputDirectory, referer, signal, onProgress, onEvidence, maxBytes, timeoutMs };
   if (mode === "audio") return { ...parsed, ...await downloadAudioTrack({ ...options, fileName }, parsed.candidates) };
-  if (mode !== "combined") {
-    if (parsed.images) throw new VideoDownloadError("not_video", "这是图文作品，请选择默认下载方式保存图片。", { retryable: false });
-    return { ...parsed, ...await downloadSelectedTracks({ ...options, media: parsed.media, fileName: nameFor(parsed.media) }, mode) };
-  }
   if (parsed.images) {
+    if (mode !== "combined") throw new VideoDownloadError("not_video", "这是图文作品，请选择默认下载方式保存图片。", { retryable: false });
     const downloaded = await downloadImageAlbum({
       images: parsed.images, outputDirectory, fileName: fileName.replace(/\.mp4$/u, ".zip"), referer, signal, onProgress, maxBytes,
     });
@@ -1095,7 +1121,8 @@ export async function downloadDouyinVideo({
     if (!media?.url || tried.has(media.url)) continue;
     tried.add(media.url);
     try {
-      const downloaded = await downloadMediaFile({ ...options, media, fileName: nameFor(media), backup });
+      const selected = { ...options, media, fileName: nameFor(media) };
+      const downloaded = mode === "combined" ? await downloadMediaFile({ ...selected, backup }) : await downloadSelectedTracks(selected, mode);
       return { ...parsed, media, ...downloaded };
     } catch (error) {
       if (!(error instanceof VideoDownloadError) || error.code !== "media_too_large") throw error;

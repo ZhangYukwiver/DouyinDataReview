@@ -16,10 +16,14 @@ export function readVideoDownloadDirectory(settingsFile, fallback) {
   return fallback;
 }
 
-export async function saveVideoCopies(directory, files, saving = new Set()) {
+export async function saveVideoCopies(directory, files, saving = new Set(), signal) {
   const names = [];
   try {
-    for (const { filePath, fileName } of files) names.push(await saveVideoCopy(directory, filePath, fileName, saving));
+    signal?.throwIfAborted();
+    for (const { filePath, fileName } of files) {
+      names.push(await saveVideoCopy(directory, filePath, fileName, saving));
+      signal?.throwIfAborted();
+    }
     return names;
   } catch (error) {
     await Promise.all(names.map(name => rm(path.join(directory, name), { force: true })));
