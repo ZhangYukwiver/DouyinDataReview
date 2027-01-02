@@ -105,7 +105,14 @@ async function main() {
     const row = result.results[0];
     if (!row) { console.log("未找到反馈，或已超过 30 天保留期"); return; }
     console.log(ticket, row.delivered ? "邮件服务已接受" : "等待通知", "尝试次数", row.attempts);
-    for (const [field, value] of details(row).rows) console.log(field, value);
+    const report = details(row);
+    console.log("原因", report.reason);
+    for (const [field, value] of report.rows) console.log(field, value);
+    if (report.frequency) console.log("发生频率", report.frequency);
+    if (report.impact) console.log("影响程度", report.impact);
+    if (report.note) console.log("用户说明", report.note);
+    for (const [offset, step] of report.timeline) console.log(offset, step);
+    console.log("排查建议", report.suggestion);
     return;
   }
   if (process.argv[2] === "login") {

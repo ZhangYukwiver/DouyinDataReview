@@ -145,6 +145,8 @@ export interface VideoEvidenceEntry {
   headers?: Record<string, string>;
   bytes?: number | null;
   declaredBytes?: number | null;
+  limitBytes?: number | null;
+  resolution?: number | null;
   sha256?: string | null;
   mediaIssuedAt?: string | null;
   mediaExpiresAt?: string | null;
@@ -162,6 +164,7 @@ export interface VideoDownloadJob {
   bytes: number | null;
   /** 媒体响应声明的总大小；拿不到（图文、分块传输、旧采集服务）时是 null */
   totalBytes?: number | null;
+  limitBytes?: number | null;
   errorCode: string | null;
   error: string | null;
   createdAt: string;
@@ -907,6 +910,8 @@ function parseVideoDownloadJob(value: unknown): VideoDownloadJob {
         headers: safeHeaders ?? {},
         bytes: optionalNumber(entry.bytes),
         declaredBytes: optionalNumber(entry.declaredBytes),
+        ...(entry.limitBytes != null && { limitBytes: optionalNumber(entry.limitBytes) }),
+        ...(entry.resolution != null && { resolution: optionalNumber(entry.resolution) }),
         sha256: typeof entry.sha256 === "string" && /^[\da-f]{64}$/iu.test(entry.sha256) ? entry.sha256.toLowerCase() : null,
         mediaIssuedAt: optionalEvidenceString(entry.mediaIssuedAt),
         mediaExpiresAt: optionalEvidenceString(entry.mediaExpiresAt),
@@ -928,6 +933,7 @@ function parseVideoDownloadJob(value: unknown): VideoDownloadJob {
       ? { fileNames: value.fileNames } : {}),
     bytes: optionalBytes(value.bytes),
     totalBytes: optionalBytes(value.totalBytes),
+    ...(value.limitBytes != null && { limitBytes: optionalBytes(value.limitBytes) }),
     errorCode: optionalString(value.errorCode),
     error: optionalString(value.error),
     createdAt,

@@ -11,6 +11,12 @@ input,button{font:inherit;padding:10px 15px;border-radius:9px;border:1px solid #
 input{min-width:0;flex:1 1 210px}button{cursor:pointer;font-weight:550}button[type=submit]{color:white;background:#19202c;border-color:#19202c}
 details{background:white;padding:16px 20px;border:1px solid #e0e4eb;border-radius:12px;margin:10px 0}
 summary{cursor:pointer}summary strong,summary small,summary span{display:inline-block;margin-right:15px}summary span{color:#08705a;font-weight:550}summary span.pending{color:#a15808}
+summary b{display:block;font-weight:550;font-size:16px;margin:8px 0 0}summary small{font-variant-numeric:tabular-nums}
+article{margin-top:17px;padding:12px 15px;border-radius:9px;background:#eff6f6;color:#224847;overflow-wrap:anywhere}
+article h2,h3{font-size:14px;margin:0 0 6px}article p{margin:5px 0}article.user{background:#f6f7f9;color:#19202c}
+h3{margin:18px 0 6px}ol{padding:0;list-style:none;margin:0}li{display:flex;align-items:baseline;gap:14px;padding:6px 0}
+li time{color:#5e6879;min-width:106px;font:13px/1.6 ui-monospace,monospace}li span{border-left:2px solid #c5dedd;padding-left:12px}
+@media(max-width:500px){main{padding:22px 12px}details{padding:14px}dl{gap:6px 12px}summary small,summary b{margin-top:5px}li time{min-width:92px}}
 dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px 22px;padding-top:15px;border-top:1px solid #eee;margin-bottom:0}
 dd{margin:0;overflow-wrap:anywhere}#status{min-height:22px}header{justify-content:space-between}header button{padding:5px 11px}
 [hidden]{display:none}

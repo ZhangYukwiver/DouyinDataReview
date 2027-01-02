@@ -1,9 +1,42 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { operations, platforms, reportRows, stages, symptoms, validKey, validReport, validTicket } from "../../src/services/feedbackSchema.ts";
+import { Buffer } from "node:buffer";
+import { operations, platforms, reportRows, reportStage, factRows, timelineRows, frequencies, impacts, validKey, validReport, validTicket } from "../../src/services/feedbackSchema.ts";
+import { diagnose } from "../../src/services/feedbackDiagnosis.ts";
+import { OFFICIAL_FEEDBACK_URL } from "../../desktop/feedbackEndpoint.mjs";
+
+const inbox = new URL(OFFICIAL_FEEDBACK_URL).origin;
+export function notificationSubject(ticket, report) {
+  return [operations[report.operation], diagnose(report).reason, "v" + report.version, ticket].join("｜");
+}
+
+// worker-mailer 默认只生成一个 encoded-word。按 UTF-8 字符边界分段，首行给 Subject 前缀留空间。
+export function encodedSubject(subject) {
+  const parts = [];
+  let chunk = "";
+  for (const char of subject) {
+    if (Buffer.byteLength(chunk + char) > 39) { parts.push(chunk); chunk = ""; }
+    chunk += char;
+  }
+  parts.push(chunk);
+  return parts.map(part => "=?UTF-8?B?" + Buffer.from(part).toString("base64") + "?=").join("\r\n ");
+}
 
 export function notificationText(ticket, report) {
-  return ["DouyinDataReview 收到反馈 " + ticket, platforms[report.platform] + " · " + operations[report.operation] +
-    " · " + stages[report.stage], symptoms[report.symptom] + " · " + report.code + " · v" + report.version].join("\n");
+  const { reason, suggestion } = diagnose(report);
+  const d = report.diagnostics;
+  const lines = [
+    platforms[report.platform] + " · " + operations[report.operation] + " · " + reportStage(report),
+    reason + (report.code === "unknown" ? "" : "（" + report.code + "）"),
+    report.os + " · " + report.client + " · v" + report.version,
+    "发生时间　" + new Date(report.occurred).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false }) + "（北京时间）",
+    "近 5 分钟内本机同类失败 " + report.occurrences + " 次",
+    ...factRows(report).map(([label, value]) => label + "　" + value),
+  ];
+  if (d?.frequency) lines.push("用户选择的频率　" + frequencies[d.frequency]);
+  if (d?.impact) lines.push("使用影响　" + impacts[d.impact]);
+  if (d?.note) lines.push("用户已补充说明，登录后台后可查看。");
+  lines.push("", "排查建议", suggestion, "", "反馈编号　" + ticket, "查看完整报告（需登录）", inbox + "/#report=" + ticket);
+  return lines.join("\n");
 }
 
 export const ticketId = () => "DY-" + randomBytes(6).toString("hex").toUpperCase().match(/.{4}/g).join("-");
@@ -13,7 +46,12 @@ export const validToken = value => typeof value === "string" && /^[A-Za-z0-9_-]{
 export function details(row) {
   const { payload, ...meta } = row;
   const report = JSON.parse(payload);
-  return { ...meta, occurred: report.occurred, rows: reportRows(report) };
+  const d = report.diagnostics;
+  return {
+    ...meta, occurred: report.occurred, rows: reportRows(report), ...diagnose(report),
+    timeline: timelineRows(report), note: d?.note,
+    frequency: d?.frequency && frequencies[d.frequency], impact: d?.impact && impacts[d.impact],
+  };
 }
 function authorized(header, token) {
   if (!header || !validToken(token)) return false;
@@ -47,9 +85,9 @@ export async function route({ method, path, headers: input, body }, { token, pag
       const key = input.get("idempotency-key");
       if (input.has("authorization") || input.has("cookie") || !validKey(key)) return reply(400);
       if (!/^application\/json(?:;|$)/i.test(input.get("content-type") ?? "")) return reply(415);
-      if (Number(input.get("content-length")) > 2048) return reply(413);
+      if (Number(input.get("content-length")) > 8192) return reply(413);
       if (!body) return reply(400);
-      const bytes = new Uint8Array(2048);
+      const bytes = new Uint8Array(8192);
       let size = 0;
       for await (const chunk of body) {
         if (size + chunk.length > bytes.length) return reply(413);
@@ -59,6 +97,7 @@ export async function route({ method, path, headers: input, body }, { token, pag
       let report;
       try { report = JSON.parse(new TextDecoder().decode(bytes.subarray(0, size))); }
       catch { return reply(400); }
+      if (size > 2048 && report?.diagnostics?.schema !== 2) return reply(413);
       if (!validReport(report)) return reply(422);
       if (allow && !await allow("submit")) return reply(429);
       const result = await insert(key, JSON.stringify(report));

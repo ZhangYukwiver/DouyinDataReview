@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { createRequire } from "node:module";
 import { promisify } from "node:util";
-import { notificationText } from "./protocol.mjs";
+import { notificationSubject, notificationText } from "./protocol.mjs";
 
 const run = promisify(execFile);
 function emailChannel(env) {
@@ -18,8 +18,8 @@ function emailChannel(env) {
     auth: { user, pass }, connectionTimeout: 10000, greetingTimeout: 8000, socketTimeout: 15000,
     disableFileAccess: true, disableUrlAccess: true,
   });
-  return async (ticket, text) => {
-    const receipt = await transport.sendMail({ from, to, subject: "工作台反馈 " + ticket, text });
+  return async (subject, text) => {
+    const receipt = await transport.sendMail({ from, to, subject, text });
     if (receipt.accepted?.length !== 1 || receipt.rejected?.length) throw new Error("邮件未被接受");
   };
 }
@@ -39,7 +39,7 @@ export function notifier(env = process.env, send = fetch) {
   return async ({ ticket, report: r }) => {
     const text = notificationText(ticket, r);
     if (channel === "console") { console.log(text); return; }
-    if (email) return email(ticket, text);
+    if (email) return email(notificationSubject(ticket, r), text);
     if (channel === "mac") {
       await run("/usr/bin/osascript", ["-e", 'on run argv\n display notification (item 1 of argv) with title "工作台反馈"\nend run', text], { timeout: 6000 });
       return;
