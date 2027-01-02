@@ -839,6 +839,8 @@ export async function downloadMediaFile({
       declaredBytes,
       sha256,
     });
+    evidence.limitBytes = maxBytes;
+    if (Number.isSafeInteger(media.resolution) && media.resolution > 0) evidence.resolution = media.resolution;
     emitEvidence(onEvidence, evidence);
     return evidence;
   };

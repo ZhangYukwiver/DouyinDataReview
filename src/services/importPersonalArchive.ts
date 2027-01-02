@@ -9,6 +9,8 @@ import {
 } from "../domain/personalArchiveParser";
 import type { PersonalArchiveData } from "../domain/personalRecords";
 import { parseExportedSnapshot } from "./localCollector";
+import { detectPersonalArchiveFormat } from "../domain/fileFormat";
+import { kibibytes, type FeedbackTrace } from "./feedbackTrace";
 
 async function readWebFile(asset: DocumentPickerAsset): Promise<Uint8Array> {
   if (!asset.file) {
@@ -40,14 +42,32 @@ async function releaseTemporaryFile(asset: DocumentPickerAsset): Promise<void> {
 // 本应用自己的导出文件记录一多就几十上百 MB；官方档案在 parsePersonalArchiveBytes 里仍按 32 MB 拦
 const MAX_EXPORT_FILE_BYTES = 8 * MAX_ARCHIVE_BYTES;
 
-export async function importPersonalArchive(asset: DocumentPickerAsset): Promise<PersonalArchiveData> {
+export async function importPersonalArchive(asset: DocumentPickerAsset, trace?: FeedbackTrace): Promise<PersonalArchiveData> {
+  trace?.set({ fileKiB: kibibytes(asset.size ?? asset.file?.size) });
   if (asset.size !== undefined && asset.size > MAX_EXPORT_FILE_BYTES) {
+    trace?.set({ limitKiB: kibibytes(MAX_EXPORT_FILE_BYTES) }).mark("file_size");
     throw new PersonalArchiveError("too_large", "文件超过 256 MB。可以导出时只勾一部分类别，分几次导出再分别导入。");
   }
 
   try {
+    trace?.mark("read_file");
     const bytes = Platform.OS === "web" ? await readWebFile(asset) : await readNativeFile(asset);
-    return parseExportedFile(bytes) ?? parsePersonalArchiveBytes(bytes, asset.name);
+    trace?.mark("detect");
+    const format = detectPersonalArchiveFormat(bytes);
+    trace?.set({ format: format === "unknown" ? "other" : format, fileKiB: kibibytes(bytes.byteLength) });
+    if (format === "json") trace?.mark("parse_json");
+    const backup = parseExportedFile(bytes);
+    trace?.set({ source: backup ? "backup" : "unrecognized" });
+    const data = backup ?? parsePersonalArchiveBytes(bytes, asset.name, (step, count) => {
+      trace?.mark(step);
+      if (step === "file_size") trace?.set({ limitKiB: kibibytes(MAX_ARCHIVE_BYTES) });
+      if (count !== undefined) trace?.set({ zipEntries: count });
+    });
+    trace?.set({ parsedFiles: data.parsedFileCount, ignoredFiles: data.ignoredFileCount }).mark("validate");
+    return data;
+  } catch (cause) {
+    if (cause instanceof PersonalArchiveError && cause.zipGuard) trace?.set({ zipGuard: cause.zipGuard });
+    throw cause;
   } finally {
     await releaseTemporaryFile(asset);
   }

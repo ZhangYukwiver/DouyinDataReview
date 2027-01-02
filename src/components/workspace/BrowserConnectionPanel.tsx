@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { FeedbackLink } from "./Feedback";
 import { failureCode } from "../../services/feedback";
+import { FeedbackTrace } from "../../services/feedbackTrace";
 import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View } from "react-native";
 import { cancelBrowserLogin, confirmBrowserLogin, disconnectBrowserLogin, getBrowserLoginQrCode, getBrowserLoginSources, getBrowserVerification, sendBrowserSmsVerify, type BrowserSmsVerify, inspectBrowserLogin, LocalCollectorError, showBrowserLoginWindow,
   type BrowserLoginCandidate, type BrowserLoginSource, type CollectorAccountChange, type CollectorReadPermissions, type CollectorStatus } from "../../services/localCollector";
@@ -68,6 +69,7 @@ export function BrowserConnectionPanel({ visible, baseUrl, token, status, blocke
   const [connecting, setConnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const loginCode = useRef<string | null>(null);
+  const loginTrace = useRef<FeedbackTrace | undefined>(undefined);
   const [appImportFailed, setAppImportFailed] = useState(false);
   const loggedIn = status?.browserSource?.credentials === "ready";
   const needsNewQr = credentialsExpired(visible, status) || appImportFailed;
@@ -137,6 +139,7 @@ export function BrowserConnectionPanel({ visible, baseUrl, token, status, blocke
   const openVerifyWindow = () => { void showBrowserLoginWindow(baseUrl, token).catch(reason => setError(reason instanceof Error ? reason.message : "登录窗口打不开。")); };
   // 首屏上的短信验证码：只是替用户点后台页面里的同一个按钮、填同一个框；页面里找不到就请用户去窗口里做
   const onSms = (action: "choose" | "send" | "submit", code = "") => {
+    loginTrace.current?.set({ verification: "required" }).mark("verify");
     loginCode.current = null;
     setError(null);
     void sendBrowserSmsVerify(baseUrl, token, action, code).then(ok => {
@@ -161,6 +164,7 @@ export function BrowserConnectionPanel({ visible, baseUrl, token, status, blocke
 
   // fresh 用于重新扫码或换号，只重置应用内登录窗口的会话。
   const connect = (fresh = false, sourceId: BrowserLoginSource["id"] = selected) => run(async () => {
+    loginTrace.current = new FeedbackTrace(sourceId === "app" ? "qr" : "credentials").set({ login: sourceId });
     const controller = new AbortController();
     connectControllerRef.current = controller; setConnecting(true);
     // 首屏换号时码直接亮出来，不再蒙遮罩
@@ -207,6 +211,7 @@ export function BrowserConnectionPanel({ visible, baseUrl, token, status, blocke
   }, [preload, visible, blocked, selected, sources, error, needsNewQr]);
   const confirm = () => run(async () => {
     if (!candidate || (!readPermissions.videos && !readPermissions.chat)) return;
+    loginTrace.current?.mark("credentials");
     let change: CollectorAccountChange;
     try {
       change = await confirmBrowserLogin(baseUrl, token, candidate.id, readPermissions, status?.account?.id, candidate.adoptable && adopt);
@@ -239,6 +244,9 @@ export function BrowserConnectionPanel({ visible, baseUrl, token, status, blocke
   const disabled = busy || blocked;
   // 二次验证要扫的码（使用原设备扫码）已经透传过来了就照常显示码；别的验证（短信、密码、滑块）首屏换成「打开验证窗口」
   const verifyNeeded = verifying && !(waitingForScan && qrcode?.verify);
+  const loginFeedback = error && <FeedbackLink operation="login" platform="douyin" code={loginCode.current} cause={error}
+    trace={loginTrace.current} stage={verifying ? "verify" : loginTrace.current?.stage ?? "status"}
+    facts={{ login: selected, verification: verifying ? "required" : undefined }} />;
   if (compact && renderStart && inApp && verifyNeeded) {
     const after = candidate ? (busy ? "会接着导入凭据" : "回到这里确认导入") : "会接着登录";
     return (
@@ -250,7 +258,7 @@ export function BrowserConnectionPanel({ visible, baseUrl, token, status, blocke
             ? `为保障账号安全，抖音要先确认是你本人。可以直接在这里收短信验证码，验证码由你自己填；也可以打开验证窗口换别的方式。完成后${after}。`
             : `为保障账号安全，抖音要先确认是你本人。点一下打开抖音的验证窗口，选一种方式完成验证（短信、密码都由你自己操作），完成后${after}。` })}
         {error ? <Text accessibilityLiveRegion="polite" style={styles.error} testID="browser-login-error">{error}</Text> : null}
-        {error && <FeedbackLink operation="login" platform="douyin" code={loginCode.current} cause={error} stage={verifying ? "verify" : candidate ? "credentials" : "qr"} />}
+        {loginFeedback}
       </View>
     );
   }
@@ -278,7 +286,7 @@ export function BrowserConnectionPanel({ visible, baseUrl, token, status, blocke
             : loggedIn ? `已登录${name}。凭据失效或要调整读取权限时，再扫一次就行。` : "用抖音 App 扫一扫，核对账号后自动开始读取。" })}
         {notice ? <Text accessibilityLiveRegion="polite" style={styles.detail} testID="browser-login-notice">{notice}</Text> : null}
         {error ? <Text accessibilityLiveRegion="polite" style={styles.error} testID="browser-login-error">{error}</Text> : null}
-        {error && <FeedbackLink operation="login" platform="douyin" code={loginCode.current} cause={error} stage={verifying ? "verify" : candidate ? "credentials" : "qr"} />}
+        {loginFeedback}
       </View>
     );
   }
@@ -369,7 +377,7 @@ export function BrowserConnectionPanel({ visible, baseUrl, token, status, blocke
       </View> : null}
       {notice ? <Text accessibilityLiveRegion="polite" style={styles.detail} testID="browser-login-notice">{notice}</Text> : null}
       {error ? <Text accessibilityLiveRegion="polite" style={styles.error} testID="browser-login-error">{error}</Text> : null}
-      {error && <FeedbackLink operation="login" platform="douyin" code={loginCode.current} cause={error} stage={verifying ? "verify" : candidate ? "credentials" : "qr"} />}
+      {loginFeedback}
     </View>
   );
 }
