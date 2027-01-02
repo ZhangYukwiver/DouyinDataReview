@@ -24,7 +24,7 @@ export interface ConversationHtmlOptions {
 const pad = (value: number) => String(value).padStart(2, "0");
 const clock = (seconds: number) => `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(Math.round(seconds % 60)).padStart(2, "0")}`;
 
-function escapeHtml(value: string): string {
+export function escapeHtml(value: string): string {
   return value
     .replace(/&/gu, "&amp;")
     .replace(/</gu, "&lt;")

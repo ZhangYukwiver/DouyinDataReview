@@ -11,6 +11,7 @@ export { buildChatReport, type ChatReportInput, type ChatReportOptions, type Cha
 export { renderChatReport, reportTitles, type ChatReportStyle };
 export type { ReportMediaProgress } from "./chatReportMedia";
 
+export { localDay, saveFile };
 export { conversationHtml, studioConversationHtml };
 export type ConversationExportFormat = "json" | "txt" | "html";
 
@@ -18,7 +19,7 @@ const pad = (value: number) => String(value).padStart(2, "0");
 const localDay = (date: Date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 
 /** 文本是给人读的，按这台电脑的时区写；JSON 保留原始 UTC。 */
-function localStamp(value: string | null): string {
+export function localStamp(value: string | null): string {
   const date = new Date(value ?? NaN);
   if (!Number.isFinite(date.getTime())) return "时间未提供";
   return `${localDay(date)} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;

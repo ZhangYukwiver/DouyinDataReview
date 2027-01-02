@@ -682,7 +682,7 @@ export function ContentWorkspace({
           ? <LivingHighlightsView mobile={mobile} onOpenRecord={onOpenRecord} privacy={privacy} report={report} />
           : <HighlightsView mobile={mobile} onOpenRecord={onOpenRecord} privacy={privacy} report={report} />
     ) : activeView === "comments" ? (
-      <MyCommentsView comments={myComments} mobile={mobile} onOpenRecord={onOpenRecord} privacy={privacy} records={records} />
+      <MyCommentsView key={status?.account?.id} comments={myComments} mobile={mobile} onOpenRecord={onOpenRecord} privacy={privacy} records={records} />
     ) : activeView === "home" || activeView === "me" || activeView === "search" ? (
       // 新外壳的三页在别的风格里没有：退回报告
       <ReportDashboard chatConversations={reportChats.chatConversations} chatMessages={reportChats.chatMessages} mobile={mobile} model={model} onOpenRecord={onOpenRecord} privacy={privacy} records={records} width={mainWidth} />
@@ -1090,15 +1090,16 @@ function useFeedFilteredVideos(connection: ExploreConnection | null | undefined,
 // 内容库「我的评论」：采集器读取记录时顺带并进来，所以换账号、读取状态变了（读完一轮）再取一次；
 // 打开这一栏也取一次，在播放器里刚发的评论能马上看到
 function useMyComments(connection: ExploreConnection | null | undefined, accountId: string | undefined, syncState: string | undefined, active: boolean) {
-  const [comments, setComments] = useState<MyComment[]>([]);
+  const [state, setState] = useState<{ owner: string; comments: MyComment[] } | null>(null);
   const baseUrl = connection?.baseUrl, token = connection?.token;
+  const owner = JSON.stringify([baseUrl, token, accountId]);
   useEffect(() => {
-    if (!baseUrl || !token) { setComments([]); return undefined; }
+    if (!baseUrl || !token) { setState(null); return undefined; }
     let alive = true;
-    collectorMyComments(baseUrl, token).then((list) => { if (alive) setComments(list); }, () => undefined);
+    collectorMyComments(baseUrl, token, accountId).then((comments) => { if (alive) setState({ owner, comments }); }, () => { if (alive) setState(null); });
     return () => { alive = false; };
-  }, [accountId, active, baseUrl, token, syncState]);
-  return comments;
+  }, [accountId, active, baseUrl, token, syncState, owner]);
+  return state?.owner === owner ? state.comments : [];
 }
 
 const FEED_ACTION_LABEL: Record<NonNullable<PersonalVideoRecord["feedFilter"]>["action"], string> = {

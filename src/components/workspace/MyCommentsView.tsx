@@ -1,9 +1,11 @@
 import React, { useMemo, useState } from "react";
 import { Image, Platform, Pressable, ScrollView, StyleSheet, Text as RNText, View, type TextProps } from "react-native";
-import { ArrowUpRight, MessageSquareText } from "lucide-react-native";
+import { ArrowUpRight, Download, MessageSquareText } from "lucide-react-native";
 
 import type { PersonalRecordCollection } from "../../domain/personalRecords";
 import type { MyComment, MyCommentReply } from "../../services/localCollector";
+import { commentThreads, type CommentThread } from "../../services/myCommentsExport";
+import { MyCommentsExportDialog } from "./DataExportDialog";
 import { formatDate } from "./setupModel";
 import { CommentChatAvatar } from "./CommentChatAvatar";
 import { alpha, workspaceColors as color, workspaceFonts as font, workspaceRadii as radius } from "./workspaceTheme";
@@ -32,21 +34,24 @@ export function MyCommentsView({ comments, mobile, onOpenRecord, privacy, record
   privacy: boolean;
   records: PersonalRecordCollection;
 }) {
-  // 在本应用里发的那几条只知道作品编号：标题和封面从本机记录里找
-  const known = useMemo(() => {
-    const map = new Map<string, { title: string | null; author: string | null; coverUrl: string | null }>();
-    for (const record of [...records.watch_history, ...records.liked_videos, ...records.favorite_videos])
-      if (record.videoId && !map.has(record.videoId)) map.set(record.videoId, { title: record.title, author: record.author, coverUrl: record.coverUrl ?? null });
-    return map;
-  }, [records]);
+  const threads = useMemo(() => commentThreads(comments, records), [comments, records]);
+  const [exportOpen, setExportOpen] = useState(false);
   const replies = comments.reduce((sum, comment) => sum + comment.replies.length, 0);
   return (
     <ScrollView contentContainerStyle={[styles.content, mobile && styles.contentMobile, comments.length === 0 && styles.contentEmpty]} testID="my-comments">
       <View {...fx({ motion: "rise", ws: "w-ghead" })} style={styles.header}>
-        <Text {...ws("w-gtitle")} style={styles.title}>我的评论</Text>
-        <Text {...ws("mono")} style={styles.meta}>
-          {comments.length ? `你发过的 ${comments.length} 条评论收到了 ${replies} 条回复，最近有人回的排在前面` : "读取记录时会顺带读抖音通知里的评论回复"}
-        </Text>
+        <View style={styles.headerCopy}>
+          <Text {...ws("w-gtitle")} style={styles.title}>我的评论</Text>
+          <Text {...ws("mono")} style={styles.meta}>
+            {comments.length ? `你发过的 ${comments.length} 条评论收到了 ${replies} 条回复，最近有人回的排在前面` : "读取记录时会顺带读抖音通知里的评论回复"}
+          </Text>
+        </View>
+        {Platform.OS === "web" && !privacy && threads.length > 0 ? (
+          <Pressable {...ws("btn")} accessibilityRole="button" onPress={() => setExportOpen(true)} testID="my-comments-export"
+            style={({ pressed }) => [styles.exportButton, pressed && styles.pressed, webPointer]}>
+            <Download size={15} color={color.textSecondary} /><Text style={styles.exportText}>导出评论</Text>
+          </Pressable>
+        ) : null}
       </View>
       {comments.length === 0 ? (
         <View {...fx({ motion: "rise" })} style={styles.empty} testID="my-comments-empty">
@@ -56,16 +61,18 @@ export function MyCommentsView({ comments, mobile, onOpenRecord, privacy, record
         </View>
       ) : (
         <View style={styles.list}>
-          {comments.map((comment) => (
-            <CommentCard key={comment.id} comment={comment} onOpenRecord={onOpenRecord} privacy={privacy} video={comment.video?.title || comment.video?.coverUrl || !comment.videoId ? comment.video : known.get(comment.videoId) ?? null} />
+          {threads.map((comment) => (
+            <CommentCard key={comment.id} comment={comment} onOpenRecord={onOpenRecord} privacy={privacy} />
           ))}
+          {exportOpen && !privacy && <MyCommentsExportDialog threads={threads} onClose={() => setExportOpen(false)} />}
         </View>
       )}
     </ScrollView>
   );
 }
 
-function CommentCard({ comment, onOpenRecord, privacy, video }: { comment: MyComment; onOpenRecord: (url: string) => Promise<void>; privacy: boolean; video: MyComment["video"] }) {
+function CommentCard({ comment, onOpenRecord, privacy }: { comment: CommentThread; onOpenRecord: (url: string) => Promise<void>; privacy: boolean }) {
+  const { video, videoUrl } = comment;
   const [open, setOpen] = useState(false);
   const shown = open ? comment.replies : comment.replies.slice(0, FOLDED_REPLIES);
   const meta = [when(comment.at), comment.likes ? `${comment.likes} 赞` : null, comment.source === "app" ? "在本应用里发的" : null].filter(Boolean).join(" · ");
@@ -76,7 +83,7 @@ function CommentCard({ comment, onOpenRecord, privacy, video }: { comment: MyCom
         accessibilityRole="link"
         disabled={!comment.videoId}
         {...fx({ hover: "tint" })}
-        onPress={() => void onOpenRecord(`https://www.douyin.com/video/${comment.videoId}`)}
+        onPress={() => { if (videoUrl) void onOpenRecord(videoUrl); }}
         style={({ pressed }) => [styles.video, pressed && styles.pressed, comment.videoId ? webPointer : null]}
       >
         <View style={styles.cover}>
@@ -140,7 +147,10 @@ const styles = StyleSheet.create({
   content: { paddingHorizontal: 28, paddingTop: 18, paddingBottom: 42 },
   contentMobile: { paddingHorizontal: 12, paddingTop: 12, paddingBottom: 96 },
   contentEmpty: { flexGrow: 1 },
-  header: { minHeight: 60, justifyContent: "center", marginBottom: 14 },
+  header: { maxWidth: 820, minHeight: 60, flexDirection: "row", alignItems: "center", gap: 12, marginBottom: 14 },
+  headerCopy: { flex: 1, minWidth: 0 },
+  exportButton: { flexDirection: "row", alignItems: "center", gap: 6, borderWidth: 1, borderColor: color.border, borderRadius: radius.small, paddingHorizontal: 12, paddingVertical: 8 },
+  exportText: { color: color.textSecondary, fontSize: 12, fontWeight: "600" },
   title: { color: color.text, fontSize: 16, fontWeight: "600", letterSpacing: 2.5, fontFamily: font.serif },
   meta: { color: color.textMuted, fontSize: 10, marginTop: 5 },
   list: { width: "100%", maxWidth: 820, gap: 14 },
