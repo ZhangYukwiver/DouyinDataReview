@@ -1,4 +1,4 @@
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { EventEmitter } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { tmpdir } from "node:os";
@@ -322,6 +322,40 @@ describe("video download jobs", () => {
     internal.status = "complete";
     internal.filePath = "/tmp/not-a-download.mp4";
     expect(collector.getVideoDownloadFilePath(job.id)).toBeNull();
+  });
+
+  it("桌面直存取消或写入失败均不报告成功，并清理本次暂存文件", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "desktop-save-failure-"));
+    const collector = new DouyinCollector({ dataDirectory: directory, store: {} });
+    const source = "https://www.douyin.com/video/7000000000000000001";
+    collector.ensureDirectApi = async () => ({ directApi: true, request: async () => ({ aweme_detail: {
+      aweme_id: "7000000000000000001", video: { play_addr: { url_list: ["https://p3.douyinvod.com/test.mp4"] } },
+    } }) });
+    const saveCopy = vi.fn(async () => { throw new Error("无法写入"); });
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementationOnce(async (_, options) =>
+      new Response(new ReadableStream({ start(controller) {
+        controller.enqueue(new TextEncoder().encode("0000ftypisom"));
+        options.signal.addEventListener("abort", () => controller.error(options.signal.reason), { once: true });
+      } }))).mockResolvedValueOnce(new Response("0000ftypisom"));
+    try {
+      const first = collector.startVideoDownload(source, { saveCopy });
+      await vi.waitFor(() => expect(collector.getVideoDownloadJob(first.id).bytes).toBeGreaterThan(0));
+      expect(collector.cancelVideoDownload(first.id)).toBe(true);
+      await collector.videoDownloadQueue;
+      expect(collector.getVideoDownloadJob(first.id)).toMatchObject({ status: "failed", errorCode: "cancelled" });
+      expect(saveCopy).not.toHaveBeenCalled();
+      expect(await readdir(path.join(directory, "downloads"))).toEqual([]);
+      const second = collector.startVideoDownload(source, { saveCopy });
+      await collector.videoDownloadQueue;
+      const job = collector.getVideoDownloadJob(second.id);
+      expect(job).toMatchObject({ status: "failed", errorCode: "save_failed" });
+      expect(job).not.toHaveProperty("savedOnDesktop");
+      expect(await readdir(path.join(directory, "downloads"))).toEqual([]);
+    } finally {
+      fetch.mockRestore();
+      await collector.close();
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 
   it("marks queued jobs as failed when the collector closes", async () => {

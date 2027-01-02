@@ -23,6 +23,7 @@ const KNOWN_ERRORS: Record<string, string> = {
   timeout: "视频下载超时，请稍后重试。",
   unreachable: "连不上采集服务，请确认应用仍在运行。",
   download_aborted: "视频下载已取消。",
+  media_too_large: "文件超过大小限制，请尝试较低清晰度或在桌面端单独下载。",
   cancelled: "视频下载已取消。",
 };
 

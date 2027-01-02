@@ -161,6 +161,8 @@ export interface VideoDownloadJob {
   fileName: string | null;
   mode?: DownloadMode;
   fileNames?: string[];
+  /** 桌面壳已将全部文件存入下载目录，页面无需再次取回。 */
+  savedOnDesktop?: boolean;
   bytes: number | null;
   /** 媒体响应声明的总大小；拿不到（图文、分块传输、旧采集服务）时是 null */
   totalBytes?: number | null;
@@ -928,6 +930,7 @@ function parseVideoDownloadJob(value: unknown): VideoDownloadJob {
     sourceUrl: value.sourceUrl,
     status,
     fileName: optionalString(value.fileName),
+    ...(status === "complete" && value.savedOnDesktop === true ? { savedOnDesktop: true } : {}),
     ...(typeof value.mode === "string" && Object.hasOwn(downloadModes, value.mode) ? { mode: value.mode as DownloadMode } : {}),
     ...(Array.isArray(value.fileNames) && value.fileNames.length > 0 && value.fileNames.length <= 2 && value.fileNames.every((name): name is string => typeof name === "string" && !!name)
       ? { fileNames: value.fileNames } : {}),
@@ -1147,11 +1150,13 @@ export async function startCollectorVideoDownload(
   mode: DownloadMode = "combined",
   quality: DownloadQuality = "auto",
   accountId?: string | null,
+  saveOnDesktop = false,
 ): Promise<VideoDownloadJob> {
   if (!url.trim()) throw new LocalCollectorError("invalid_url", "该记录没有可下载的抖音链接。");
   const value = await requestJson(baseUrl, accountId ? `/v1/downloads?account=${encodeURIComponent(accountId)}` : "/v1/downloads", {
     method: "POST",
-    body: JSON.stringify({ url: url.trim(), ...(playback ? { playback: true } : {}), ...(keepExplore ? { keepExplore: true } : {}), ...(quality !== "auto" ? { quality } : {}), ...(mode !== "combined" ? { mode } : {}) }),
+    body: JSON.stringify({ url: url.trim(), ...(playback ? { playback: true } : saveOnDesktop ? { saveOnDesktop: true } : {}),
+      ...(keepExplore ? { keepExplore: true } : {}), ...(quality !== "auto" ? { quality } : {}), ...(mode !== "combined" ? { mode } : {}) }),
     signal,
   }, token);
   if (!isObject(value)) throw new LocalCollectorError("invalid_response", "采集服务未返回下载任务。");

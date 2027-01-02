@@ -1,7 +1,7 @@
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 
 import {
   DIRECT_FAVORITE_ENDPOINT,
@@ -1042,7 +1042,8 @@ export class DouyinCollector {
       status: job.status,
       fileName: job.fileName,
       ...(job.mode && job.mode !== "combined" ? { mode: job.mode } : {}),
-      ...(job.files ? { fileNames: job.files.map(file => file.fileName) } : {}),
+      ...(job.savedFileNames ? { savedOnDesktop: true, fileNames: job.savedFileNames }
+        : job.files ? { fileNames: job.files.map(file => file.fileName) } : {}),
       bytes: job.bytes,
       totalBytes: job.totalBytes ?? null,
       ...(job.status === "failed" && !job.playback ? { limitBytes: job.maxBytes ?? videoDownloadLimits.maxMediaBytes } : {}),
@@ -1069,7 +1070,7 @@ export class DouyinCollector {
     return this.publicVideoDownloadJob(job);
   }
 
-  startVideoDownload(sourceUrl, { playback = false, saveCopy, quality = "auto", mode = "combined", maxBytes, timeoutMs } = {}) {
+  startVideoDownload(sourceUrl, { playback = false, saveCopy, fromExtension = false, quality = "auto", mode = "combined", maxBytes, timeoutMs } = {}) {
     this.assertReadPermission("videos");
     const normalizedSourceUrl = normalizeDouyinVideoUrl(sourceUrl);
     if (this.visibleBrowserWorkRunning()) {
@@ -1081,10 +1082,12 @@ export class DouyinCollector {
       id: randomUUID(),
       playback,
       saveCopy,
+      fromExtension,
       quality,
       mode,
-      maxBytes,
-      timeoutMs,
+      // 直接存盘无需把媒体返回给渲染进程，可使用原片备份的大小和时长上限。
+      maxBytes: maxBytes ?? (saveCopy ? ANALYSIS_MAX_MEDIA_BYTES : undefined),
+      timeoutMs: timeoutMs ?? (saveCopy ? ANALYSIS_DOWNLOAD_TIMEOUT_MS : undefined),
       ...(playback ? { streamKey: randomBytes(24).toString("base64url") } : {}),
       sourceUrl: normalizedSourceUrl,
       status: "queued",
@@ -1188,7 +1191,7 @@ export class DouyinCollector {
   getVideoDownloadJob(jobId, { extensionOnly = false } = {}) {
     this.pruneVideoDownloadJobs();
     const job = this.videoDownloadJobs.get(jobId);
-    if (extensionOnly) return job?.saveCopy
+    if (extensionOnly) return job?.fromExtension
       ? { id: job.id, status: job.status, fileName: job.savedFileNames?.[0] ?? null,
         ...(job.savedFileNames?.length > 1 ? { fileNames: job.savedFileNames } : {}), error: job.error } : null;
     return this.publicVideoDownloadJob(job);
@@ -1222,6 +1225,7 @@ export class DouyinCollector {
       statusRevisionAfterLaunch: null,
     };
     this.videoDownloadActive = operation;
+    let saveDirectory;
     const controller = new AbortController();
     job.controller = controller;
     let context = null;
@@ -1258,6 +1262,11 @@ export class DouyinCollector {
       controller.signal.throwIfAborted();
       // Playback only resolves the media address; the bytes are streamed to the player, never saved.
       if (job.playback) job.stream = await resolveDouyinStream({ context, sourceUrl: job.sourceUrl, signal: controller.signal });
+      const downloads = path.join(this.dataDirectory, "downloads");
+      if (job.saveCopy) {
+        await mkdir(downloads, { recursive: true, mode: 0o700 });
+        saveDirectory = await mkdtemp(path.join(downloads, "save-"));
+      }
       const result = job.playback ? {} : await downloadDouyinVideo({
         context,
         sourceUrl: job.sourceUrl,
@@ -1265,20 +1274,25 @@ export class DouyinCollector {
         mode: job.mode,
         ...(job.maxBytes != null ? { maxBytes: job.maxBytes } : {}),
         ...(job.timeoutMs != null ? { timeoutMs: job.timeoutMs } : {}),
-        outputDirectory: path.join(this.dataDirectory, "downloads"),
+        outputDirectory: saveDirectory ?? downloads,
         signal: controller.signal,
         // 总大小来自媒体响应的 Content-Length；图文逐张拉、分块传输时拿不到，就是 null
         onProgress: (bytes, totalBytes = null) => this.touchVideoDownloadJob(job, { bytes, totalBytes }),
         onEvidence: (entry) => this.touchVideoDownloadJob(job, { evidence: [...(job.evidence ?? []), entry].slice(-20) }),
       });
-      if (result.files) {
+      if (job.saveCopy) {
+        controller.signal.throwIfAborted();
+        try {
+          const files = result.files ?? [result];
+          const names = await job.saveCopy(files, controller.signal);
+          if (names?.length !== files.length) throw new Error("missing_files");
+          job.savedFileNames = names;
+        } catch {
+          throw new VideoDownloadError("save_failed", "无法写入视频下载目录，请检查应用里的下载位置和磁盘空间。");
+        }
+      } else if (result.files) {
         job.files = result.files;
         job.trackDirectory = result.trackDirectory;
-      }
-      if (job.saveCopy) {
-        job.filePath = result.filePath;
-        try { job.savedFileNames = await job.saveCopy(result.files ?? [result]); }
-        catch { throw new VideoDownloadError("save_failed", "无法写入视频下载目录，请检查应用里的下载位置和磁盘空间。"); }
       }
       this.touchVideoDownloadJob(job, {
         status: "complete",
@@ -1287,8 +1301,8 @@ export class DouyinCollector {
           videoId: result.videoId, title: result.title, author: result.author, durationSeconds: result.durationSeconds,
           publishedAt: result.publishedAt, stats: result.stats, tags: result.tags, cover: result.cover,
         },
-        fileName: result.fileName ?? null,
-        filePath: result.filePath ?? null,
+        fileName: job.savedFileNames?.[0] ?? result.fileName ?? null,
+        filePath: job.saveCopy ? null : result.filePath ?? null,
         bytes: result.bytes ?? null,
         totalBytes: result.bytes ?? null,
         completedAt: new Date().toISOString(),
@@ -1309,6 +1323,7 @@ export class DouyinCollector {
         completedAt: new Date().toISOString(),
       });
     } finally {
+      if (saveDirectory) await rm(saveDirectory, { recursive: true, force: true }).catch(() => undefined);
       this.videoDownloadControllers.delete(controller);
       delete job.controller;
       if (job.released) this.retireVideoDownloadJob(job);

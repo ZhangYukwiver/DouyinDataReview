@@ -207,6 +207,7 @@ function delay(milliseconds: number): Promise<void> {
 }
 
 async function prepareVideoDownload(baseUrl: string, token: string, job: VideoDownloadJob, deadline?: number) {
+  if (job.savedOnDesktop) return [];
   const files = await fetchCollectorVideoFiles(baseUrl, token, job, deadline);
   if (files.length === 1 || isDesktopApp()) return files;
   const fileName = (job.fileName ?? "抖音视频").replace(/-画面\.mp4$/u, "") + "-音画分离.zip";
@@ -1912,15 +1913,19 @@ function AppContent() {
       tracks: options?.mode ?? "combined", quality: options?.quality ?? "auto" });
     let latest: VideoDownloadJob | undefined;
     try {
-      let job = await startCollectorVideoDownload(baseUrl, token, sourceUrl, undefined, false, keepExplore, options?.mode, options?.quality);
+      const desktop = isDesktopApp();
+      let job = await startCollectorVideoDownload(baseUrl, token, sourceUrl, undefined, false, keepExplore, options?.mode, options?.quality,
+        collectorStatus?.account?.id, desktop);
       if (downloadRequestRef.current !== requestId) return;
       rememberDownloadJob(record.id, job);
       latest = job;
       if (job.status === "queued") trace.mark("queue");
 
-      const deadline = Date.now() + DOWNLOAD_JOB_TIMEOUT_MS;
+      // 桌面直存允许 30 分钟下载原片，另留时间给本地保存。
+      const deadline = Date.now() + (desktop ? 32 * 60_000 : DOWNLOAD_JOB_TIMEOUT_MS);
       while (job.status === "queued" || job.status === "running") {
         if (Date.now() >= deadline) {
+          void cancelCollectorVideoDownload(baseUrl, token, job.id).catch(() => undefined);
           throw new LocalCollectorError("timeout", "视频下载超时，请稍后重试。");
         }
         await delay(DOWNLOAD_JOB_POLL_INTERVAL_MS);
@@ -1972,7 +1977,8 @@ function AppContent() {
         };
       });
       // 失败原因留在下载浮层里（不弹 alert 挡操作），点 × 才收起
-      const reason = downloadErrorText(error instanceof LocalCollectorError ? error.code : null, error instanceof Error ? error.message : null);
+      const code = error instanceof LocalCollectorError ? error.code : null;
+      const reason = downloadErrorText(code, error instanceof Error ? error.message : null);
       if (latest && (latest.status === "queued" || latest.status === "running")) {
         downloadTrace(trace, latest).mark("status");
       }
