@@ -40,13 +40,14 @@ npm run feedback:mail
 - 登录只在 Cloudflare 官方页面授权，切勿分享授权链接。部署向导创建独立的 Worker 和 D1，执行迁移并启用定时补发。生成的 `scripts/feedback/.deploy/` 记录目标账号、服务名和数据库 ID，妥善备份，换机后先恢复该目录再执行部署，以免创建第二套服务。
 - 初次部署会在 `~/.config/dy-feedback/<服务名>/admin.json` 生成随机管理密钥，只在本机和 Worker Secrets 保存。访问 Worker 首页时用其中的 `FEEDBACK_ADMIN_TOKEN` 登录，按编号查报告。退出时清空页面内存。不要把密钥放在链接、前端配置或截图里。
 - 也可直接在已登录的终端运行 `npm run feedback:lookup -- DY-XXXX-XXXX-XXXX`。该命令只查询云端 D1 中对应的报告，不会重新提交或发信。
+- 邮件链接以 `/#report=DY-XXXX-XXXX-XXXX` 定位报告，进入收件箱后仍需管理密钥。用户说明原文仅在后台详情和授权查询中返回，不进入邮件或自动日志。先部署兼容的接收端，再更新客户端。旧版 11 字段报告继续按 2 KiB 限制接收，新版增加 `diagnostics.schema = 2`、白名单参数、操作时间线和选填内容，整包上限 8 KiB。D1 沿用原表，无需改写历史记录。
 - 邮件向导适用于使用完整邮箱名登录且支持隐式 TLS 465 的 SMTP 服务。QQ 邮箱使用 `smtp.qq.com`。收件人留空表示发给自己。核对 Worker、主机和收件人，输入 `yes`，再输入不回显的邮箱授权码。向导通过标准输入将配置交给 Wrangler，不把授权码写入项目或命令参数。首次配置前收件接口返回 503。变更邮箱后重跑邮件向导即可。
 - Windows、macOS 和 Linux 正式包统一使用 `desktop/feedbackEndpoint.mjs` 中的 `https://feedback.kwiverweb.top/v1/feedback`。无需逐版填写环境变量或配置 GitHub Secrets。每个平台打包后校验 ASAR 内的收件地址、界面入口和桌面安全策略。反馈服务独立运行，发版无需重建数据库或再次设置邮箱。
 - 先本地运行 `npm run feedback:check` 验证 D1。上线后确认匿名读取返回 401、客户端上传回执和邮件编号一致、管理页能查到详情。同一份报告重试只创建一条。平台接受通知后标记已通知，最终送达需检查实际收件箱。邮件拒收时保留报告并自动补发，重试间隔从 1 分钟逐步增加到 1 小时。定时任务每小时清除超过 30 天的报告。
 
 ### 自管 Node.js 接收端（备选）
 
-接收端使用 Node.js 24。在服务器上按仓库相对位置保留 `scripts/feedback/`、`src/services/feedbackSchema.ts` 和 `desktop/feedbackEndpoint.mjs`。用专用、可写的持久目录保存 SQLite 文件。只有通过 SMTP 通知时需要额外运行 `npm ci --prefix scripts/feedback --omit=dev --ignore-scripts`。
+接收端使用 Node.js 24。在服务器上按仓库相对位置保留 `scripts/feedback/`、`src/services/feedbackSchema.ts`、`src/services/feedbackDiagnosis.ts` 和 `desktop/feedbackEndpoint.mjs`。用专用、可写的持久目录保存 SQLite 文件。只有通过 SMTP 通知时需要额外运行 `npm ci --prefix scripts/feedback --omit=dev --ignore-scripts`。
 
 以下变量只交给服务进程，放在站点根目录之外、仅服务账号可读的环境文件里。不要放入客户端、公告、提交或公开网页。
 
@@ -68,7 +69,7 @@ location = /v1/feedback {
     limit_except POST OPTIONS { deny all; }
     limit_req zone=dy_feedback burst=10 nodelay;
     limit_req_status 429;
-    client_max_body_size 2k;
+    client_max_body_size 8k;
     access_log off;
     proxy_cache off;
     proxy_set_header Authorization "";

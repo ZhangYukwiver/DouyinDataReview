@@ -139,6 +139,7 @@ import { readRecordFolders, type RecordFolders } from "./src/services/recordFold
 import { CreatorWorkspace } from "./src/components/workspace/CreatorWorkspace";
 import { CollectorFailure, FeedbackHost, reportableAlert } from "./src/components/workspace/Feedback";
 import { rememberFailure, type Failure, type FeedbackEntry } from "./src/services/feedback";
+import { collectorFacts, downloadTrace, FeedbackTrace } from "./src/services/feedbackTrace";
 import { KnowledgeWorkspace } from "./src/components/workspace/KnowledgeWorkspace";
 import { workspacePacks, useWorkspacePack } from "./src/platforms/workspacePacks";
 import { PlatformFeedWorkspace } from "./src/components/workspace/PlatformFeedWorkspace";
@@ -466,6 +467,8 @@ function AppContent() {
   const liveRecordsRef = useRef<{ run: number; received: number; records: PersonalRecordCollection } | null>(null);
   const importRequest = useRef(0);
   const pollRequest = useRef(0);
+  const syncTrace = useRef<FeedbackTrace | undefined>(undefined);
+  const chatTrace = useRef<FeedbackTrace | undefined>(undefined);
   const statusPollAbortRef = useRef<AbortController | null>(null);
   const downloadRequestRef = useRef(0);
   const downloadInFlightRef = useRef(new Set<string>());
@@ -828,6 +831,14 @@ function AppContent() {
         const status = await getCollectorStatus(baseUrl, token, revision, controller.signal);
         if (pollRequest.current !== requestId) return;
         revision = status.revision;
+        if (syncTrace.current) {
+          syncTrace.current.set(collectorFacts(status, false)).mark(status.phase);
+          if (status.state === "idle" || status.state === "complete") syncTrace.current = undefined;
+        }
+        if (chatTrace.current) {
+          chatTrace.current.set(collectorFacts(status, true)).mark("chat_messages");
+          if (status.chat.state === "idle") chatTrace.current = undefined;
+        }
         setCollectorStatus(status);
         const chatPollOwnsRequest = chatPollRequestRef.current === requestId;
         const receiving = isChatReceiving(status);
@@ -936,7 +947,7 @@ function AppContent() {
       }
       const message = collectorErrorMessage(error);
       setCollectorError(message);
-      showAlert("无法读取同步状态", message, { operation: "sync", stage: "status", cause: error });
+      showAlert("无法读取同步状态", message, { operation: "sync", stage: "status", trace: syncTrace.current, cause: error });
     } finally {
       if (statusPollAbortRef.current === controller) statusPollAbortRef.current = null;
     }
@@ -958,6 +969,8 @@ function AppContent() {
       return;
     }
     timerSyncRef.current = timer;
+    const trace = new FeedbackTrace("request").set({ listCount: readTypes.length });
+    syncTrace.current = trace;
     const requestId = pollRequest.current + 1;
     pollRequest.current = requestId;
     setCollectorBusy(true);
@@ -976,7 +989,7 @@ function AppContent() {
       autoSyncInFlightRef.current = false;
       const message = collectorErrorMessage(error);
       setCollectorError(message);
-      showAlert(incremental ? "无法增量读取记录" : "无法完整读取记录", message, { operation: "sync", stage: "request", mode: incremental ? "incremental" : "full", cause: error });
+      showAlert(incremental ? "无法增量读取记录" : "无法完整读取记录", message, { operation: "sync", trace, stage: "request", mode: incremental ? "incremental" : "full", cause: error });
     }
   }
 
@@ -1088,6 +1101,8 @@ function AppContent() {
     chatBusyRequestRef.current = requestId;
     setChatBusy(true);
     setCollectorError(null);
+    const trace = new FeedbackTrace("request");
+    chatTrace.current = trace;
     try {
       const status = await startCollectorChatObservation(baseUrl, token);
       if (pollRequest.current !== requestId) {
@@ -1131,7 +1146,7 @@ function AppContent() {
       chatAutomaticRequestRef.current.clear();
       const message = collectorErrorMessage(error);
       setCollectorError(message);
-      showAlert("无法开始接收消息", message, { operation: "chat", stage: "request", cause: error });
+      showAlert("无法开始接收消息", message, { operation: "chat", trace, stage: "request", cause: error });
     } finally {
       finishChatControl(requestId);
     }
@@ -1207,6 +1222,7 @@ function AppContent() {
     let normalizedUrl: string | null = null;
     let pairedToken: string | null = null;
     let healthChecked = false;
+    const trace = new FeedbackTrace("health");
     setCollectorBusy(true);
     setCollectorError(null);
     setConnectionFailure(undefined);
@@ -1231,6 +1247,7 @@ function AppContent() {
           normalizedUrl = normalizeCollectorBaseUrl(requestedUrl);
           await checkCollectorHealth(normalizedUrl);
           healthChecked = true;
+          trace.mark("pairing");
           if (launchCode) {
             requestedPairingCode = launchCode;
           } else {
@@ -1252,7 +1269,9 @@ function AppContent() {
         await checkCollectorHealth(normalizedUrl);
         healthChecked = true;
       }
+      trace.mark("pairing");
       pairedToken = await pairCollector(normalizedUrl, requestedPairingCode);
+      trace.mark("status");
       if (pollRequest.current !== requestId) return;
       setCollectorUrl(normalizedUrl);
       setCollectorToken(pairedToken);
@@ -1277,7 +1296,7 @@ function AppContent() {
         ? `${message} 配对已完成，稍后可从此页面继续操作。`
         : message);
       if (Platform.OS === "web") setConnectionFailure(rememberFailure({
-        operation: "connect", stage: pairedToken ? "status" : healthChecked ? "pairing" : "health", cause: error,
+        operation: "connect", trace, cause: error,
       }));
       setActiveView("sources");
     } finally {
@@ -1557,6 +1576,7 @@ function AppContent() {
   }
 
   async function pickArchive() {
+    const trace = new FeedbackTrace("select_file");
     const requestId = importRequest.current + 1;
     importRequest.current = requestId;
     setPickingArchive(true);
@@ -1577,12 +1597,13 @@ function AppContent() {
         };
         setSelectedArchive(archive);
         try {
-          const data = await importPersonalArchive(asset);
+          const data = await importPersonalArchive(asset, trace);
           if (importRequest.current !== requestId) return;
           // 一条都没认出来就别顶掉正在用的数据
           if (countPersonalRecords(data.records) === 0 && !data.chatMessages?.length) {
             setSelectedArchive({ ...archive, inspection: { status: "failed" } });
-            showAlert("没有读到记录", "文件里没有认出观看、喜欢、收藏或聊天记录。请选抖音官方下载的个人信息文件，或者这个应用导出的数据文件。");
+            showAlert("没有读到记录", "文件里没有认出观看、喜欢、收藏或聊天记录。请选抖音官方下载的个人信息文件，或者这个应用导出的数据文件。",
+              { operation: "import", trace, code: data.format === "zip" && !data.parsedFileCount ? "zip_empty" : "empty_archive" });
             return;
           }
           clearStoryData();
@@ -1592,11 +1613,12 @@ function AppContent() {
         } catch (error) {
           if (importRequest.current !== requestId) return;
           setSelectedArchive({ ...archive, inspection: { status: "failed" } });
-          showAlert("无法读取备用文件", describePersonalArchiveError(error), { operation: "import", stage: "archive", cause: error });
+          showAlert("无法读取备用文件", describePersonalArchiveError(error), { operation: "import", trace, cause: error,
+            code: trace.stage === "read_file" ? "read_failed" : undefined });
         }
       }
     } catch {
-      showAlert("无法选择文件", "请检查文件访问权限后重试。", { operation: "import", symptom: "access" });
+      showAlert("无法选择文件", "请检查文件访问权限后重试。", { operation: "import", trace, symptom: "access" });
     } finally {
       if (importRequest.current === requestId) setPickingArchive(false);
     }
@@ -1783,20 +1805,27 @@ function AppContent() {
     if (!exportSnapshot || exportControllerRef.current) return;
     const controller = new AbortController();
     exportControllerRef.current = controller;
+    const trace = new FeedbackTrace("prepare");
+    const onProgress = (progress: ChatExportProgress) => {
+      trace.set({ completed: progress.completed, total: progress.total })
+        .mark(progress.phase === "zip" ? "archive" : progress.phase === "media" ? "media" : "asr");
+      setExportProgress(progress);
+    };
     try {
       const connection = collectorToken ? { baseUrl: collectorUrl, token: collectorToken } : null;
       const accountId = exportAccountRef.current;
       const data = await buildDataExportWithVoice(exportSnapshot, selection, {
         connection, accountId, signal: controller.signal,
         chatContent, downloadVideos, selfId: collectorStatus?.account?.uid ?? null,
-        onProgress: setExportProgress, since, folders: exportFoldersRef.current,
+        onProgress, since, folders: exportFoldersRef.current,
       });
       controller.signal.throwIfAborted();
       // 带到秒：同一天导出多次不重名（文件名里不能有冒号）
       const fileName = `抖音数据_${new Date().toLocaleString("sv-SE").replace(" ", "_").replace(/:/g, "-")}.json`;
+      trace.mark("archive");
       const { failed, zip, parts } = await saveChatFiles(data.chatMessages, chatContent, {
         target: connection ? { connection, accountId } : null, downloadVideos,
-        signal: controller.signal, onProgress: setExportProgress,
+        signal: controller.signal, onProgress,
       }, {
         name: fileName, save: triggerBrowserDownload,
         record: files => new Blob([JSON.stringify(withMediaFiles(data, files))], { type: "application/json" }),
@@ -1805,10 +1834,10 @@ function AppContent() {
       setExportSnapshot(null);
       if (failed) data.warnings.push(`${failed} 项媒体下载失败，详见压缩包内的下载失败.txt。`);
       if (parts) data.warnings.push(`请将 ${parts} 个 ZIP 解压到同一目录。`);
-      if (data.warnings.length) showAlert("导出完成", data.warnings.join("\n"), failed ? { operation: "export", stage: "media", symptom: "partial" } : undefined);
+      if (data.warnings.length) showAlert("导出完成", data.warnings.join("\n"), failed ? { operation: "export", trace, stage: "media", symptom: "partial", facts: { failedCount: failed } } : undefined);
       else setExportToast(`已导出 ${zip ? fileName.replace(/\.json$/u, ".zip") : fileName}`);
     } catch (error) {
-      if (!controller.signal.aborted) showAlert("无法导出数据", error instanceof LocalCollectorError ? error.message : "导出文件未完成，请检查保存位置和可用空间后重试。", { operation: "export", stage: "archive", cause: error });
+      if (!controller.signal.aborted) showAlert("无法导出数据", error instanceof LocalCollectorError ? error.message : "导出文件未完成，请检查保存位置和可用空间后重试。", { operation: "export", trace, cause: error });
     }
     finally {
       if (exportControllerRef.current === controller) {
@@ -1877,10 +1906,15 @@ function AppContent() {
     markDownloadState(record.id, "queued");
     const note = { title: record.title };
     setDownloadNotes((current) => ({ ...current, [record.id]: note }));
+    const trace = new FeedbackTrace("request").set({ media: record.mediaType === "image" ? "image" : "video",
+      tracks: options?.mode ?? "combined", quality: options?.quality ?? "auto" });
+    let latest: VideoDownloadJob | undefined;
     try {
       let job = await startCollectorVideoDownload(baseUrl, token, sourceUrl, undefined, false, keepExplore, options?.mode, options?.quality);
       if (downloadRequestRef.current !== requestId) return;
       rememberDownloadJob(record.id, job);
+      latest = job;
+      if (job.status === "queued") trace.mark("queue");
 
       const deadline = Date.now() + DOWNLOAD_JOB_TIMEOUT_MS;
       while (job.status === "queued" || job.status === "running") {
@@ -1892,11 +1926,14 @@ function AppContent() {
         job = await getCollectorVideoDownload(baseUrl, token, job.id);
         if (downloadRequestRef.current !== requestId) return;
         rememberDownloadJob(record.id, job);
+        latest = job;
       }
+      downloadTrace(trace, job);
       if (job.status !== "complete") {
         throw new LocalCollectorError(job.errorCode ?? "download_failed", job.error ?? "视频下载失败，请稍后重试。");
       }
 
+      trace.mark("save");
       const files = await prepareVideoDownload(baseUrl, token, job, deadline);
       if (downloadRequestRef.current !== requestId) return;
       for (const file of files) triggerBrowserDownload(file.blob, file.fileName);
@@ -1934,7 +1971,10 @@ function AppContent() {
       });
       // 失败原因留在下载浮层里（不弹 alert 挡操作），点 × 才收起
       const reason = downloadErrorText(error instanceof LocalCollectorError ? error.code : null, error instanceof Error ? error.message : null);
-      const feedback = rememberFailure({ operation: "download", platform: "douyin", cause: error });
+      if (latest && (latest.status === "queued" || latest.status === "running")) {
+        downloadTrace(trace, latest).mark("status");
+      }
+      const feedback = rememberFailure({ operation: "download", platform: "douyin", trace, cause: error });
       setDownloadNotes((current) => ({ ...current, [record.id]: { ...note, error: reason, feedback } }));
     } finally {
       downloadInFlightRef.current.delete(record.id);
@@ -2336,14 +2376,18 @@ function AppContent() {
     const accountId = activeAccount(directory, platform)?.id ?? "default";
     const key = collectKey(platform, accountId);
     if (collectInFlightRef.current.has(key)) return;
+    const trace = new FeedbackTrace("request").set({ listCount: collectPrefs[platform].lists.length });
     const control: CollectControl = { stopRequested: false, onStopFailed: message => {
       setCollecting(current => current[key]?.busy ? { ...current, [key]: { ...current[key], stopping: false } } : current);
-      showAlert("没能停下采集", message, { operation: "sync", platform, stage: "stop", cause: message });
+      showAlert("没能停下采集", message, { operation: "sync", platform, trace, stage: "stop", cause: message });
     } };
     collectInFlightRef.current.set(key, control);
     collectTriedRef.current.set(key, Date.now());
     // 点过「停止读取」后进度还会再来一两次，别把「正在停」冲掉
-    const progress = (note: string | null, running: boolean) => setCollecting((current) => ({ ...current, [key]: { busy: true, full: running, stopping: current[key]?.busy === true && current[key].stopping === true, note } }));
+    const progress = (note: string | null, running: boolean) => {
+      if (note) trace.mark("lists");
+      setCollecting((current) => ({ ...current, [key]: { busy: true, full: running, stopping: current[key]?.busy === true && current[key].stopping === true, note } }));
+    };
     progress(null, full);
     try {
       const note = await collectPlatform(workspaceConnection, platform, accountId, { lists: collectPrefs[platform].lists, full, jobId, control }, progress);
@@ -2355,7 +2399,7 @@ function AppContent() {
         setCollecting(current => ({ ...current, [key]: { busy: false, full, note: null, cooldown: error.cooldown } }));
         return;
       }
-      const feedback = rememberFailure({ operation: "sync", platform, mode: full ? "full" : "incremental", cause: error });
+      const feedback = rememberFailure({ operation: "sync", platform, trace, mode: full ? "full" : "incremental", cause: error });
       setCollecting((current) => ({ ...current, [key]: { busy: false, full, failed: true, feedback, note: error instanceof Error ? error.message : "采集失败，请重试。" } }));
     } finally {
       collectInFlightRef.current.delete(key);
@@ -2598,7 +2642,8 @@ function AppContent() {
   return (
     <SafeAreaView edges={["top", "bottom"]} style={styles.safeArea}>
       <StatusBar style="light" />
-      {Platform.OS === "web" && <CollectorFailure status={collectorStatus} connection={collectorError ? connectionFailure : undefined} />}
+      {Platform.OS === "web" && <CollectorFailure status={collectorStatus} connection={collectorError ? connectionFailure : undefined}
+        syncTrace={syncTrace.current} chatTrace={chatTrace.current} />}
       {/* 采集器页首屏自己就摆着扫码，不用再挂 */}
       {loginExpired && !loginNoticeHidden && space === "douyin"
         ? <CredentialBanner onLogin={openLogin} onDismiss={() => setLoginNoticeHidden(true)} /> : null}

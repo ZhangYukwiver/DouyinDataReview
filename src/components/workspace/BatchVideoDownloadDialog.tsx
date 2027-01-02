@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { FeedbackLink } from "./Feedback";
+import { FeedbackTrace } from "../../services/feedbackTrace";
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import type { PersonalVideoRecord } from "../../domain/personalRecords";
 import type { ExploreConnection } from "../../services/explorer";
@@ -26,6 +27,7 @@ export function BatchVideoDownloadDialog({ records, connection, onClose, privacy
   const [stopping, setStopping] = useState(false);
   const [packing, setPacking] = useState(false);
   const [error, setError] = useState("");
+  const trace = useRef<FeedbackTrace | undefined>(undefined);
   // 正在下的这一个的字节进度；换到下一个时清掉
   const [current, setCurrent] = useState<{ bytes: number | null; totalBytes?: number | null } | null>(null);
   const [ran, setRan] = useState(false);
@@ -62,6 +64,8 @@ export function BatchVideoDownloadDialog({ records, connection, onClose, privacy
     stop.current = false;
     controller.current = new AbortController();
     setRunning(true); setStopping(false); setError(""); setRan(true);
+    trace.current = new FeedbackTrace("queue").set({ quality: options.quality, tracks: options.mode });
+    trace.current.mark("download");
     try {
       await runVideoBatch(toDownload, {
         load: (record, remaining) => loadBatchVideoFiles(connection, record, remaining, controller.current!.signal, keepExplore, options.mode, options.quality,
@@ -86,6 +90,7 @@ export function BatchVideoDownloadDialog({ records, connection, onClose, privacy
     if (active.current) return;
     active.current = true;
     setPacking(true); setError("");
+    trace.current?.mark("archive");
     try {
       const blob = await createVideoBatchZip(items);
       if (!mounted.current) return;
@@ -140,7 +145,8 @@ export function BatchVideoDownloadDialog({ records, connection, onClose, privacy
         </ScrollView>
         {stopping ? <Text accessibilityLiveRegion="polite" style={styles.hint}>正在完成当前视频，之后停止；已完成的视频仍可保存。</Text> : null}
         {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
-        {(error || (!running && failed > 0)) && <FeedbackLink operation="batchDownload" platform="douyin"
+        {(error || (!running && failed > 0)) && <FeedbackLink operation="batchDownload" platform="douyin" trace={trace.current}
+          facts={{ total: items.length, completed: complete, failedCount: failed }}
           code={items.find(item => item.status === "failed" && item.code !== "batch_size_limit")?.code} cause={error}
           symptom={complete > 0 && !error ? "partial" : undefined} />}
         {saved ? <Text accessibilityLiveRegion="polite" style={styles.meta}>{isDesktopApp() ? "ZIP 已存到视频下载位置（设置 → 数据里可以打开或更改）。" : "已发起 ZIP 保存，请在浏览器下载列表中查看。"}</Text> : null}

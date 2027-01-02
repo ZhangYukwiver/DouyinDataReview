@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { FeedbackLink } from "./Feedback";
+import { FeedbackTrace } from "../../services/feedbackTrace";
+import { failureCode } from "../../services/feedback";
 import {
   ActivityIndicator,
   Image,
@@ -142,6 +144,8 @@ export function PlatformQrLoginPanel({
   const [remoteName, setRemoteName] = useState<string | null>(accountName);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const loginTrace = useRef<FeedbackTrace | undefined>(undefined);
+  const failure = useRef<string | null>(null);
   const [done, setDone] = useState(false);
 
   // 快手可选的 Cookie 导入折叠区
@@ -213,6 +217,8 @@ export function PlatformQrLoginPanel({
   }, [accountId, accountName, connection, loggedIn, notifySuccessOnce, platform]);
 
   const startLogin = useCallback(async ({ interactive = false, replace = false } = {}) => {
+    loginTrace.current = new FeedbackTrace("qr").set({ login: "qr" });
+    failure.current = null;
     setStarting(true);
     setError(null);
     setDone(false);
@@ -254,6 +260,7 @@ export function PlatformQrLoginPanel({
       }
     } catch (reason) {
       if (!mountedRef.current) return;
+      failure.current = failureCode(reason);
       setError(reason instanceof Error ? reason.message : "启动登录失败，请重试。");
     } finally {
       if (mountedRef.current) setStarting(false);
@@ -316,6 +323,8 @@ export function PlatformQrLoginPanel({
 
   const handleImportCookie = async () => {
     if (!cookieInput.trim() || importingCookie) return;
+    loginTrace.current = new FeedbackTrace("credentials").set({ login: "cookie" });
+    failure.current = null;
     setImportingCookie(true);
     setError(null);
     try {
@@ -332,6 +341,7 @@ export function PlatformQrLoginPanel({
       notifySuccessOnce();
     } catch (reason) {
       if (!mountedRef.current) return;
+      failure.current = failureCode(reason);
       setError(reason instanceof Error ? reason.message : "Cookie 导入失败，请检查格式后重试。");
     } finally {
       if (mountedRef.current) setImportingCookie(false);
@@ -425,7 +435,7 @@ export function PlatformQrLoginPanel({
         </Text>
       ) : null}
 
-      {error && <FeedbackLink operation="login" platform={platform} stage="qr" code={job?.error} cause={error} />}
+      {error && <FeedbackLink operation="login" platform={platform} trace={loginTrace.current} code={failure.current ?? job?.error} cause={error} />}
       <View style={styles.linksRow}>
         {active && !job?.interactive ? (
           <>

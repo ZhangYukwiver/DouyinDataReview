@@ -724,13 +724,19 @@ describe("makeVideoFileName", () => {
     }));
     const outputDirectory = await mkdtemp(path.join(tmpdir(), "download-downgrade-"));
     temporaryDirectories.push(outputDirectory);
+    const evidence = [];
     const result = await downloadDouyinVideo({
       context,
       sourceUrl: `https://www.douyin.com/video/${videoId}`,
       outputDirectory,
       quality: "1080p",
       maxBytes: 100,
+      onEvidence: entry => evidence.push(entry),
     });
+    expect(evidence.filter(item => item.kind === "media")).toMatchObject([
+      { outcome: "media_too_large", limitBytes: 100, declaredBytes: 500, resolution: 1080 },
+      { outcome: "downloaded", limitBytes: 100, resolution: 720 },
+    ]);
     expect(fetchCalls).toEqual([
       "https://p3.douyinvod.com/big.mp4",
       "https://p3.douyinvod.com/ok.mp4",

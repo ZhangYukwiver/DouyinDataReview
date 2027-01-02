@@ -39,6 +39,7 @@ import { downloadChatVideo } from "./chatVideo.mjs";
 import {
   ANALYSIS_DOWNLOAD_TIMEOUT_MS,
   ANALYSIS_MAX_MEDIA_BYTES,
+  videoDownloadLimits,
   downloadDouyinVideo,
   isAllowedMediaUrl,
   resolveDouyinStream,
@@ -1044,6 +1045,7 @@ export class DouyinCollector {
       ...(job.files ? { fileNames: job.files.map(file => file.fileName) } : {}),
       bytes: job.bytes,
       totalBytes: job.totalBytes ?? null,
+      ...(job.status === "failed" && !job.playback ? { limitBytes: job.maxBytes ?? videoDownloadLimits.maxMediaBytes } : {}),
       errorCode: job.errorCode,
       error: job.error,
       createdAt: job.createdAt,

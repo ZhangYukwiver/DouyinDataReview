@@ -165,6 +165,7 @@ export class PersonalArchiveError extends Error {
   constructor(
     public readonly code: PersonalArchiveErrorCode,
     message: string,
+    public readonly zipGuard?: "multipart" | "count" | "extension" | "encrypted" | "path" | "size" | "ratio" | "expanded",
   ) {
     super(message);
     this.name = "PersonalArchiveError";
@@ -608,7 +609,7 @@ function parseJsonDocument(text: string, sourcePath: string, context: ParseConte
   walkJson(parsed, [sourcePath], context);
 }
 
-function readZipMetadata(bytes: Uint8Array): ZipEntryMetadata[] {
+function readZipMetadata(bytes: Uint8Array, onCount?: (count: number) => void): ZipEntryMetadata[] {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const minimumEocdOffset = Math.max(0, bytes.length - 65_557);
   let eocdOffset = -1;
@@ -631,10 +632,11 @@ function readZipMetadata(bytes: Uint8Array): ZipEntryMetadata[] {
   const centralOffset = view.getUint32(eocdOffset + 16, true);
 
   if (diskNumber !== 0 || centralDisk !== 0 || entryCount === 0xffff) {
-    throw new PersonalArchiveError("unsafe_zip", "暂不支持多卷或 ZIP64 个人信息包。");
+    throw new PersonalArchiveError("unsafe_zip", "暂不支持多卷或 ZIP64 个人信息包。", "multipart");
   }
+  onCount?.(entryCount);
   if (entryCount > MAX_ZIP_ENTRIES) {
-    throw new PersonalArchiveError("unsafe_zip", `ZIP 条目超过 ${MAX_ZIP_ENTRIES} 个，已停止解析。`);
+    throw new PersonalArchiveError("unsafe_zip", `ZIP 条目超过 ${MAX_ZIP_ENTRIES} 个，已停止解析。`, "count");
   }
   if (centralOffset + centralSize > bytes.length) {
     throw new PersonalArchiveError("invalid_zip", "ZIP 中央目录已损坏。");
@@ -659,31 +661,31 @@ function readZipMetadata(bytes: Uint8Array): ZipEntryMetadata[] {
     const nextCursor = nameStart + nameLength + extraLength + commentLength;
 
     if (nextCursor > bytes.length || compressedSize === 0xffffffff || uncompressedSize === 0xffffffff) {
-      throw new PersonalArchiveError("unsafe_zip", "ZIP 使用了暂不支持的扩展格式。");
+      throw new PersonalArchiveError("unsafe_zip", "ZIP 使用了暂不支持的扩展格式。", "extension");
     }
     if ((flags & 0x1) !== 0) {
-      throw new PersonalArchiveError("unsafe_zip", "暂不支持加密 ZIP，请先在本机解密。");
+      throw new PersonalArchiveError("unsafe_zip", "暂不支持加密 ZIP，请先在本机解密。", "encrypted");
     }
 
     const name = strFromU8(bytes.subarray(nameStart, nameStart + nameLength));
     const normalizedPath = name.replace(/\\/gu, "/");
     const pathParts = normalizedPath.split("/");
     if (/^(?:\/|[a-z]:)/iu.test(normalizedPath) || pathParts.includes("..")) {
-      throw new PersonalArchiveError("unsafe_zip", "ZIP 包含不安全的文件路径。");
+      throw new PersonalArchiveError("unsafe_zip", "ZIP 包含不安全的文件路径。", "path");
     }
     if (uncompressedSize > MAX_ZIP_ENTRY_BYTES) {
-      throw new PersonalArchiveError("unsafe_zip", "ZIP 中存在过大的单个文件。");
+      throw new PersonalArchiveError("unsafe_zip", "ZIP 中存在过大的单个文件。", "size");
     }
     if (
       uncompressedSize > 0 &&
       (compressedSize === 0 || uncompressedSize / compressedSize > MAX_ZIP_COMPRESSION_RATIO)
     ) {
-      throw new PersonalArchiveError("unsafe_zip", "ZIP 压缩比异常，已停止解析。");
+      throw new PersonalArchiveError("unsafe_zip", "ZIP 压缩比异常，已停止解析。", "ratio");
     }
 
     totalExpandedBytes += uncompressedSize;
     if (totalExpandedBytes > MAX_ZIP_EXPANDED_BYTES) {
-      throw new PersonalArchiveError("unsafe_zip", "ZIP 解压后内容过大，已停止解析。");
+      throw new PersonalArchiveError("unsafe_zip", "ZIP 解压后内容过大，已停止解析。", "expanded");
     }
 
     entries.push({
@@ -720,8 +722,10 @@ function buildWarnings(records: PersonalRecordCollection, warnings: string[]): s
 export function parsePersonalArchiveBytes(
   bytes: Uint8Array,
   sourceName = "personal-data.json",
+  onStep?: (stage: "file_size" | "parse_json" | "zip_check" | "unzip", count?: number) => void,
 ): PersonalArchiveData {
   if (bytes.byteLength > MAX_ARCHIVE_BYTES) {
+    onStep?.("file_size");
     throw new PersonalArchiveError("too_large", "个人信息文件超过 32 MB，请选择仅包含记录的导出文件。");
   }
 
@@ -729,6 +733,7 @@ export function parsePersonalArchiveBytes(
   const context = createParseContext();
 
   if (format === "json") {
+    onStep?.("parse_json");
     parseJsonDocument(strFromU8(bytes), sourceName, context);
     sortRecords(context.records);
     return {
@@ -744,9 +749,11 @@ export function parsePersonalArchiveBytes(
     throw new PersonalArchiveError("unsupported_format", "请选择 JSON 或 ZIP 格式的官方个人信息文件。");
   }
 
-  const metadata = readZipMetadata(bytes);
+  onStep?.("zip_check");
+  const metadata = readZipMetadata(bytes, count => onStep?.("zip_check", count));
   let unzipped: Record<string, Uint8Array>;
   try {
+    onStep?.("unzip");
     unzipped = unzipSync(bytes);
   } catch {
     throw new PersonalArchiveError("invalid_zip", "ZIP 文件无法解压或已损坏。");
@@ -774,6 +781,7 @@ export function parsePersonalArchiveBytes(
     }
 
     try {
+      onStep?.("parse_json");
       parseJsonDocument(text, entry.name, context);
       parsedFileCount += 1;
     } catch (error) {

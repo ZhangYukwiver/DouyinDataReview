@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { FeedbackLink } from "./Feedback";
 import { failureCode } from "../../services/feedback";
+import { FeedbackTrace, kibibytes } from "../../services/feedbackTrace";
 import { Modal } from "react-native";
 import { Clipboard, Download, Square, X } from "lucide-react-native";
 import { isLocalAiRuntime, loadAssistantConfig, loadVideoModelConfig, resolveVideoModel, type AssistantConfig, type VideoModelConfig } from "../../services/assistant";
@@ -93,6 +94,7 @@ export function VideoAnalysisBatchDialog({ connection, accountId, items, onClose
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const failure = useRef({ stage: "status", code: "unknown" });
+  const batchTrace = useRef<FeedbackTrace | undefined>(undefined);
   const [revision, refresh] = useState(0);
   const [viewing, view] = useState<VideoAnalysisBatchItem | null>(null);
   const [summaryOpen, openSummary] = useState(false);
@@ -112,6 +114,7 @@ export function VideoAnalysisBatchDialog({ connection, accountId, items, onClose
         const next = await videoAnalysisBatch(connection, null, controller.signal, accountId);
         if (controller.signal.aborted) return;
         setBatch(next); onRunning(Boolean(next && next.status !== "done"));
+        batchTrace.current?.mark("status");
         if (next?.status === "running") timer = setTimeout(poll, 1000);
       } catch (cause) {
         if (controller.signal.aborted) return;
@@ -125,6 +128,7 @@ export function VideoAnalysisBatchDialog({ connection, accountId, items, onClose
   }, [connection.baseUrl, connection.token, accountId, revision]);
 
   async function act(action: Parameters<typeof videoAnalysisBatch>[1]) {
+    batchTrace.current = new FeedbackTrace("request").set({ engine, frames: includeFrames ? "on" : "off", runtime: config.runtime });
     setBusy(true); setError("");
     try {
       setBatch(await videoAnalysisBatch(connection, action, undefined, accountId, batch?.credentialsRequired));
@@ -138,9 +142,13 @@ export function VideoAnalysisBatchDialog({ connection, accountId, items, onClose
   }
 
   async function exportZip() {
+    batchTrace.current = new FeedbackTrace("archive");
     setBusy(true); setError("");
     try { downloadAnalysisFile(await exportVideoAnalysisBatch(connection, undefined, accountId), "收藏夹解析结果.zip"); }
-    catch (cause) { setError(cause instanceof Error ? cause.message : "无法导出收藏夹解析结果。"); }
+    catch (cause) {
+      failure.current = { stage: "archive", code: failureCode(cause) };
+      setError(cause instanceof Error ? cause.message : "无法导出收藏夹解析结果。");
+    }
     finally { setBusy(false); }
   }
 
@@ -198,6 +206,7 @@ export function VideoAnalysisBatchDialog({ connection, accountId, items, onClose
           </>}
         {error && <p className="rv-analysis-error" role="alert">{error}</p>}
         {(error || (!setup && !running && count("failed") > 0)) && <FeedbackLink operation="batchAnalysis" mode={batch?.kind}
+          trace={batchTrace.current} facts={{ total: rows.length, completed: count("completed"), failedCount: count("failed") }}
           {...(error && failure.current)} cause={error || rows.find(item => item.status === "failed")?.message} />}
       </section>
     </div>
@@ -226,6 +235,7 @@ export function VideoAnalysisPanel({ connection, accountId, videoId, title, medi
   const [pending, setPending] = useState(true);
   const [error, setError] = useState("");
   const failure = useRef({ stage: "status", code: "unknown" });
+  const analysisTrace = useRef<FeedbackTrace | undefined>(undefined);
   const [revision, refresh] = useState(0);
   const firstRead = useRef(true);
   const previousJob = useRef<VideoAnalysisJob | null>(null);
@@ -270,6 +280,7 @@ export function VideoAnalysisPanel({ connection, accountId, videoId, title, medi
           }
           firstRead.current = false;
         }
+        if (next.job) analysisTrace.current?.mark(next.job.stage);
         setState(next); setPending(false); setError("");
         if (next.job?.status === "running") timer = setTimeout(poll, 1000);
       } catch (cause) {
@@ -295,6 +306,7 @@ export function VideoAnalysisPanel({ connection, accountId, videoId, title, medi
 
   async function importCaptions(file: File) {
     if (!accountId || action.current) return;
+    analysisTrace.current = new FeedbackTrace("subtitle").set({ fileKiB: kibibytes(file.size), limitKiB: 3072 });
     const controller = new AbortController();
     action.current = controller;
     setPending(true); setError("");
@@ -320,19 +332,22 @@ export function VideoAnalysisPanel({ connection, accountId, videoId, title, medi
     action.current = controller;
     setPending(true); setError("");
     const voice = operation === "voice";
+    analysisTrace.current = new FeedbackTrace(operation === "cancel" ? "stop" : "prepare");
     if (voice) { setKind("notes"); setIncludeFrames(false); }
     try {
       if (operation !== "cancel") await prepareSource?.(controller.signal);
+      if (operation !== "cancel") analysisTrace.current.mark("request");
       const next = operation === "cancel" ? await cancelVideoAnalysis(connection, videoId, controller.signal, accountId) :
         await startVideoAnalysis(connection, videoId, { ...analysisRequest(voice ? "notes" : kind, engine, !voice && includeFrames, config, videoModel), title }, controller.signal, accountId);
       if (controller.signal.aborted) return;
       setState(next);
+      if (next.job) analysisTrace.current.mark(next.job.stage);
       if (operation !== "cancel" && next.job) setEngine(next.job.engine);
       selectKey(next.job?.resultKey ?? "");
       refresh(v => v + 1);
     } catch (cause) {
       if (!controller.signal.aborted) {
-        failure.current = { stage: "request", code: failureCode(cause) };
+        failure.current = { stage: analysisTrace.current.stage ?? "request", code: failureCode(cause) };
         setError(cause instanceof Error ? cause.message : "解析请求失败，请重试。");
       }
     } finally {
@@ -389,6 +404,7 @@ export function VideoAnalysisPanel({ connection, accountId, videoId, title, medi
     {(error || failed) && <p className="rv-analysis-error" role="alert">{error || job?.message}
       {failed && job?.errorCode === "vision_unsupported" && <button className="rv-text-button" onClick={() => void submit("voice")}>仅按口播生成笔记</button>}</p>}
     {(error || failed) && <FeedbackLink operation="analysis" platform={videoId.startsWith("bilibili:") ? "bilibili" : videoId.startsWith("kuaishou:") ? "kuaishou" : "douyin"}
+      trace={analysisTrace.current} facts={{ engine: selectedJob?.engine ?? engine, frames: withFrames ? "on" : "off", runtime: config.runtime, media: mediaType ?? "video" }}
       mode={kind} code={error ? failure.current.code : selectedJob?.errorCode} stage={error ? failure.current.stage : selectedJob?.stage} cause={error || selectedJob?.message} />}
     {initialNotes?.key && selectedKey === initialNotes.key && !pending && !error && !result &&
       <p className="rv-analysis-error" role="alert">找不到这版笔记，请返回后刷新已生成笔记。</p>}
