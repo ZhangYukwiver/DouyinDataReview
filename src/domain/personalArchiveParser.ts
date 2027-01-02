@@ -1,4 +1,4 @@
-import { strFromU8, unzipSync } from "fflate";
+import { inflateSync, strFromU8, unzipSync, ZipPassThrough } from "fflate";
 
 import { detectPersonalArchiveFormat } from "./fileFormat";
 import {
@@ -16,6 +16,7 @@ const MAX_ZIP_ENTRIES = 250;
 const MAX_ZIP_ENTRY_BYTES = 16 * 1024 * 1024;
 const MAX_ZIP_EXPANDED_BYTES = 64 * 1024 * 1024;
 const MAX_ZIP_COMPRESSION_RATIO = 250;
+const ZIP_TAIL_BYTES = 65_557;
 const MAX_JSON_DEPTH = 16;
 const MAX_JSON_NODES = 200_000;
 
@@ -154,6 +155,8 @@ const IMAGE_HOST_SUFFIXES = [
 type Primitive = string | number | boolean;
 
 export type PersonalArchiveErrorCode =
+  | "read_failed"
+  | "zip_empty"
   | "too_large"
   | "unsupported_format"
   | "invalid_json"
@@ -180,6 +183,9 @@ interface ParseContext {
 
 interface ZipEntryMetadata {
   name: string;
+  method: number;
+  offset: number;
+  crc: number;
   compressedSize: number;
   uncompressedSize: number;
   directory: boolean;
@@ -609,13 +615,13 @@ function parseJsonDocument(text: string, sourcePath: string, context: ParseConte
   walkJson(parsed, [sourcePath], context);
 }
 
-function readZipMetadata(bytes: Uint8Array, onCount?: (count: number) => void): ZipEntryMetadata[] {
+function zipDirectory(bytes: Uint8Array, fileSize = bytes.length) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const minimumEocdOffset = Math.max(0, bytes.length - 65_557);
+  const minimumEocdOffset = Math.max(0, bytes.length - ZIP_TAIL_BYTES);
   let eocdOffset = -1;
 
   for (let offset = bytes.length - 22; offset >= minimumEocdOffset; offset -= 1) {
-    if (view.getUint32(offset, true) === 0x06054b50) {
+    if (view.getUint32(offset, true) === 0x06054b50 && offset + 22 + view.getUint16(offset + 20, true) === bytes.length) {
       eocdOffset = offset;
       break;
     }
@@ -631,20 +637,19 @@ function readZipMetadata(bytes: Uint8Array, onCount?: (count: number) => void): 
   const centralSize = view.getUint32(eocdOffset + 12, true);
   const centralOffset = view.getUint32(eocdOffset + 16, true);
 
-  if (diskNumber !== 0 || centralDisk !== 0 || entryCount === 0xffff) {
+  if (diskNumber !== 0 || centralDisk !== 0 || entryCount === 0xffff || view.getUint16(eocdOffset + 8, true) !== entryCount) {
     throw new PersonalArchiveError("unsafe_zip", "暂不支持多卷或 ZIP64 个人信息包。", "multipart");
   }
-  onCount?.(entryCount);
-  if (entryCount > MAX_ZIP_ENTRIES) {
-    throw new PersonalArchiveError("unsafe_zip", `ZIP 条目超过 ${MAX_ZIP_ENTRIES} 个，已停止解析。`, "count");
-  }
-  if (centralOffset + centralSize > bytes.length) {
+  if (centralOffset + centralSize > fileSize - bytes.length + eocdOffset || centralSize < entryCount * 46) {
     throw new PersonalArchiveError("invalid_zip", "ZIP 中央目录已损坏。");
   }
+  return { centralOffset, centralSize, entryCount };
+}
 
+function zipEntries(bytes: Uint8Array, entryCount: number): ZipEntryMetadata[] {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const entries: ZipEntryMetadata[] = [];
-  let cursor = centralOffset;
-  let totalExpandedBytes = 0;
+  let cursor = 0;
 
   for (let index = 0; index < entryCount; index += 1) {
     if (cursor + 46 > bytes.length || view.getUint32(cursor, true) !== 0x02014b50) {
@@ -673,9 +678,6 @@ function readZipMetadata(bytes: Uint8Array, onCount?: (count: number) => void): 
     if (/^(?:\/|[a-z]:)/iu.test(normalizedPath) || pathParts.includes("..")) {
       throw new PersonalArchiveError("unsafe_zip", "ZIP 包含不安全的文件路径。", "path");
     }
-    if (uncompressedSize > MAX_ZIP_ENTRY_BYTES) {
-      throw new PersonalArchiveError("unsafe_zip", "ZIP 中存在过大的单个文件。", "size");
-    }
     if (
       uncompressedSize > 0 &&
       (compressedSize === 0 || uncompressedSize / compressedSize > MAX_ZIP_COMPRESSION_RATIO)
@@ -683,13 +685,11 @@ function readZipMetadata(bytes: Uint8Array, onCount?: (count: number) => void): 
       throw new PersonalArchiveError("unsafe_zip", "ZIP 压缩比异常，已停止解析。", "ratio");
     }
 
-    totalExpandedBytes += uncompressedSize;
-    if (totalExpandedBytes > MAX_ZIP_EXPANDED_BYTES) {
-      throw new PersonalArchiveError("unsafe_zip", "ZIP 解压后内容过大，已停止解析。", "expanded");
-    }
-
     entries.push({
       name,
+      method: view.getUint16(cursor + 10, true),
+      offset: view.getUint32(cursor + 42, true),
+      crc: view.getUint32(cursor + 16, true),
       compressedSize,
       uncompressedSize,
       directory: normalizedPath.endsWith("/"),
@@ -698,6 +698,62 @@ function readZipMetadata(bytes: Uint8Array, onCount?: (count: number) => void): 
   }
 
   return entries;
+}
+
+function readZipMetadata(bytes: Uint8Array, onCount?: (count: number) => void): ZipEntryMetadata[] {
+  const { centralOffset, centralSize, entryCount } = zipDirectory(bytes);
+  onCount?.(entryCount);
+  if (entryCount > MAX_ZIP_ENTRIES) {
+    throw new PersonalArchiveError("unsafe_zip", `ZIP 条目超过 ${MAX_ZIP_ENTRIES} 个，已停止解析。`, "count");
+  }
+  const entries = zipEntries(bytes.subarray(centralOffset, centralOffset + centralSize), entryCount);
+  let total = 0;
+  for (const entry of entries) {
+    if (entry.uncompressedSize > MAX_ZIP_ENTRY_BYTES) {
+      throw new PersonalArchiveError("unsafe_zip", "ZIP 中存在过大的单个文件。", "size");
+    }
+    total += entry.uncompressedSize;
+    if (total > MAX_ZIP_EXPANDED_BYTES) {
+      throw new PersonalArchiveError("unsafe_zip", "ZIP 解压后内容过大，已停止解析。", "expanded");
+    }
+  }
+  return entries;
+}
+
+// 本应用导出的 ZIP 只有一份 JSON，其余是媒体和下载清单。按目录切片，避免把几百 MB 的视频读入页面。
+// 只允许未压缩的记录使用备份上限。重新压缩过的记录仍受单条解压大小和压缩比限制。
+export async function readZippedRecord(file: Blob, maxBytes: number, onCount?: (count: number) => void) {
+  const slice = async (start: number, length: number) => new Uint8Array(await file.slice(start, start + length).arrayBuffer());
+  const tail = await slice(Math.max(0, file.size - ZIP_TAIL_BYTES), ZIP_TAIL_BYTES);
+  const { centralOffset, centralSize, entryCount } = zipDirectory(tail, file.size);
+  onCount?.(entryCount);
+  if (centralSize > MAX_ZIP_ENTRY_BYTES) throw new PersonalArchiveError("unsafe_zip", "ZIP 目录过大，请解压后选择记录 JSON。", "size");
+  const entries = zipEntries(await slice(centralOffset, centralSize), entryCount);
+  const candidates = entries.filter(item => !item.directory && /\.json$/iu.test(item.name));
+  const entry = candidates[0];
+  if (candidates.length !== 1 || !entry) return null;
+  const { offset, method, compressedSize, uncompressedSize } = entry;
+  if (method !== 0 && method !== 8) return null;
+  if (method === 8 && (uncompressedSize > MAX_ZIP_ENTRY_BYTES || compressedSize > MAX_ARCHIVE_BYTES)) return null;
+  if (uncompressedSize > maxBytes) throw new PersonalArchiveError("too_large", "ZIP 内的记录超过 256 MB，请分批导出。");
+  const invalid = () => new PersonalArchiveError("invalid_zip", "ZIP 内的记录文件已损坏，请重新导出。");
+  if ((method === 0 && compressedSize !== uncompressedSize) || offset + 30 > centralOffset) throw invalid();
+  const header = new DataView((await slice(offset, 30)).buffer);
+  if (header.getUint32(0, true) !== 0x04034b50 || (header.getUint16(6, true) & 1) || header.getUint16(8, true) !== method) throw invalid();
+  const nameLength = header.getUint16(26, true);
+  const start = offset + 30 + nameLength + header.getUint16(28, true);
+  if (start + compressedSize > centralOffset || strFromU8(await slice(offset + 30, nameLength)) !== entry.name) throw invalid();
+  let bytes = await slice(start, compressedSize);
+  if (method === 8) {
+    try { bytes = inflateSync(bytes, { out: new Uint8Array(uncompressedSize) }); }
+    catch { throw invalid(); }
+  }
+  // 即使损坏后的 JSON 仍可解析，也不应拿它覆盖本机记录。复用导出时的 CRC 计算，不生成压缩包。
+  const check = new ZipPassThrough(entry.name);
+  check.ondata = () => {};
+  check.push(bytes, true);
+  if (bytes.length !== uncompressedSize || (check.crc >>> 0) !== entry.crc) throw invalid();
+  return { bytes, ignoredFileCount: entries.filter(item => !item.directory).length - 1 };
 }
 
 function sortRecords(records: PersonalRecordCollection): void {
@@ -746,7 +802,7 @@ export function parsePersonalArchiveBytes(
   }
 
   if (format !== "zip") {
-    throw new PersonalArchiveError("unsupported_format", "请选择 JSON 或 ZIP 格式的官方个人信息文件。");
+    throw new PersonalArchiveError("unsupported_format", "请选择抖音个人信息文件或本应用导出的 JSON、ZIP 备份。HTML 报告和聊天文本不能作为备份导入。");
   }
 
   onStep?.("zip_check");
@@ -754,7 +810,7 @@ export function parsePersonalArchiveBytes(
   let unzipped: Record<string, Uint8Array>;
   try {
     onStep?.("unzip");
-    unzipped = unzipSync(bytes);
+    unzipped = unzipSync(bytes, { filter: entry => /\.(?:json|txt)$/iu.test(entry.name) });
   } catch {
     throw new PersonalArchiveError("invalid_zip", "ZIP 文件无法解压或已损坏。");
   }

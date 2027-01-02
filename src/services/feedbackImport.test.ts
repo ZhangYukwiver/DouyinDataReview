@@ -12,6 +12,8 @@ async function failImport(bytes: Uint8Array, size = bytes.byteLength) {
   const trace = new FeedbackTrace("select_file");
   const name = "模拟用户的私人文件.zip";
   const file = new File([Uint8Array.from(bytes)], name);
+  // 浏览器优先读取 File.size，让它和文件选择器的模拟值一致，避免分配数百 MB。
+  if (size !== bytes.byteLength) Object.defineProperty(file, "size", { value: size });
   try {
     await importPersonalArchive({ file, size, name, lastModified: file.lastModified, uri: "file:///private/fixture.zip" }, trace);
   } catch (cause) {
@@ -42,5 +44,9 @@ describe("导入故障的实际诊断", () => {
   it("大小被限制时保留触发的具体上限", async () => {
     const result = await failImport(new Uint8Array(), MAX_ARCHIVE_BYTES * 8 + 1);
     expect(result).toMatchObject({ stage: "file_size", code: "too_large", diagnostics: { facts: { limitKiB: MAX_ARCHIVE_BYTES * 8 / 1024 } } });
+  });
+  it("仅含媒体的分包应提示缺少记录，不误报为 ZIP 损坏", async () => {
+    const result = await failImport(zipSync({ "PRIVATE.png": strToU8("png") }));
+    expect(result).toMatchObject({ stage: "validate", code: "zip_empty", diagnostics: { facts: { format: "zip", parsedFiles: 0, ignoredFiles: 1 } } });
   });
 });

@@ -1595,13 +1595,15 @@ function AppContent() {
           inspection: { status: "inspecting" },
           data: null,
         };
-        setSelectedArchive(archive);
+        // 重新选择期间继续展示上次成功导入的档案，只有新文件可用才切换。
+        const inspect = (next: SelectedArchive) => setSelectedArchive(current => current?.data ? current : next);
+        inspect(archive);
         try {
           const data = await importPersonalArchive(asset, trace);
           if (importRequest.current !== requestId) return;
           // 一条都没认出来就别顶掉正在用的数据
           if (countPersonalRecords(data.records) === 0 && !data.chatMessages?.length) {
-            setSelectedArchive({ ...archive, inspection: { status: "failed" } });
+            inspect({ ...archive, inspection: { status: "failed" } });
             showAlert("没有读到记录", "文件里没有认出观看、喜欢、收藏或聊天记录。请选抖音官方下载的个人信息文件，或者这个应用导出的数据文件。",
               { operation: "import", trace, code: data.format === "zip" && !data.parsedFileCount ? "zip_empty" : "empty_archive" });
             return;
@@ -1612,13 +1614,13 @@ function AppContent() {
           if (data.fromCollector !== undefined) unlockAchievement("restore");
         } catch (error) {
           if (importRequest.current !== requestId) return;
-          setSelectedArchive({ ...archive, inspection: { status: "failed" } });
+          inspect({ ...archive, inspection: { status: "failed" } });
           showAlert("无法读取备用文件", describePersonalArchiveError(error), { operation: "import", trace, cause: error,
             code: trace.stage === "read_file" ? "read_failed" : undefined });
         }
       }
     } catch {
-      showAlert("无法选择文件", "请检查文件访问权限后重试。", { operation: "import", trace, symptom: "access" });
+      showAlert("无法选择文件", "请检查文件访问权限后重试。", { operation: "import", trace, code: "read_failed", symptom: "access" });
     } finally {
       if (importRequest.current === requestId) setPickingArchive(false);
     }
