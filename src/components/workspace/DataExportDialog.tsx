@@ -9,7 +9,8 @@ import type { ChatExportProgress } from "../../services/chatMediaExport";
 import type { VoiceTarget } from "../../services/chatVoice";
 import { buildChatReport, buildConversationExport, groupSenders, reportTitles, saveChatReport, saveConversationExport,
   type ChatReportInput, type ChatReportStyle, type ConversationExportFormat, type ReportMediaProgress } from "../../services/conversationExport";
-import type { CollectorSnapshot } from "../../services/localCollector";
+import type { CollectorSnapshot, MyComment } from "../../services/localCollector";
+import { commentThreads, saveMyComments, type CommentExportFormat, type CommentThread } from "../../services/myCommentsExport";
 import { transcribeDataVoices, type DataExportSelection } from "../../services/exportData";
 import { ease, useCountUp } from "./motion";
 import { workspaceColors as color } from "./workspaceTheme";
@@ -74,12 +75,47 @@ function ChatContentPicker({ value, onChange, count, disabled = false, downloadV
   </View>;
 }
 
-export function DataExportDialog({ snapshot, onClose, onExport, progress = null }: {
+export function MyCommentsExportDialog({ threads, onClose }: { threads: CommentThread[]; onClose: () => void }) {
+  const [result, setResult] = useState("");
+  const replies = threads.reduce((sum, comment) => sum + comment.replies.length, 0);
+  const missing = threads.filter(comment => !comment.videoUrl).length;
+  function download(format: CommentExportFormat) {
+    try {
+      const name = saveMyComments(threads, format);
+      setResult(`已生成 ${name}`);
+    } catch {
+      setResult("评论导出失败，请重试。");
+    }
+  }
+  return <Modal transparent visible animationType="fade" onRequestClose={onClose}>
+    <View style={styles.backdrop}>
+      <View accessibilityViewIsModal style={styles.dialog} testID="my-comments-export-dialog">
+        <Text accessibilityRole="header" style={styles.title}>导出我的评论</Text>
+        <Text style={styles.text}>本机共 {threads.length} 条评论 · {replies} 条回复</Text>
+        <Text style={styles.detail}>每条评论附上视频链接和本机保存的全部回复，含回复人昵称和引用原文。HTML 可点击链接查看视频，JSON 供整理数据用，无法导回应用。</Text>
+        {missing > 0 && <Text style={styles.detail}>有 {missing} 条评论缺少视频链接，仍会保留评论和回复。</Text>}
+        {result ? <Text accessibilityLiveRegion="polite" style={styles.detail}>{result}</Text> : null}
+        <View style={styles.actions}>
+          <Pressable accessibilityRole="button" onPress={onClose} style={styles.button}><Text style={styles.text}>关闭</Text></Pressable>
+          {(["html", "txt", "json"] as const).map(format => <Pressable key={format} accessibilityRole="button"
+            onPress={() => download(format)} style={[styles.button, format === "html" && styles.selected]} testID={`my-comments-export-${format}`}>
+            <Text style={styles.text}>{format === "txt" ? "导出文本" : `导出 ${format.toUpperCase()}`}</Text>
+          </Pressable>)}
+        </View>
+      </View>
+    </View>
+  </Modal>;
+}
+
+export function DataExportDialog({ snapshot, onClose, onExport, progress = null, readComments }: {
   snapshot: CollectorSnapshot;
   onClose: () => void;
   onExport: (selection: DataExportSelection, since: string | null, content: ChatExportContent, downloadVideos: boolean) => void;
   progress?: ChatExportProgress | null;
+  readComments?: () => Promise<MyComment[]>;
 }) {
+  // 评论单独存放，按需读取，不混进可重新导入的备份。
+  const [comments, setComments] = useState<CommentThread[] | "loading" | "failed" | null>(null);
   const [selection, setSelection] = useState<DataExportSelection>({ watch_history: true, liked_videos: true, favorite_videos: true, chat: false });
   const [content, setContent] = useState<ChatExportContent>(null);
   const [downloadVideos, setDownloadVideos] = useState(false);
@@ -101,9 +137,12 @@ export function DataExportDialog({ snapshot, onClose, onExport, progress = null 
       ? `${messageCount} 条好友消息 · 仅含匹配的会话` : `${messages.length} 条好友消息 · ${snapshot.chatConversations.length} 个会话（含群聊统计）` },
   ] as const;
   const empty = !Object.values(selection).some(Boolean) || (selection.chat && content !== null && !messageCount);
-  const exporting = progress !== null;
+  const exporting = progress !== null || comments === "loading";
   // 勾选和导出按钮联动：按钮上直接写要导出多少条，勾一项数字滚一次
   const total = useCountUp(parts.reduce((sum, part) => sum + (selection[part.key] ? part.count : 0), 0), 360);
+  if (readComments && Array.isArray(comments) && comments.length) {
+    return <MyCommentsExportDialog threads={comments} onClose={() => setComments(null)} />;
+  }
   return <Modal transparent visible animationType="fade" onRequestClose={onClose}>
     <View style={styles.backdrop}>
       <View accessibilityViewIsModal style={styles.dialog} testID="data-export-dialog">
@@ -129,12 +168,25 @@ export function DataExportDialog({ snapshot, onClose, onExport, progress = null 
             <Text style={styles.detail}>图片按原图保存，媒体文件与 JSON 打包为 ZIP。{content === null || content.includes("voice") ? "语音通过抖音联网转写，失败时保留原消息和原因。" : ""}</Text>
           </> : null}
           {!selection.chat && empty ? <Text style={styles.detail}>请至少选择一部分数据。</Text> : null}
+          {readComments && <View style={styles.statusRow}>
+            <Text accessibilityLiveRegion="polite" style={[styles.detail, { flex: 1 }]}>
+              {comments === "loading" ? "正在读取本机评论…" : comments === "failed" ? "评论读取失败，请重试。" : comments ? "还没读到评论。" : "本机评论、回复和视频链接可单独保存。"}
+            </Text>
+            <Pressable accessibilityRole="button" disabled={exporting} style={styles.range} testID="data-export-comments"
+              onPress={async () => {
+                setComments("loading");
+                try { setComments(commentThreads(await readComments(), snapshot.records)); }
+                catch { setComments("failed"); }
+              }}>
+              <Text style={styles.text}>导出我的评论</Text>
+            </Pressable>
+          </View>}
         </ScrollView>
         {progress ? <Text accessibilityLiveRegion="polite" style={styles.detail}>{progressText(progress)}</Text> : null}
         <View style={styles.actions}>
           <Pressable accessibilityRole="button" onPress={onClose} style={styles.button} testID="data-export-cancel"><Text style={styles.text}>取消</Text></Pressable>
           <Pressable accessibilityRole="button" accessibilityLabel="导出所选数据" accessibilityState={{ disabled: empty || exporting }} disabled={empty || exporting}
-            onPress={() => onExport(selection, since, selection.chat ? content : null, downloadVideos)} style={[styles.button, styles.selected, (empty || exporting) && { opacity: 0.4 }]} testID="data-export-confirm"><Text style={styles.text}>{exporting ? "正在导出…" : empty ? "导出所选数据" : `导出 ${total.toLocaleString("zh-CN")} 条`}</Text></Pressable>
+            onPress={() => onExport(selection, since, selection.chat ? content : null, downloadVideos)} style={[styles.button, styles.selected, (empty || exporting) && { opacity: 0.4 }]} testID="data-export-confirm"><Text style={styles.text}>{progress ? "正在导出…" : empty ? "导出所选数据" : `导出 ${total.toLocaleString("zh-CN")} 条`}</Text></Pressable>
         </View>
       </View>
     </View>

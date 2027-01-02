@@ -2039,6 +2039,7 @@ export async function startCollectorServer({
       } else sendJson(response, 200, part === "chat" ? collector.getChatSnapshot() : collector.getSnapshot());
     } else if (request.method === "GET" && url.pathname === "/v1/my-comments") {
       // 内容库「我的评论」：自己发出的评论和评论下面的回复，读取时从抖音通知里并进来
+      if (rejectStaleAccount(response, url)) return;
       try {
         sendJson(response, 200, { comments: await collector.myComments.read() });
       } catch {

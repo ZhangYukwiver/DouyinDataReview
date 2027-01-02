@@ -508,6 +508,8 @@ describe("collector account switching edge cases", () => {
     // 另一个窗口切到了新账号，这个窗口还以为在用 default
     expect((await call(`/v1/accounts/${newId}/activate`, "POST")).status).toBe(200);
 
+    expect(await call("/v1/my-comments?account=default")).toMatchObject({ status: 409, body: { error: "account_changed" } });
+    expect(await call(`/v1/my-comments?account=${newId}`)).toEqual({ status: 200, body: { comments: [] } });
     const cleared = await call("/v1/records?account=default", "DELETE");
     expect(cleared).toMatchObject({ status: 409, body: { error: "account_changed" } });
     const merged = await fetch(`${runtime.baseUrl}/v1/records/import?account=default`, {

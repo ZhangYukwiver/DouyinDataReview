@@ -81,6 +81,7 @@ import {
   canReadCollector,
   type CollectorAccountChange,
   collectorFeedFilterEvents,
+  collectorMyComments,
   type CollectorImportResult,
   type CollectorSnapshot,
   type FeedFilterEvent,
@@ -2785,7 +2786,8 @@ function AppContent() {
         : <AssistantDock open={assistantPanel} button={assistantInstalled} fab={assistantFab} onToggle={toggleAssistantPanel}
           connection={collectorToken ? { baseUrl: collectorUrl, token: collectorToken } : null} view={assistantView}
           onOpenSettings={() => openPreferences("ai")} onOpenLink={(url) => void openRecord(url)} onSaveDownload={saveAssistantDownload} />}
-      {exportSnapshot ? <DataExportDialog snapshot={exportSnapshot} onClose={closeDataExport} onExport={exportSelectedData} progress={exportProgress} /> : null}
+      {exportSnapshot ? <DataExportDialog snapshot={exportSnapshot} onClose={closeDataExport} onExport={exportSelectedData} progress={exportProgress}
+        readComments={!privacy && collectorToken ? () => collectorMyComments(collectorUrl, collectorToken, exportAccountRef.current) : undefined} /> : null}
       {exportToast ? <View pointerEvents="none" style={styles.toastLayer}>
         <Text accessibilityLiveRegion="polite" role="status" style={styles.toast}>{exportToast}</Text>
       </View> : null}

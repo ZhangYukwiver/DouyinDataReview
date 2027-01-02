@@ -1414,8 +1414,8 @@ export interface MyComment {
 }
 
 /** 内容库「我的评论」：自己发出的评论和评论下面的回复，最近有动静的在前。采集器存盘前已经逐条过过一遍 */
-export async function collectorMyComments(baseUrl: string, token: string): Promise<MyComment[]> {
-  const value = await requestJson(baseUrl, "/v1/my-comments", {}, token);
+export async function collectorMyComments(baseUrl: string, token: string, accountId?: string | null): Promise<MyComment[]> {
+  const value = await requestJson(baseUrl, withAccount("/v1/my-comments", accountId), {}, token);
   if (!isObject(value) || !Array.isArray(value.comments)) throw new LocalCollectorError("invalid_response", "采集服务没返回评论。");
   return value.comments.filter((item): item is MyComment => isObject(item) && typeof item.id === "string" && Array.isArray(item.replies));
 }
